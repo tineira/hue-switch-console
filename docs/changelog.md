@@ -10,6 +10,11 @@ What changed in the console, the Round switch, and the Simple switch. Newest fir
 
 The console has no version number. Each heading is the day the change went live.
 
+### 2026-11-28
+
+- **The in-wall build guide describes the revised board.** The Simple's **In the wall** guide is about the new board: the maintainer has built one and it is installed and working, so it is listed as **Experimental**. It says what has to fit in your wall box, how you put the board together at your bench, and the steps for your electrician, with new drawings of the board in its taped box behind a 3-module plate. Its known weak points are on the page.
+- **The Safety notice changed,** to match: every account reads and accepts it once more. Switches already on the wall keep working whether or not you have accepted.
+
 ### 2026-10-01
 
 - For people who run a console: **every sign-up mode is in `/admin`.** Settings now offers Waitlist, Invite, Open and Closed, so opening or closing sign-up no longer needs an env change and a redeploy. Switching to Open or Closed shows what changes and asks you to confirm. `SIGNUP_MODE` is only the starting mode, and a console without email stays Closed.

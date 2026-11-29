@@ -7,11 +7,11 @@ import { sql } from "@/lib/sql";
 export type TermsDocument = "safety" | "terms";
 
 /** A material change bumps the date; a typo fix does not. Each page shows it as "Last updated". */
-export const SAFETY_VERSION = "2026-10-01";
+export const SAFETY_VERSION = "2026-11-28";
 const HOSTED_TERMS_VERSION = "2026-10-01";
 
 /** Shown on the pages as "Last updated …". */
-export const SAFETY_UPDATED = "October 1, 2026";
+export const SAFETY_UPDATED = "November 28, 2026";
 export const TERMS_UPDATED = "October 1, 2026";
 
 /** A self-hosted operator's own Terms, when they have any. */
