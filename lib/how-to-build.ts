@@ -424,7 +424,7 @@ export const WALL_REQUIREMENTS: { need: string; why: string; more?: { label: str
   },
   {
     need: "Room between the modules",
-    why: "The board's taped box is 38.3 × 24.05 mm and about 37 mm deep once installed. It has been fitted in one place: a Chilean box with a 3-module plate, a switch in the first and third position and the board behind the free middle one, its 24.05 mm side between the two switches. Anywhere else, it needs that much free space beside or behind the switch, plus room for the lever connectors. Measure yours.",
+    why: "The board's taped box is 38.3 × 24.05 mm and 35.5 mm deep, and its wires carry on down behind it. It has been fitted in one place: a Chilean box with a 3-module plate, a switch in the first and third position and the board behind the free middle one, its 24.05 mm side between the two switches. Anywhere else, it needs that much free space beside or behind the switch, plus room for the lever connectors. Measure yours.",
     more: { label: "Sizes and box types", anchor: "#does-it-fit-my-box" },
   },
   {
@@ -452,7 +452,7 @@ export const WALL_INSTALL: InstallStep[] = [
   },
   {
     title: "Close it and tape it",
-    body: "Lay the switch wires in the cap's slot under the USB-C and lower the cap straight down. Fold the wires flat down the end. Wrap polyimide (Kapton) tape round it, three turns: about 19 mm wide round the cap and the top of the tray, then about 8 mm round the rest of the tray, and lead the wires along the tray's floor. The tape holds the box together and holds the wires. Over one mains part and over L and N, the tape is the only cover: keep it whole.",
+    body: "Lay the switch wires in the cap's slot under the USB-C and lower the cap straight down. Fold the wires flat down the end; they carry on down past the floor, like L and N. Wrap polyimide (Kapton) tape round it, three turns: about 19 mm wide round the cap and the top of the tray, then about 8 mm round the rest of the tray. The tape holds the box together and holds the wires. Over one mains part and over L and N, the tape is the only cover: keep it whole.",
     who: "you",
     more: "#put-it-together",
     pic: {
@@ -469,9 +469,9 @@ export const WALL_INSTALL: InstallStep[] = [
   },
   {
     title: "Breaker off, and check it's dead",
-    body: "Switch the circuit off at the breaker, then check at the box with a voltage tester.",
+    body: "Switch the circuit off at the breaker, then check at the box with a tester (a multimeter on AC volts).",
     who: "electrician",
-    pic: { illo: "wall-breaker", alt: "A row of breakers with this circuit's breaker switched off, and a two-pole voltage tester in front." },
+    pic: { illo: "wall-breaker", alt: "A row of breakers with this circuit's breaker switched off, and a multimeter with its red and black test leads beside them." },
   },
   {
     title: "Identify the wires in the box",
@@ -497,12 +497,12 @@ export const WALL_INSTALL: InstallStep[] = [
   },
   {
     title: "Wire the switches",
-    body: "One terminal of each switch takes its wire from the taped box: **D0** (J2 pin 1) to the first switch, **D1** (pin 2) to the second, and so on. The other terminals are joined with the **GND** wire, pin 7, in one lever connector. Those wires are thin: where a switch is further away on solid 1.5 mm² wire, join that wire to the thin one with a lever connector.",
+    body: "One terminal of each switch takes its wire from the taped box: **D0** (J2 pin 1) to the first switch, **D1** (pin 2) to the second, and so on. The **GND** wire, pin 7, goes to the other terminal of the first switch, and a short jumper joins that terminal to the other terminal of the next switch. Those wires are thin: where a switch is further away on solid 1.5 mm² wire, join that wire to the thin one with a lever connector.",
     who: "electrician",
     more: "#wire-it",
     pic: {
       illo: "wall-switches",
-      alt: "The taped box held in front of the wall box: violet wires from its end to one terminal of each switch module, and the GND wire to a lever connector joined to the other terminal of both.",
+      alt: "The taped box held in front of the wall box: violet wires from its end to one terminal of each switch module, and the GND wire to the other terminal of the first, with a jumper on to the second.",
     },
   },
   {

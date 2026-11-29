@@ -18,6 +18,7 @@ import {
   leverEntry,
   mesh,
   moduleOut,
+  multimeter,
   panelButton,
   plate,
   resistor,
@@ -25,7 +26,6 @@ import {
   usbCable,
   v2Board,
   v2Enclosure,
-  voltageTester,
   wallBox,
   wallPlate,
   wire,
@@ -864,16 +864,16 @@ function wallBreaker(): SceneDef {
   root.add(rail);
   const bs = [-36, -18, 0, 18, 36].map((x, i) => at(breaker(i !== 2), x, 0, 0));
   root.add(...bs);
-  // The tester the electrician takes to the box, in front of the panel.
-  const tester = at(voltageTester(), 0, -78, 20);
+  // The tester the electrician takes to the box, in front of the panel: a multimeter on AC volts.
+  const tester = at(multimeter(), 150, -30, 0);
   root.add(tester);
   return {
     root,
     dir: [0.35, 0.35, 1.3],
     pad: 1.1,
     notes: [
-      note("This circuit's breaker: OFF", bs[2], [0, -7, 24], "right", "danger"),
-      note("Then check at the box with a voltage tester", tester, [-40, 6, 6], "left"),
+      note("This circuit's breaker: OFF", bs[2], [0, -7, 24], "left", "danger"),
+      note("Then check at the box with a tester on AC volts", tester, [0, 44, 17], "right"),
     ],
   };
 }
@@ -957,7 +957,8 @@ function wallScene(o: WallOpts) {
   // Down from a cable's mouth into a connector, round the front of the box's inside.
   const down = (from: V3, cn: THREE.Object3D, n: number, i: number, sx: number): V3[] => {
     const a = lv(cn, n, i, 10);
-    return [from, [from[0], from[1] - 6, from[2] + 2], [sx, from[1] - 14, -6], [sx, a[1] + 12, -5], [a[0], a[1] + 3, a[2] + 3], ...intoLever(cn, n, i)];
+    // Down the box behind the switch modules (z -41), so a mounted plate's modules stay clear.
+    return [from, [from[0], from[1] - 6, from[2] - 6], [sx, from[1] - 14, -41], [sx, a[1] + 8, -41], [a[0], a[1] + 7, -10], ...intoLever(cn, n, i)];
   };
   w(down(supN, nConn, nN, 0, 20), "neutral");
   w(down(lampN, nConn, nN, 1, 22), "neutral");
@@ -965,17 +966,21 @@ function wallScene(o: WallOpts) {
   w([lampE, [lampE[0] - 3, lampE[1] - 4, lampE[2]], [lampE[0] - 12, lampE[1] - 6, -16], ...intoLever(eConn, 2, 1)], "earth");
 
   // Into a module's terminal (from outside), or out of it.
-  const reach = o.mounted ? 4 : 10;
+  // Out to plate z -40, behind the terminals and every module body (z -31 and up).
+  const reach = 9;
   const intoMod = (m: THREE.Object3D, t: "a" | "b"): V3[] => [S(m, moduleOut(t, reach)), S(m, moduleOut(t, 3)), S(m, MODULE[t])];
   // Over the box's front top edge, toward the pulled-out plate.
-  const overTop = (from: V3, dx: number): V3[] => [from, [from[0] + dx, from[1] + 4, from[2] + 6], [from[0] + dx - 10, from[1] + 2, 10]];
+  const overTop = (from: V3, dx: number): V3[] => [from, [from[0] + dx, from[1] + 4, from[2] + 6], [from[0] + dx, from[1] + 6, 8]];
+  // Wires reach the modules' terminals from behind the plate: round its edge that faces the box
+  // (plate x -36), never through it. A point just outside that edge, behind the plate, at height y.
+  const edge = (y: number, z = -34): V3 => S(plate, [-46, y, z]);
 
   if (o.before) {
-    w([...overTop(supL, -4), [-46, 20, 34], ...intoMod(modA, "a")], "live");
+    w([...overTop(supL, -4), edge(36, -28), ...intoMod(modA, "a")], "live");
     // The feed loops on to the second switch.
     w([...intoMod(modA, "a").reverse(), S(modA, [-16, -12, -38]), ...intoMod(modB, "a")], "live");
-    w([...overTop(sl1, -6), [-40, 26, 30], ...intoMod(modA, "b")], "switched");
-    w([...overTop(sl2, -8), [-38, 4, 32], ...intoMod(modB, "b")], "switched");
+    w([...overTop(sl1, -6), edge(30), S(plate, [0, 32, -42]), ...intoMod(modA, "b")], "switched");
+    w([...overTop(sl2, -8), edge(-10), S(plate, [0, -12, -42]), ...intoMod(modB, "b")], "switched");
   } else if (lConn) {
     w(down(supL, lConn, nL, 0, -22), "live");
     w(down(sl1, lConn, nL, 1, -20), "switched");
@@ -985,7 +990,8 @@ function wallScene(o: WallOpts) {
   // The board's taped box.
   let bb: ReturnType<typeof boardBox> | null = null;
   if (o.board) {
-    bb = boardBox({ along: 4, tails: 4 });
+    // Behind the plate the tails stay short: the wall box's back is at z -45.
+    bb = o.board === "plate" ? boardBox({ along: 2, tails: 2 }) : boardBox({ along: 4, tails: 4 });
     if (o.board === "plate") {
       // Plate frame: board x along x, its roof toward the plate (+z), KiCad y down the wall (-y).
       bb.g.setRotationFromMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, -1, 0)));
@@ -1003,33 +1009,40 @@ function wallScene(o: WallOpts) {
     return S(bb!.b.root, [e[0] + u[0] * d, e[1] + u[1] * d, e[2] + u[2] * d]);
   };
 
-  // The switches' common return: a low-voltage connector by the plate, behind the top module.
-  let gConn: THREE.Object3D | null = null;
+  // The switch wires: D0 and D1 to one terminal of each switch, GND to the other terminal of the
+  // first, and a jumper on to the second, as the live was looped before. Every run stays behind
+  // the modules (plate z -40) and, with the plate out, goes round its edge that faces the box.
   if (bb && o.switchWires) {
-    gConn = lever(3, 13, 34, -26, plate);
-    const g = (i: number) => intoLever(gConn!, 3, i);
-    const route = (k: string, via: V3[], to: V3[]) => w([bp(k), bOut(k, 4), ...via, ...to], "signal", 0.65);
+    const sig = (pts: V3[]) => w(pts, "signal", 0.65);
+    const from = (k: string): V3[] => [bp(k), bOut(k, o.board === "plate" ? 2 : 6)];
     if (o.board === "out") {
-      route("J1", [B(-20, -10, -8), B(-60, 10, -20)], intoMod(modA, "a"));
-      route("J2", [B(-20, -12, -6), B(-56, -14, -16)], intoMod(modB, "a"));
-      route("J7", [B(-20, -14, -4), B(-52, 4, -30)], g(0));
+      // Under the held box and round its far end, then up to the plate's edge.
+      const under = (dz: number): V3[] => [B(-14, -36, dz), B(-34, -34, dz)];
+      sig([...from("J1"), ...under(-6), edge(12, -40), ...intoMod(modA, "a")]);
+      sig([...from("J2"), ...under(-4), edge(-30, -40), ...intoMod(modB, "a")]);
+      sig([...from("J7"), ...under(-2), edge(30, -42), S(plate, [0, 34, -42]), ...intoMod(modA, "b")]);
     } else {
-      route("J1", [S(plate, [8, 14, -34])], intoMod(modA, "a"));
-      route("J2", [S(plate, [8, -14, -34])], intoMod(modB, "a"));
-      route("J7", [S(plate, [16, 16, -36])], g(0));
+      sig([...from("J1"), S(plate, [-2, 10, -41]), ...intoMod(modA, "a")]);
+      sig([...from("J2"), S(plate, [-2, -10, -41]), ...intoMod(modB, "a")]);
+      sig([...from("J7"), S(plate, [14, 10, -42]), ...intoMod(modA, "b")]);
     }
-    w([...g(1).reverse(), S(plate, [14, 28, -36]), ...intoMod(modA, "b")], "signal", 0.65);
-    w([...g(2).reverse(), S(plate, [22, 10, -38]), S(plate, [22, -16, -38]), ...intoMod(modB, "b")], "signal", 0.65);
+    sig([...intoMod(modA, "b").reverse(), S(plate, [16, 0, -43]), ...intoMod(modB, "b")]);
   }
   if (bb && o.mains && lConn) {
     const into = (k: "L" | "N", cn: THREE.Object3D, n: number, i: number, tone: Tone) => {
       const a = lv(cn, n, i, 10);
-      w([bp(k), bOut(k, 4), [a[0], a[1] + 14, a[2] + 10], ...intoLever(cn, n, i)], tone);
+      // Behind the plate: back under the lower module, over its connector, to the front of it.
+      // Held out: round the box's far end, up in front of the wall box, down into the connector.
+      const via: V3[] =
+        o.board === "plate"
+          ? [[a[0], a[1] + 7, -41], [a[0], a[1] + 7, -12]]
+          : [B(-30, -26, k === "L" ? 8 : 3), [a[0], a[1] + 12, 8]];
+      w([bp(k), bOut(k, 3), ...via, ...intoLever(cn, n, i)], tone);
     };
     into("L", lConn, nL, 3, "live");
     into("N", nConn, nN, 2, "neutral");
   }
-  return { root, plate, modA, modB, lamps, nConn, eConn, lConn, gConn, bb, S };
+  return { root, plate, modA, modB, lamps, nConn, eConn, lConn, bb, S };
 }
 
 // The taped box held out in front of the wall box while it's wired (scene mm), roof up.
@@ -1095,7 +1108,7 @@ function wallSwitches(): SceneDef {
     notes: [
       note("D0 to one terminal of the first switch", s.modA, MODULE.a, "left"),
       note("D1 to the second", s.modB, MODULE.a, "left"),
-      note("GND joined to both other terminals", s.gConn!, [0, 8, 0], "left"),
+      note("GND to the other terminal, then a jumper to the second", s.modA, MODULE.b, "left"),
       note("Violet: 3.3 V only", s.root, B(26, -8, 0), "right"),
       note("The taped box", s.bb!.g, [0, V2_BOX.top, 0], "right"),
     ],

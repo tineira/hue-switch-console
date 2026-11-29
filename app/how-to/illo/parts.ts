@@ -31,6 +31,12 @@ export type Tone =
 
 const MAT = new THREE.MeshBasicMaterial();
 
+/** Marks a part a drawn wire must never pass through (tests/illo-wires.test.ts checks it). */
+export function solid<T extends THREE.Object3D>(o: T): T {
+  o.userData.solid = true;
+  return o;
+}
+
 export function mesh(geo: THREE.BufferGeometry, tone?: Tone, smooth = false): THREE.Mesh {
   const m = new THREE.Mesh(geo, MAT);
   if (tone) m.userData.tone = tone;
@@ -350,8 +356,9 @@ export type V2Board = {
 /**
  * The v2 board, XIAO side up. `xiao`: the XIAO model to seat (left out: empty sockets), `lift`
  * above its sockets. `pins`: J2's wires, by pin. `wires`: "closed" runs them as in the closed box
- * (under the XIAO, out of the cap's slot, down the end face and `along` under the floor), "open"
- * out of the board's end with no cap, "none" leaves J2 empty. `tails`: L and N below the floor.
+ * (under the XIAO, out of the cap's slot, down the end face and on down `along` past the floor,
+ * like L and N), "open" out of the board's end with no cap, "none" leaves J2 empty. `tails`: L and
+ * N below the floor.
  */
 export function v2Board(
   opts: { xiao?: THREE.Object3D | null; lift?: number; pins?: number[]; wires?: "closed" | "open" | "none"; along?: number; tails?: number } = {},
@@ -363,7 +370,7 @@ export function v2Board(
   root.add(prism(rect(bx0, bz0, bx1, bz1), -V2.t, 0, undefined, [rect(sx0, sz0, sx1, sz1)]));
 
   // Underneath: PS1 flat against the board (case x -15..19, KiCad y -11.85..8.15, 15 tall).
-  const ps1 = span(-15, -V2.t - 15, -11.85, 19, -V2.t, 8.15);
+  const ps1 = solid(span(-15, -V2.t - 15, -11.85, 19, -V2.t, 8.15));
   root.add(ps1);
   // Its four pins, 3.4 proud of the top: AC at the mains end, DC at the USB end.
   for (const [x, z] of [
@@ -408,6 +415,10 @@ export function v2Board(
     root.add(xiao);
     root.add(span(cx - 6.35, xy - 2.5 + lift, cz - 8.87, cx + 8.89, xy + lift, cz - 6.37, "black"));
     root.add(span(cx + 3.81, xy - 2.5 + lift, cz + 6.37, cx + 8.89, xy + lift, cz + 8.87, "black"));
+    // Each header pin: 0.64 square, 6.0 below the plastic into the socket, 2.0 up through the XIAO.
+    const pin = (x: number, z: number) => root.add(span(x - 0.32, xy - 8.5 + lift, z - 0.32, x + 0.32, xy + 2 + lift, z + 0.32, "gold"));
+    for (let k = 0; k < 6; k++) pin(cx + 7.62 - 2.54 * k, cz - 7.62);
+    for (const x of [cx + 7.62, cx + 5.08]) pin(x, cz + 7.62);
   }
 
   const pts: Record<string, P3> = {
@@ -435,15 +446,15 @@ export function v2Board(
     for (const k of pins) {
       const yp = j2Pin(k), yr = j2Row(k);
       const head: P3[] = [[-0.15, 8.8, yp], [0.6, 9.95, yp], [3.5, 9.95, yr], [14.8, 9.95, yr], [16.6, 5.4, yr]];
-      const xo = 19.7, zb = V2.floor - 0.7;
+      const xo = 19.7;
       const tail: P3[] =
         wires === "closed"
-          ? [[19.0, 5.4, yr], [xo, 4.4, yr], [xo, zb + 2, yr], [xo - 1.5, zb, yr], [xo - along, zb, yr]]
+          ? [[19.0, 5.4, yr], [xo, 4.4, yr], [xo, V2.floor, yr], [xo, V2.floor - along, yr]]
           : [[19.4, 5.0, yr], [24, 3.5, yr], [24 + along, 2.5, yr]];
       const end = tail[tail.length - 1];
       root.add(wire([...head, ...tail], "signal", 0.65));
       pts[`J${k}`] = end;
-      out[`J${k}`] = wires === "closed" ? [-1, 0, 0] : [1, 0, 0];
+      out[`J${k}`] = wires === "closed" ? [0, -1, 0] : [1, 0, 0];
     }
   return { root, xiao, j2, ps1, pts, out };
 }
@@ -469,6 +480,7 @@ export function v2Enclosure(): { cap: THREE.Group; tray: THREE.Group; tape: THRE
   cap.add(span(-7.0, 0, z0 + 0.85, -5.5, ceil, z1 - 0.85));
   cap.add(span(-6.65, -1.5, -8.7, -5.85, 0, 8.7));
   cap.add(span(x0, ceil, z0, x1, V2.top, z1));
+  cap.children.forEach(solid);
 
   const tray = new THREE.Group();
   const grooves = (from: number): [number, number][] => [
@@ -523,9 +535,9 @@ export const WALL_IN = { w: 50, h: 95 };
 export function wallBox(): THREE.Group {
   const g = new THREE.Group();
   const { w, h } = WALL_IN, d = WALL_D, t = 2;
-  g.add(at(mesh(box(w + 2 * t, h + 2 * t, t)), 0, 0, -d - t / 2));
-  g.add(at(mesh(box(t, h + 2 * t, d)), -(w + t) / 2, 0, -d / 2));
-  g.add(at(mesh(box(w + t, t, d)), -t / 2, -(h + t) / 2, -d / 2));
+  g.add(solid(at(mesh(box(w + 2 * t, h + 2 * t, t)), 0, 0, -d - t / 2)));
+  g.add(solid(at(mesh(box(t, h + 2 * t, d)), -(w + t) / 2, 0, -d / 2)));
+  g.add(solid(at(mesh(box(w + t, t, d)), -t / 2, -(h + t) / 2, -d / 2)));
   return g;
 }
 
@@ -536,8 +548,8 @@ export function wallBox(): THREE.Group {
  */
 export function switchModule(): THREE.Group {
   const g = new THREE.Group();
-  g.add(at(mesh(box(42, 20, 26)), 0, 0, -13));
-  g.add(at(mesh(box(40, 18, 3)), 0, 0, 2.2));
+  g.add(solid(at(mesh(box(42, 20, 26)), 0, 0, -13)));
+  g.add(solid(at(mesh(box(40, 18, 3)), 0, 0, 2.2)));
   g.add(at(mesh(box(18, 1.2, 0.6)), 0, 4.5, 3.9));
   for (const x of [-11, 11]) {
     g.add(at(mesh(box(8, 8, 5), "soft"), x, 0, -28.5));
@@ -563,10 +575,10 @@ export function wallPlate(): { root: THREE.Group; modules: THREE.Group[] } {
   const root = new THREE.Group();
   const sh = new THREE.Shape(rect(-36, -62, 36, 62).map(([a, b]) => new THREE.Vector2(a, b)));
   for (const y of PLATE_POS) sh.holes.push(new THREE.Path(rect(-22.5, y - 11.25, 22.5, y + 11.25).map(([a, b]) => new THREE.Vector2(a, b))));
-  root.add(mesh(new THREE.ExtrudeGeometry(sh, { depth: 3, bevelEnabled: false })));
+  root.add(solid(mesh(new THREE.ExtrudeGeometry(sh, { depth: 3, bevelEnabled: false }))));
   const modules = [PLATE_POS[0], PLATE_POS[2]].map((y) => at(switchModule(), 0, y, 0));
   root.add(...modules);
-  root.add(at(mesh(box(44, 21.5, 2.6)), 0, PLATE_POS[1], 1.6));
+  root.add(solid(at(mesh(box(44, 21.5, 2.6)), 0, PLATE_POS[1], 1.6)));
   return { root, modules };
 }
 
@@ -590,24 +602,38 @@ export function leverEntry(n: number, i: number, d = 0): [number, number, number
 }
 
 /**
- * A two-pole voltage tester lying flat, facing +z: the display unit on the left with its probe
- * tip pointing left, the second probe on the right with its tip pointing right, the coiled lead
- * between them hanging below. About 160 mm across.
+ * A handheld digital multimeter standing up, front toward +z: body with a display at the top, the
+ * rotary dial below it (set to AC volts), three jacks at the bottom, and its red and black test
+ * leads hanging down to their probes. About 80 wide and 160 tall with the leads.
  */
-export function voltageTester(): THREE.Group {
+export function multimeter(): THREE.Group {
   const g = new THREE.Group();
-  const along = (r: number, len: number) => cyl(r, len, 24).rotateZ(Math.PI / 2);
-  // Display unit: body, screen, finger guard, tip.
-  g.add(at(mesh(box(66, 24, 12), "soft"), -40, 0, 0));
-  g.add(at(mesh(box(26, 12, 0.6), "black"), -34, 2, 6.2));
-  g.add(at(mesh(along(8, 2), undefined, true), -74, 0, 0));
-  g.add(at(mesh(along(1.1, 14), "tin", true), -82, 0, 0));
-  // Second probe: handle, guard, tip.
-  g.add(at(mesh(along(6, 48), "soft", true), 44, 0, 0));
-  g.add(at(mesh(along(8, 2), undefined, true), 69, 0, 0));
-  g.add(at(mesh(along(1.1, 14), "tin", true), 77, 0, 0));
-  // The lead from the unit's back end to the probe's, sagging below.
-  g.add(wire([[-7, -4, 0], [-2, -16, 0], [6, -22, 0], [14, -16, 0], [20, -4, 0]], "switched", 1.6));
+  // Body in a rubber holster: the holster a little larger than the face.
+  g.add(at(mesh(box(76, 150, 30), "soft"), 0, 0, 0));
+  g.add(at(mesh(box(66, 138, 2)), 0, 0, 15.6));
+  // Display, its digits a dark band, and the selector dial with its pointer at V~.
+  g.add(at(mesh(box(54, 30, 1), "black"), 0, 44, 17));
+  g.add(at(mesh(box(36, 8, 0.4), "lit"), 4, 44, 17.6));
+  g.add(at(mesh(cyl(19, 4, 48).rotateX(Math.PI / 2), undefined, true), 0, -2, 18.6));
+  g.add(at(mesh(box(4, 16, 1.2), "black"), -6, 4, 21.2));
+  // Jacks: COM (black) and V (red), lower left and lower right.
+  const jacks: [number, Tone][] = [
+    [-18, "black"],
+    [18, "red"],
+  ];
+  for (const [x, tone] of jacks) {
+    g.add(at(mesh(cyl(4.2, 2, 24).rotateX(Math.PI / 2), tone, true), x, -52, 17.4));
+    // Lead: out of the jack, down in front of the meter, to a probe lying below it.
+    const s = Math.sign(x);
+    g.add(wire([[x, -52, 19], [x, -62, 24], [x + s * 6, -84, 22], [x + s * 18, -100, 14]], tone, 1.4));
+    const probe = new THREE.Group();
+    probe.add(at(mesh(cyl(3.6, 44, 24), tone, true), 0, -22, 0));
+    probe.add(at(mesh(cyl(6, 2, 24), tone, true), 0, -45, 0));
+    probe.add(at(mesh(cyl(0.9, 12, 12), "tin", true), 0, -52, 0));
+    probe.position.set(x + s * 18, -100, 14);
+    probe.rotation.z = s * 0.5;
+    g.add(probe);
+  }
   return g;
 }
 
