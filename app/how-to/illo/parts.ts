@@ -16,6 +16,8 @@ export type Tone =
   | "earth"
   | "switched"
   | "signal"
+  | "pink"
+  | "grey"
   | "polyimide"
   | "wago"
   | "resistor"
@@ -300,6 +302,13 @@ const V2 = {
 /** The closed box's outside in the board frame: floor underside and roof top, x and z. */
 export const V2_BOX = { x0: V2.board[0], x1: V2.board[2], z0: V2.board[1], z1: V2.board[3], floor: V2.floor, top: V2.top };
 
+/**
+ * The switch wires' colours, by J2 pin: one per job, so D0, D1 and GND can be told apart, and
+ * none of them like the mains colours these pictures use (brown, blue, green/yellow, dark), so
+ * they still read as 3.3 V here. Real wiring is identified by testing, never by colour.
+ */
+export const J2_TONE: Record<number, Tone> = { 1: "signal", 2: "pink", 7: "grey" };
+
 // J2 pin k (1 to 7; 1-6 are D0-D5, 7 is GND) along KiCad y, and its wire's row under the USB-C.
 const j2Pin = (k: number) => (k === 7 ? -3.9 : 8.1 - 2 * (k - 1));
 const j2Row = (k: number) => -0.83 - 1.45 * (3 - (k === 7 ? 0 : 7 - k));
@@ -452,7 +461,7 @@ export function v2Board(
           ? [[19.0, 5.4, yr], [xo, 4.4, yr], [xo, V2.floor, yr], [xo, V2.floor - along, yr]]
           : [[19.4, 5.0, yr], [24, 3.5, yr], [24 + along, 2.5, yr]];
       const end = tail[tail.length - 1];
-      root.add(wire([...head, ...tail], "signal", 0.65));
+      root.add(wire([...head, ...tail], J2_TONE[k] ?? "signal", 0.65));
       pts[`J${k}`] = end;
       out[`J${k}`] = wires === "closed" ? [0, -1, 0] : [1, 0, 0];
     }

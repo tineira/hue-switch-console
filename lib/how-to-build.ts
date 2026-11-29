@@ -502,7 +502,7 @@ export const WALL_INSTALL: InstallStep[] = [
     more: "#wire-it",
     pic: {
       illo: "wall-switches",
-      alt: "The taped box held in front of the wall box: violet wires from its end to one terminal of each switch module, and the GND wire to the other terminal of the first, with a jumper on to the second.",
+      alt: "The taped box held in front of the wall box: its switch wires to the switch modules, each labelled: violet D0 to one terminal of the first switch, pink D1 to one terminal of the second, and grey GND to the other terminal of the first, with a grey jumper on to the second.",
     },
   },
   {
@@ -512,7 +512,7 @@ export const WALL_INSTALL: InstallStep[] = [
     more: "#wire-it",
     pic: {
       illo: "wall-mains",
-      alt: "The L tail from the box into the live connector and the N tail into the neutral connector; the earth connector stays as it was, and the violet switch wires are already on the switches.",
+      alt: "The L tail from the box into the live connector and the N tail into the neutral connector; the earth connector stays as it was, and the switch wires are already on the switches.",
     },
   },
   {
@@ -526,7 +526,7 @@ export const WALL_INSTALL: InstallStep[] = [
     title: "Check before power",
     body: "Confirm that no switch wire touches mains anywhere, with a continuity tester if needed. If one does, the board and its USB port would be at mains voltage. Then fix the plate back in its box.",
     who: "electrician",
-    pic: { illo: "wall-check", alt: "The finished wiring with the plate pulled out, a Checked badge on the violet switch wires." },
+    pic: { illo: "wall-check", alt: "The finished wiring with the plate pulled out, a Checked badge on the switch wires." },
   },
   {
     title: "Breaker on, and test",
@@ -548,7 +548,7 @@ export const WALL_BEFORE: Pic = {
 
 export const WALL_AFTER: Pic = {
   illo: "wall-after",
-  alt: "After: the lamps' lives joined to the permanent live, the taped box between the two switch modules on live and neutral only, and violet low-voltage wires from it to the switches.",
+  alt: "After: the lamps' lives joined to the permanent live, the taped box between the two switch modules on live and neutral only, and its low-voltage switch wires (violet, pink, grey) to the switches.",
 };
 
 export function buildSummary(product: Product): string {

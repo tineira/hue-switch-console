@@ -3,6 +3,7 @@ import { DIAL_SIZE, HDR_Z, buildAntenna, buildDisplay, buildHeaders, buildXiao, 
 import {
   BRIDGE,
   BUTTON_LUGS,
+  J2_TONE,
   MODULE,
   PLATE_POS,
   V2_BOX,
@@ -1013,21 +1014,31 @@ function wallScene(o: WallOpts) {
   // first, and a jumper on to the second, as the live was looped before. Every run stays behind
   // the modules (plate z -40) and, with the plate out, goes round its edge that faces the box.
   if (bb && o.switchWires) {
-    const sig = (pts: V3[]) => w(pts, "signal", 0.65);
+    const sig = (pts: V3[], pin = 1) => w(pts, J2_TONE[pin], 0.65);
     const from = (k: string): V3[] => [bp(k), bOut(k, o.board === "plate" ? 2 : 6)];
     if (o.board === "out") {
       // Under the held box and round its far end, then up to the plate's edge.
       const under = (dz: number): V3[] => [B(-14, -36, dz), B(-34, -34, dz)];
       sig([...from("J1"), ...under(-6), edge(12, -40), ...intoMod(modA, "a")]);
-      sig([...from("J2"), ...under(-4), edge(-30, -40), ...intoMod(modB, "a")]);
-      sig([...from("J7"), ...under(-2), edge(30, -42), S(plate, [0, 34, -42]), ...intoMod(modA, "b")]);
+      sig([...from("J2"), ...under(-4), edge(-30, -40), ...intoMod(modB, "a")], 2);
+      sig([...from("J7"), ...under(-2), edge(30, -42), S(plate, [0, 34, -42]), ...intoMod(modA, "b")], 7);
     } else {
       sig([...from("J1"), S(plate, [-2, 10, -41]), ...intoMod(modA, "a")]);
-      sig([...from("J2"), S(plate, [-2, -10, -41]), ...intoMod(modB, "a")]);
-      sig([...from("J7"), S(plate, [14, 10, -42]), ...intoMod(modA, "b")]);
+      sig([...from("J2"), S(plate, [-2, -10, -41]), ...intoMod(modB, "a")], 2);
+      sig([...from("J7"), S(plate, [14, 10, -42]), ...intoMod(modA, "b")], 7);
     }
-    sig([...intoMod(modA, "b").reverse(), S(plate, [16, 0, -43]), ...intoMod(modB, "b")]);
+    sig([...intoMod(modA, "b").reverse(), S(plate, [16, 0, -43]), ...intoMod(modB, "b")], 7);
   }
+  // What each switch terminal takes, labelled where its wire goes in.
+  const pinLabels: Mark[] =
+    bb && o.switchWires && !o.mounted
+      ? [
+          { kind: "badge", at: A(modA, moduleOut("a", 5)), text: "D0", tone: "hot" },
+          { kind: "badge", at: A(modB, moduleOut("a", 5)), text: "D1", tone: "hot" },
+          { kind: "badge", at: A(modA, moduleOut("b", 5)), text: "GND", tone: "hot" },
+          { kind: "badge", at: A(modB, moduleOut("b", 5)), text: "GND", tone: "hot" },
+        ]
+      : [];
   if (bb && o.mains && lConn) {
     const into = (k: "L" | "N", cn: THREE.Object3D, n: number, i: number, tone: Tone) => {
       const a = lv(cn, n, i, 10);
@@ -1042,7 +1053,7 @@ function wallScene(o: WallOpts) {
     into("L", lConn, nL, 3, "live");
     into("N", nConn, nN, 2, "neutral");
   }
-  return { root, plate, modA, modB, lamps, nConn, eConn, lConn, bb, S };
+  return { root, plate, modA, modB, lamps, nConn, eConn, lConn, bb, S, pinLabels };
 }
 
 // The taped box held out in front of the wall box while it's wired (scene mm), roof up.
@@ -1105,11 +1116,12 @@ function wallSwitches(): SceneDef {
     dir: WALL_DIR,
     wrap: WALL_WRAP,
     pad: 1.03,
+    marks: s.pinLabels,
     notes: [
       note("D0 to one terminal of the first switch", s.modA, MODULE.a, "left"),
       note("D1 to the second", s.modB, MODULE.a, "left"),
       note("GND to the other terminal, then a jumper to the second", s.modA, MODULE.b, "left"),
-      note("Violet: 3.3 V only", s.root, B(26, -8, 0), "right"),
+      note("Violet, pink, grey: 3.3 V only", s.root, B(26, -8, 0), "right"),
       note("The taped box", s.bb!.g, [0, V2_BOX.top, 0], "right"),
     ],
   };
@@ -1122,6 +1134,7 @@ function wallMains(): SceneDef {
     dir: WALL_DIR,
     wrap: WALL_WRAP,
     pad: 1.03,
+    marks: s.pinLabels,
     notes: [
       note("L tail to the permanent live", s.lConn!, [0, 10, 0], "right", "hot"),
       note("N tail to the neutrals", s.nConn, [0, 10, 0], "right", "hot"),
@@ -1152,7 +1165,7 @@ function wallDone(kind: "fit" | "check" | "after"): SceneDef {
             note("Board on L and N only", s.root, box, "right"),
             note("Switch wires: 3.3 V only", s.root, sw, "right"),
           ];
-  const marks: Mark[] = kind === "check" ? [{ kind: "badge", at: A(s.root, [sw[0], sw[1] - 10, sw[2]]), text: "Checked", tone: "ok" }] : [];
+  const marks: Mark[] = [...s.pinLabels, ...(kind === "check" ? [{ kind: "badge" as const, at: A(s.root, [sw[0], sw[1] - 16, sw[2]]), text: "Checked", tone: "ok" as const }] : [])];
   return { root: s.root, dir: WALL_DIR, wrap: WALL_WRAP, pad: 1.03, notes, marks };
 }
 

@@ -58,6 +58,9 @@ const TONES: Record<string, string> = {
   switched: "#2b2f36",
   // Low-voltage switch wires in the wall: a colour no mains wire has.
   signal: "#7c5cff",
+  // The other switch wires: D1 pink, GND light grey (parts.ts J2_TONE).
+  pink: "#e0559b",
+  grey: "#9aa1ad",
   polyimide: "#e2a24a",
   wago: "#f08a24",
   resistor: "#d9c7a0",
