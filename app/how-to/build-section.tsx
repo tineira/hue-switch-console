@@ -309,29 +309,33 @@ function InWall() {
         id="in-wall"
         className="flex scroll-mt-6 flex-col gap-2 rounded-xl border border-danger/50 bg-danger-soft p-4 text-sm"
       >
-        <p className="font-semibold text-danger">Do not order or build this board.</p>
+        <p className="font-semibold text-danger">Mains voltage can kill.</p>
         <p className="text-muted">
-          The current board has a known isolation defect: its ground copper sits 1.5 mm from mains copper, not the
-          stated 6 mm. One board was built and later failed. A revised board is pending. Boards made from the
-          current files must not go on mains.{" "}
+          This board is an uncertified design, made with AI assistance and checked only by design-rule tools: no
+          lab has tested it and it carries no approval mark. The maintainer has built one, and it is installed and
+          working; that is one board. An electrician installs it, with the circuit off at the breaker. Build and
+          install it at your own risk.{" "}
           <a
-            href={HARDWARE_README}
+            href={`${HARDWARE_README}#weak-points`}
             target="_blank"
             rel="noopener noreferrer"
             className="font-medium text-danger underline underline-offset-2"
           >
-            Hardware notes ↗
+            Its weak points ↗
           </a>
-        </p>
-        <p className="font-semibold text-danger">Mains voltage can kill.</p>
-        <p className="text-muted">
-          This board is an uncertified design, made with AI assistance and checked only by design-rule tools: no
-          lab has tested it and it carries no approval mark. An electrician installs it, with the circuit off at
-          the breaker. Build and install it at your own risk.
         </p>
         <p className="text-muted">
           <b className="font-semibold text-foreground">Never connect USB while the board is on mains.</b> A fault
           or a wrongly wired switch line would put mains on the cable and your computer.
+        </p>
+        <p className="text-muted">
+          <b className="font-semibold text-foreground">Its known weak points:</b> no mains filter, a fuse that
+          may not break a hard short on a wall circuit (50 A), and a closed box nobody has tested for heat over
+          time.
+        </p>
+        <p className="text-muted">
+          <b className="font-semibold text-foreground">The tape is part of the enclosure.</b> Over one mains part
+          and over the L and N wires, it is the only cover. Never fit the box with the tape torn or missing.
         </p>
         <ul className="flex list-disc flex-col gap-1 pl-5 text-muted marker:text-danger">
           <li>I am not an electrical engineer. This is a hobby design.</li>
@@ -347,7 +351,7 @@ function InWall() {
       </div>
       <Sub
         title="Can I use it?"
-        lead="A small board with its own power supply that sits in the wall box and reads the switches already there. Check these four before you plan on the revised board."
+        lead="A small board with its own power supply that sits in the wall box and reads the switches already there. Check these four before you order one."
       >
         <ul className={`flex flex-col divide-y divide-line text-sm ${CARD}`}>
           {WALL_REQUIREMENTS.map((r) => (
@@ -390,7 +394,7 @@ function InWall() {
               <span className="flex flex-col gap-1">
                 <span className="text-lg font-semibold text-ok">Your box meets the requirements.</span>
                 <span className="text-sm text-muted">
-                  All four hold, but do not get the current board. Wait for the revised one.
+                  All four hold. The board is still experimental: read its weak points before you order one.
                 </span>
               </span>
             </div>
@@ -412,29 +416,31 @@ function InWall() {
           <figure className="flex flex-col gap-1.5">
             <Picture pic={WALL_BEFORE} />
             <figcaption className="text-xs text-muted">
-              <span className="font-medium text-foreground">Before.</span> The switch cuts the lamp&apos;s live. A Hue
-              bulb loses its connection whenever it&apos;s off.
+              <span className="font-medium text-foreground">Before.</span> Each switch cuts its lamp&apos;s live. A
+              Hue bulb loses its connection whenever it&apos;s off.
             </figcaption>
           </figure>
           <figure className="flex flex-col gap-1.5">
             <Picture pic={WALL_AFTER} />
             <figcaption className="text-xs text-muted">
-              <span className="font-medium text-foreground">After.</span> The lamp stays powered and the Bridge switches
-              it. The board, in its enclosure at the back of the box, takes live and neutral, and the old switch wires
-              carry only 3.3 V to it.
+              <span className="font-medium text-foreground">After.</span> The lamps stay powered and the Bridge switches
+              them. The board, in its taped box between the two switch modules, takes live and neutral, and the
+              switches&apos; wires carry only 3.3 V to it.
             </figcaption>
           </figure>
         </div>
       </Sub>
       <Sub
         title="The board"
-        lead="Not available. The files for ordering it were withdrawn because of the isolation defect, and a revised board is pending."
+        lead="The XIAO sits in sockets on a 37.9 × 23.65 mm board with its own power supply underneath, inside a printed tray and cap held together by tape. JLCPCB assembles the board from the order files in the hardware repo; you add the power module, the XIAO and its header, J2's crimp housing, the wires and the tape. There is no schematic: the hardware notes list each part and what it does."
       >
         <Picture pic={WALL_BOARD} />
         <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
           {[
-            ["Why the files were withdrawn", "#order-assembled-boards-jlcpcb"],
-            ["Schematic and parts", "#what-is-on-the-board"],
+            ["Order files (JLCPCB)", "#order-assembled-boards-jlcpcb"],
+            ["Parts", "#what-is-on-the-board"],
+            ["Print the enclosure", "#print-the-enclosure"],
+            ["Weak points", "#weak-points"],
           ].map(([label, anchor]) => (
             <li key={anchor}>
               <a
@@ -454,8 +460,8 @@ function InWall() {
         title="Install it"
         lead={
           <>
-            Do not install the current board: these steps are kept for reference until the revised board is ready.
-            In this order. Steps 2 to 9 are the electrician&apos;s; show them this page, and the{" "}
+            In this order. Steps 1 to 3 are yours, at the bench, before the electrician comes. Steps 4 to 11 are
+            the electrician&apos;s; show them this page, and the{" "}
             <a href="/safety" className="text-danger underline underline-offset-2">
               Safety notice
             </a>

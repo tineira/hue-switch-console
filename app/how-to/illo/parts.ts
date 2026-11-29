@@ -4,7 +4,7 @@ import * as THREE from "three";
 // and Round Display (app/landing/round-model.ts). Everything is in mm, unscaled: the scene puts
 // all parts in one group scaled to metres. A mesh's `userData.tone` picks its fill colour in
 // the line style (illo/render.ts); `userData.smooth` drops the crease lines of round parts.
-// The carrier board and enclosure follow hue-simple-switch/hardware (layout.py, enclosure.scad).
+// The carrier board and its box follow hue-simple-switch/hardware/v2-fit (build.py, enclosure/).
 
 export type Tone =
   | "hot"
@@ -270,189 +270,305 @@ export function bulb(lit: boolean): THREE.Group {
   return g;
 }
 
-// ---------------------------------------------------------------- carrier board (hardware/)
+// ------------------------------------------------------ v2 carrier board (hardware/v2-fit)
 
-const BOARD_R = 26, BOARD_W = 21, BOARD_T = 1.6;
+type P3 = [number, number, number];
 
-function flatDisc(r: number, w: number, holes: THREE.Path[] = []) {
-  const sh = new THREE.Shape();
-  const a = Math.acos(w / r); // angle where the flat meets the arc
-  sh.absarc(0, 0, r, a, Math.PI - a, false);
-  sh.absarc(0, 0, r, Math.PI + a, 2 * Math.PI - a, false);
-  sh.closePath();
-  sh.holes.push(...holes);
-  return sh;
+// Board frame, in mm: x and z are KiCad's x and y (KiCad's y points down, so seen from above
+// with -z up the screen this is KiCad's top view), y is up from the board's top face, like
+// enclosure.scad's z. The numbers come from hue-simple-switch/hardware/v2-fit: build.py (parts),
+// enclosure/board.scad (the XIAO and both wire runs) and enclosure/enclosure.scad (tray, cap,
+// tape), all of which give KiCad's y before their final mirror.
+const V2 = {
+  board: [-18.9, -11.85, 19.0, 11.8] as const,
+  t: 1.6,
+  slot: [-6.75, -5.75, -9.0, 9.0] as const,
+  /** The XIAO's pin-grid centre (x, z) and underside: on 8.9 mm sockets and a 2.5 mm header. */
+  xiao: [6.58, 11.4, -0.83] as P3,
+  floor: -17.8,
+  top: 17.7,
+  ceil: 16.5,
+  wireL: [-16.6, 8.0] as const,
+  wireN: [-16.6, 3.0] as const,
+};
+/** The closed box's outside in the board frame: floor underside and roof top, x and z. */
+export const V2_BOX = { x0: V2.board[0], x1: V2.board[2], z0: V2.board[1], z1: V2.board[3], floor: V2.floor, top: V2.top };
+
+// J2 pin k (1 to 7; 1-6 are D0-D5, 7 is GND) along KiCad y, and its wire's row under the USB-C.
+const j2Pin = (k: number) => (k === 7 ? -3.9 : 8.1 - 2 * (k - 1));
+const j2Row = (k: number) => -0.83 - 1.45 * (3 - (k === 7 ? 0 : 7 - k));
+
+/** A wall in the x-y plane: a profile (x, y) extruded through z0..z0 + t. */
+function slabX(profile: [number, number][], z0: number, t: number): THREE.Mesh {
+  const g = new THREE.ExtrudeGeometry(new THREE.Shape(profile.map(([a, b]) => new THREE.Vector2(a, b))), { depth: t, bevelEnabled: false });
+  g.translate(0, 0, z0);
+  return mesh(g);
 }
 
-/** Terminal block with `n` ways along x, wire entry facing -z; body on y 0..h (goes on the underside). */
-function terminal(n: number, pitch: number, h: number, depth: number, tone?: Tone) {
-  const g = new THREE.Group();
-  const w = n * pitch;
-  g.add(at(mesh(box(w, h, depth), tone), 0, h / 2, 0));
-  for (let i = 0; i < n; i++) {
-    const x = (i - (n - 1) / 2) * pitch;
-    g.add(at(mesh(box(pitch * 0.62, pitch * 0.55, 0.4), "black"), x, h * 0.35, -depth / 2 - 0.2));
-    g.add(at(mesh(cyl(pitch * 0.3, 0.4, 20), undefined, true), x, h + 0.2, depth * 0.15));
-    g.add(at(mesh(box(pitch * 0.42, 0.2, 0.25)), x, h + 0.45, depth * 0.15));
-  }
-  return g;
+/** A wall in the z-y plane: a profile (z, y) extruded through x0..x0 + t. */
+function slabZ(profile: [number, number][], x0: number, t: number): THREE.Mesh {
+  const g = new THREE.ExtrudeGeometry(new THREE.Shape(profile.map(([a, b]) => new THREE.Vector2(a, b))), { depth: t, bevelEnabled: false });
+  g.rotateY(-Math.PI / 2);
+  g.translate(x0 + t, 0, 0);
+  return mesh(g);
 }
 
-export type CarrierBoard = {
+/** A box between two corners. */
+function span(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, tone?: Tone): THREE.Mesh {
+  return at(mesh(box(x1 - x0, y1 - y0, z1 - z0), tone), (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+}
+
+/** A plan outline (x, KiCad y) extruded from y0 to y1. */
+function prism(outline: [number, number][], y0: number, y1: number, tone?: Tone, holes: [number, number][][] = []): THREE.Mesh {
+  const sh = new THREE.Shape(outline.map(([a, b]) => new THREE.Vector2(a, b)));
+  for (const h of holes) sh.holes.push(new THREE.Path(h.map(([a, b]) => new THREE.Vector2(a, b))));
+  return at(mesh(extrude(sh, y1 - y0), tone), 0, y0, 0);
+}
+
+const rect = (x0: number, z0: number, x1: number, z1: number): [number, number][] => [
+  [x0, z0],
+  [x1, z0],
+  [x1, z1],
+  [x0, z1],
+];
+
+export type V2Board = {
   root: THREE.Group;
-  /** Local (mm) points of interest: terminal entries and the XIAO parts. */
-  pts: Record<string, [number, number, number]>;
-  /** Which way each terminal's wire opening faces (local): out of the board edge. */
-  out: Record<string, [number, number, number]>;
+  xiao: THREE.Object3D | null;
+  /** J2 with its mated housing. */
+  j2: THREE.Group;
+  ps1: THREE.Mesh;
+  /**
+   * Board-frame points: `L` and `N` (each tail's end), `J<k>` (the end of J2 pin k's wire),
+   * `usb` (where usbCable() goes for the XIAO's port), `rv1` (the varistor).
+   */
+  pts: Record<string, P3>;
+  /** Direction each tail leaves its end, board frame. */
+  out: Record<string, P3>;
 };
 
 /**
- * The mains carrier board, XIAO side up (+y). KiCad (x, y) maps to (x, z): the view from above
- * matches KiCad's top view. `xiao` is the XIAO model to solder on (or null).
+ * The v2 board, XIAO side up. `xiao`: the XIAO model to seat (left out: empty sockets), `lift`
+ * above its sockets. `pins`: J2's wires, by pin. `wires`: "closed" runs them as in the closed box
+ * (under the XIAO, out of the cap's slot, down the end face and `along` under the floor), "open"
+ * out of the board's end with no cap, "none" leaves J2 empty. `tails`: L and N below the floor.
  */
-export function carrierBoard(xiao: THREE.Object3D | null): CarrierBoard {
+export function v2Board(
+  opts: { xiao?: THREE.Object3D | null; lift?: number; pins?: number[]; wires?: "closed" | "open" | "none"; along?: number; tails?: number } = {},
+): V2Board {
+  const { xiao = null, lift = 0, pins = [1, 2, 7], wires = "closed", along = 6, tails = 8 } = opts;
   const root = new THREE.Group();
-  const slot = new THREE.Path();
-  slot.moveTo(-19.4, -10.1);
-  slot.lineTo(-2.2, -10.1);
-  slot.absarc(-2.2, -10.6, 0.5, Math.PI / 2, -Math.PI / 2, true);
-  slot.lineTo(-19.4, -11.1);
-  slot.absarc(-19.4, -10.6, 0.5, -Math.PI / 2, Math.PI / 2, true);
-  // extrude() maps shape (x, y) to (x, z), so KiCad y lands on +z as is.
-  root.add(mesh(extrude(flatDisc(BOARD_R, BOARD_W, [slot]), BOARD_T)));
+  const [bx0, bz0, bx1, bz1] = V2.board;
+  const [sx0, sx1, sz0, sz1] = V2.slot;
+  root.add(prism(rect(bx0, bz0, bx1, bz1), -V2.t, 0, undefined, [rect(sx0, sz0, sx1, sz1)]));
 
-  // Bottom side (below y 0): power module, terminals, fuse.
-  const under = new THREE.Group();
-  under.rotation.x = Math.PI;
-  root.add(under);
-  under.add(at(mesh(box(20, 15, 34)), -9.5, 7.5, 0));
-  const j1 = terminal(2, 5.08, 10, 8, "soft");
-  j1.rotation.y = -Math.PI / 2;
-  under.add(at(j1, 15.85, 0, 10.2));
-  const j2 = terminal(4, 3.5, 8.5, 7, "soft");
-  j2.rotation.y = -Math.PI / 2;
-  under.add(at(j2, 15.85, 0, -6.25));
-  const j3 = terminal(3, 3.5, 8.5, 7, "soft");
-  under.add(at(j3, 7.9, 0, -17.45));
-  under.add(at(mesh(cyl(4.2, 7.7, 32), undefined, true), 6.6, 3.85, 18.6));
+  // Underneath: PS1 flat against the board (case x -15..19, KiCad y -11.85..8.15, 15 tall).
+  const ps1 = span(-15, -V2.t - 15, -11.85, 19, -V2.t, 8.15);
+  root.add(ps1);
+  // Its four pins, 3.4 proud of the top: AC at the mains end, DC at the USB end.
+  for (const [x, z] of [
+    [-12.7, 0.65],
+    [-12.7, -4.35],
+    [16.7, 5.85],
+    [16.7, -9.55],
+  ])
+    root.add(at(mesh(cyl(0.45, 3.4, 12), "tin", true), x, 1.7, z), solder(x, 0, z, 0.9));
 
-  // Top side: varistor, diode, the RC rows, the XIAO.
-  const T = BOARD_T;
-  root.add(at(mesh(box(8, 4.5, 6.3)), -8.0, T + 2.25, -19.5));
-  root.add(at(mesh(box(4.3, 2.2, 2.6)), -9.4, T + 1.1, 17.4));
-  for (const y of [-0.5, 2.1, 4.7, 7.3, 9.9, 12.5])
-    for (const x of [2.2, 5.8, 9.4]) root.add(at(mesh(box(1.6, 0.5, 0.8)), x, T + 0.25, y));
+  // Mains end: F1 (10.1 x 3.12 x 3.12, along KiCad y), RV1 (8.0 x 6.3, 4.7 tall), the L and N holes.
+  root.add(span(-11.06, 0, -0.55, -7.94, 3.12, 9.55, "resistor"));
+  const rv1 = span(-16.85, 0, -11.55, -8.85, 4.7, -5.25);
+  root.add(rv1);
+  for (const [x, z] of [V2.wireL, V2.wireN]) root.add(solder(x, 0, z, 1.3));
+
+  // Low-voltage side: the six RC rows along J2, D1, C1 and C2 at the USB end.
+  const rowY = [8.1, 6.1, 4.1, 2.1, 0.1, -1.9];
+  rowY.forEach((z, i) => {
+    const cx = i < 2 ? 6.1 : 6.4, rx = i < 2 ? 8.85 : 9.5;
+    root.add(at(mesh(box(1.6, 0.5, 0.8), "cap"), cx, 0.25, z), at(mesh(box(1.6, 0.5, 0.8), "black"), rx, 0.25, z));
+  });
+  root.add(at(mesh(box(2.6, 2.2, 4.3), "black"), 17.4, 1.1, -3.8));
+  root.add(at(mesh(box(2.0, 1.25, 1.25), "cap"), 13.2, 0.63, -3.4), at(mesh(box(1.25, 1.25, 2.0), "cap"), 16.8, 0.63, 1.6));
+
+  // The XIAO's sockets: 1x6 at D0-D5, 1x2 at 5V and GND, 8.9 tall.
+  const [cx, xy, cz] = V2.xiao;
+  root.add(span(cx - 6.6, 0, cz - 8.87, cx + 9.14, 8.9, cz - 6.37, "black"));
+  root.add(span(cx + 3.56, 0, cz + 6.37, cx + 9.14, 8.9, cz + 8.87, "black"));
+
+  // J2: the 7-pin receptacle along the slot (6.6 tall), its housing mated on top (8.6 with it).
+  const j2 = new THREE.Group();
+  j2.add(span(-2.65, 0, -5.4, 2.35, 6.6, 9.6));
+  j2.add(span(-2.4, 6.6, -5.1, 2.1, 8.6, 9.3, "soft"));
+  root.add(j2);
+
+  const xiaoPos: P3 = [cx, xy + lift, cz];
   if (xiao) {
-    // Flat on its pads, USB-C over the left edge.
-    xiao.rotation.y = -Math.PI / 2;
-    xiao.position.set(-10.1, T, 2.8);
+    // USB-C toward +x. With it, the header on the used pins: 6 at D0-D5, 2 at 5V and GND.
+    xiao.rotation.y = Math.PI / 2;
+    xiao.position.set(...xiaoPos);
     root.add(xiao);
+    root.add(span(cx - 6.35, xy - 2.5 + lift, cz - 8.87, cx + 8.89, xy + lift, cz - 6.37, "black"));
+    root.add(span(cx + 3.81, xy - 2.5 + lift, cz + 6.37, cx + 8.89, xy + lift, cz + 8.87, "black"));
   }
 
-  // Terminal entries (KiCad y on +z; the underside is -y).
-  const pts: Record<string, [number, number, number]> = {
-    L: [19.9, -4, -12.74],
-    N: [19.9, -4, -7.66],
-    D0: [19.4, -3, 1.0],
-    D1: [19.4, -3, 4.5],
-    D2: [19.4, -3, 8.0],
-    D3: [19.4, -3, 11.5],
-    D4: [11.4, -3, 21.0],
-    D5: [7.9, -3, 21.0],
-    GND: [4.4, -3, 21.0],
+  const pts: Record<string, P3> = {
+    usb: [cx + 11.7 - 6.6, xy + lift + 1.2 + 1.58, cz],
+    rv1: [-12.85, 4.7, -8.4],
   };
-  const side: [number, number, number] = [1, 0, 0], end: [number, number, number] = [0, 0, 1];
-  const out = { L: side, N: side, D0: side, D1: side, D2: side, D3: side, D4: end, D5: end, GND: end };
-  return { root, pts, out };
+  const out: Record<string, P3> = {};
+
+  // L and N: soldered on top, out of the board's underside, stepped 0.9 outward into the
+  // tray's groove, then down past the floor (board.scad mains_wires).
+  const gx = V2.board[0] + 1.4;
+  for (const [name, [x, z], tone] of [
+    ["L", V2.wireL, "live"],
+    ["N", V2.wireN, "neutral"],
+  ] as const) {
+    root.add(at(mesh(cyl(0.6, 2.6, 12), "tin", true), x, -0.3, z));
+    const end: P3 = [gx, V2.floor - tails, z];
+    root.add(wire([[x, -3.0, z], [x, -3.2, z], [gx, -5.8, z], [gx, V2.floor, z], end], tone, 1.4));
+    pts[name] = end;
+    out[name] = [0, -1, 0];
+  }
+
+  // J2's wires, from the housing up, toward +x in one flat row under the XIAO (board.scad j2_wires).
+  if (wires !== "none")
+    for (const k of pins) {
+      const yp = j2Pin(k), yr = j2Row(k);
+      const head: P3[] = [[-0.15, 8.8, yp], [0.6, 9.95, yp], [3.5, 9.95, yr], [14.8, 9.95, yr], [16.6, 5.4, yr]];
+      const xo = 19.7, zb = V2.floor - 0.7;
+      const tail: P3[] =
+        wires === "closed"
+          ? [[19.0, 5.4, yr], [xo, 4.4, yr], [xo, zb + 2, yr], [xo - 1.5, zb, yr], [xo - along, zb, yr]]
+          : [[19.4, 5.0, yr], [24, 3.5, yr], [24 + along, 2.5, yr]];
+      const end = tail[tail.length - 1];
+      root.add(wire([...head, ...tail], "signal", 0.65));
+      pts[`J${k}`] = end;
+      out[`J${k}`] = wires === "closed" ? [-1, 0, 0] : [1, 0, 0];
+    }
+  return { root, xiao, j2, ps1, pts, out };
 }
 
-/** The printed enclosure: base (under the board) and lid (over the XIAO), outside 46 × 56 × 26. */
-export function enclosure(): { base: THREE.Group; lid: THREE.Group } {
-  const inR = 26.4, inW = 21.4, outR = 28, outW = 23;
-  const base = new THREE.Group();
-  const floorT = 1.2, below = 16, boardT = 1.6;
-  const shell = (h: number, withFloor: boolean) => {
-    const sh = flatDisc(outR, outW, [pathOf(flatDisc(inR, inW))]);
-    const g = new THREE.Group();
-    g.add(mesh(extrude(sh, h)));
-    if (withFloor) g.add(mesh(extrude(flatDisc(outR, outW), floorT)));
-    return g;
-  };
-  base.add(shell(floorT + below + boardT, true));
-  // Wire holes on the right wall (J1, J2) and the round end (J3), drawn as dark plugs.
-  for (const z of [-12.74, -7.66]) base.add(at(mesh(cyl(1.8, 0.6, 24).rotateZ(Math.PI / 2), "black", true), outW + 0.1, floorT + below - 4.2, z));
-  for (const z of [1.0, 4.5, 8.0, 11.5]) base.add(at(mesh(cyl(1.5, 0.6, 24).rotateZ(Math.PI / 2), "black", true), outW + 0.1, floorT + below - 2.4, z));
-  for (const x of [11.4, 7.9, 4.4]) base.add(at(mesh(cyl(1.5, 0.6, 24).rotateX(Math.PI / 2), "black", true), x, floorT + below - 2.4, Math.sqrt(outR * outR - x * x) + 0.1));
+/**
+ * The v2 enclosure in the board frame: the cap over the board (a wall through the slot, a roof
+ * just over the USB-C, windows where a part is close to the edge, a slot in the end wall for
+ * J2's wires) and the tray under it (PS1's two flush sides open, L and N in grooves down its
+ * mains end). `tape`: the two wraps, see-through.
+ */
+export function v2Enclosure(): { cap: THREE.Group; tray: THREE.Group; tape: THREE.Group } {
+  const [x0, z0, x1, z1] = V2.board;
+  const ceil = V2.ceil;
+  const cap = new THREE.Group();
+  // Long walls, 0.85 thick, each with its windows cut up from the board.
+  cap.add(slabX([[x0, 0], [-17.1, 0], [-17.1, 5.0], [-8.6, 5.0], [-8.6, 0], [0.6, 0], [0.6, 0.7], [12.6, 0.7], [12.6, 0], [x1, 0], [x1, ceil], [x0, ceil]], z0, 0.85));
+  cap.add(slabX([[x0, 0], [-3.0, 0], [-3.0, 9.0], [2.7, 9.0], [2.7, 0], [x1, 0], [x1, ceil], [x0, ceil]], z1 - 0.85, 0.85));
+  // Mains end, and the USB end with its slot for J2's wires and the window under it.
+  cap.add(span(x0, 0, z0 + 0.85, x0 + 0.8, ceil, z1 - 0.85));
+  cap.add(slabZ([[z0 + 0.85, 4.2], [-6.18, 4.2], [-6.18, ceil], [z0 + 0.85, ceil]], x1 - 1.65, 1.65));
+  cap.add(slabZ([[4.52, 4.2], [7.3, 4.2], [7.3, 0], [z1 - 0.85, 0], [z1 - 0.85, ceil], [4.52, ceil]], x1 - 1.65, 1.65));
+  // The wall between mains and low voltage, and its tongue down through the slot.
+  cap.add(span(-7.0, 0, z0 + 0.85, -5.5, ceil, z1 - 0.85));
+  cap.add(span(-6.65, -1.5, -8.7, -5.85, 0, 8.7));
+  cap.add(span(x0, ceil, z0, x1, V2.top, z1));
 
-  const lid = new THREE.Group();
-  const lidH = 6 + 1.2 + 2.4;
-  const ring = new THREE.Group();
-  ring.add(mesh(extrude(flatDisc(outR, outW, [pathOf(flatDisc(outR - 1.6, outW - 1.6))]), lidH - 1.2)));
-  lid.add(ring);
-  const win = new THREE.Path();
-  // win: x -20.4..-15.2, y 2.8 ± 7.5 (KiCad y, which extrude() maps to +z as the board does).
-  win.moveTo(-20.4, -4.7);
-  win.lineTo(-15.2, -4.7);
-  win.lineTo(-15.2, 10.3);
-  win.lineTo(-20.4, 10.3);
-  win.closePath();
-  const roof = extrude(flatDisc(outR, outW, [win]), 1.2);
-  lid.add(at(mesh(roof), 0, lidH - 1.2, 0));
-  // USB-C cut-out on the left wall (usb_cut): 12.6 wide at y 2.8, 7.2 tall, centred 2.6 above
-  // the board top. Outside, all of it is in the lid (its skirt covers the base's step).
-  const usbLow = floorT + below + 0.6 - (floorT + below + boardT - 2.4); // 1.4 above the lid's lower edge
-  lid.add(at(mesh(box(0.6, 7.2, 12.6), "black"), -outW - 0.1, usbLow + 3.6, 2.8));
-  return { base, lid };
-}
+  const tray = new THREE.Group();
+  const grooves = (from: number): [number, number][] => [
+    [x0, z0],
+    [from, z0],
+    [from, z1],
+    [x0, z1],
+    [x0, 9.6],
+    [-16.1, 9.6],
+    [-16.1, 6.4],
+    [x0, 6.4],
+    [x0, 4.6],
+    [-16.1, 4.6],
+    [-16.1, 1.4],
+    [x0, 1.4],
+  ];
+  tray.add(prism(grooves(x1), V2.floor, V2.floor + 1.2));
+  // The mains end: grooves for L and N, and above them the pockets where they step out.
+  tray.add(prism(grooves(-15.15), V2.floor + 1.2, -V2.t - 4.4));
+  for (const [a, b] of [
+    [z0, 1.4],
+    [4.6, 6.4],
+    [9.6, z1],
+  ])
+    tray.add(prism(rect(x0, a, -15.15, b), -V2.t - 4.4, -V2.t));
+  tray.add(span(-15.15, V2.floor + 1.2, 8.35, x1, -V2.t, z1));
 
-function pathOf(sh: THREE.Shape): THREE.Path {
-  const p = new THREE.Path();
-  const pts = sh.getPoints(96);
-  p.moveTo(pts[0].x, pts[0].y);
-  for (const q of pts.slice(1)) p.lineTo(q.x, q.y);
-  p.closePath();
-  return p;
+  // Two wraps, about 0.2 thick: 19 mm round the cap and the top of the tray, 8 mm below it.
+  // On the USB end they also cover J2's wires folded down the end face.
+  const tape = new THREE.Group();
+  const outer = rect(x0 - 0.2, z0 - 0.2, x1 + 1.5, z1 + 0.2), inner = rect(x0, z0, x1 + 1.3, z1);
+  for (const [a, b] of [
+    [-9.6, 9.4],
+    [-17.6, -9.6],
+  ]) {
+    const m = prism(outer, a, b, "polyimide", [inner]);
+    m.userData.glass = true;
+    tape.add(m);
+  }
+  return { cap, tray, tape };
 }
 
 // ------------------------------------------------------------------------- in the wall
 
 /**
- * A flush wall box, opening toward +z at z = 0, inside 64 × 64, `WALL_D` deep, cut away on the
- * right and on top so the terminals inside show. Deep enough for the enclosure (26) behind a switch (about 24 with its terminals), like
- * the deep boxes the hardware README asks for.
+ * A flush rectangular wall box for an Italian-style plate, mounted upright: inside 50 × 95,
+ * `WALL_D` deep, opening toward +z at z = 0. Cut away on the right and on top so the inside
+ * shows. Typical Chilean sizes from retail listings, not a standard.
  */
-export const WALL_D = 60;
+const WALL_D = 45;
+export const WALL_IN = { w: 50, h: 95 };
 export function wallBox(): THREE.Group {
   const g = new THREE.Group();
-  const s = 64, d = WALL_D, t = 2;
-  g.add(at(mesh(box(s + 2 * t, s + 2 * t, t)), 0, 0, -d - t / 2));
-  g.add(at(mesh(box(t, s + 2 * t, d)), -(s + t) / 2, 0, -d / 2));
-  g.add(at(mesh(box(s + t, t, d)), -t / 2, -(s + t) / 2, -d / 2));
+  const { w, h } = WALL_IN, d = WALL_D, t = 2;
+  g.add(at(mesh(box(w + 2 * t, h + 2 * t, t)), 0, 0, -d - t / 2));
+  g.add(at(mesh(box(t, h + 2 * t, d)), -(w + t) / 2, 0, -d / 2));
+  g.add(at(mesh(box(w + t, t, d)), -t / 2, -(h + t) / 2, -d / 2));
   return g;
 }
 
 /**
- * A one-way wall switch: back box with two screw terminals, rocker plate in front. Each terminal
- * takes its wire into an opening on the back face (at `MECH.l` and `MECH.sl`), screw on top.
+ * A switch module of an Italian-style plate: the rocker in front (z 0 to 4), the body behind it
+ * to z -26, two screw terminals on its back face with their openings facing -z (`MODULE`).
+ * One position is 45 wide and 22.5 tall; the body is a little smaller.
  */
-export function mechanism(): THREE.Group {
+export function switchModule(): THREE.Group {
   const g = new THREE.Group();
-  g.add(at(mesh(box(44, 44, 20)), 0, 0, -10));
-  for (const x of [-12, 12]) {
-    g.add(at(mesh(box(8, 8, 6), "soft"), x, 14, -21));
-    g.add(at(mesh(box(3.4, 3.4, 0.3), "black"), x, 14, -24.1));
-    g.add(at(mesh(cyl(2, 0.8, 20), undefined, true), x, 18.4, -21));
-    g.add(at(mesh(box(3, 0.3, 0.5), undefined), x, 18.9, -21));
+  g.add(at(mesh(box(42, 20, 26)), 0, 0, -13));
+  g.add(at(mesh(box(40, 18, 3)), 0, 0, 2.2));
+  g.add(at(mesh(box(18, 1.2, 0.6)), 0, 4.5, 3.9));
+  for (const x of [-11, 11]) {
+    g.add(at(mesh(box(8, 8, 5), "soft"), x, 0, -28.5));
+    g.add(at(mesh(box(3.4, 3.4, 0.3), "black"), x, 0, -31.1));
+    g.add(at(mesh(cyl(2, 0.8, 20), undefined, true), x, 4.4, -28.5));
+    g.add(at(mesh(box(3, 0.3, 0.5)), x, 4.9, -28.5));
   }
-  g.add(at(mesh(box(80, 80, 3)), 0, 0, 1.5));
-  g.add(at(mesh(box(26, 40, 4)), 0, 0, 5));
-  g.add(at(mesh(box(22, 3, 1)), 0, 12, 7.3));
   return g;
 }
 
-export const MECH = { l: [-12, 14, -23.5] as [number, number, number], sl: [12, 14, -23.5] as [number, number, number] };
-/** A point on the axis of each terminal opening, `d` mm out from the back face. */
-export const mechOut = (t: "l" | "sl", d = 8): [number, number, number] => [t === "l" ? -12 : 12, 14, -24 - d];
+/** A module's terminal openings, local; `moduleOut` gives a point `d` mm out along the wire. */
+export const MODULE = { a: [-11, 0, -30.8] as P3, b: [11, 0, -30.8] as P3 };
+export const moduleOut = (t: "a" | "b", d = 8): P3 => [t === "a" ? -11 : 11, 0, -31 - d];
+
+/** Module positions of the 3-module plate (y), top to bottom. */
+export const PLATE_POS = [22.5, 0, -22.5];
+
+/**
+ * An Italian-style plate for three modules, upright, its back on the wall (z 0..3): switch
+ * modules in the top and bottom positions, a blank cover in the middle one.
+ */
+export function wallPlate(): { root: THREE.Group; modules: THREE.Group[] } {
+  const root = new THREE.Group();
+  const sh = new THREE.Shape(rect(-36, -62, 36, 62).map(([a, b]) => new THREE.Vector2(a, b)));
+  for (const y of PLATE_POS) sh.holes.push(new THREE.Path(rect(-22.5, y - 11.25, 22.5, y + 11.25).map(([a, b]) => new THREE.Vector2(a, b))));
+  root.add(mesh(new THREE.ExtrudeGeometry(sh, { depth: 3, bevelEnabled: false })));
+  const modules = [PLATE_POS[0], PLATE_POS[2]].map((y) => at(switchModule(), 0, y, 0));
+  root.add(...modules);
+  root.add(at(mesh(box(44, 21.5, 2.6)), 0, PLATE_POS[1], 1.6));
+  return { root, modules };
+}
 
 /** WAGO 221-style lever connector with `n` poles, entries facing -x. */
 export function leverConnector(n: number): THREE.Group {

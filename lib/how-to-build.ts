@@ -1,8 +1,10 @@
 // Copy for the Build part of /how-to: what to buy and how to put each switch together
 // (docs/archive/specs/build-guides.md). **label** marks a UI label or key term, as in lib/how-to.ts.
 //
-// The resistor and capacitor values must match the mains carrier board's input circuit
-// (R1–R6, R11–R16, C11–C16 in hue-simple-switch/hardware/). Change both together.
+// The in-wall facts (sizes, parts, J2's pins, wire sizes, install order) and the resistor and
+// capacitor values in RESISTORS must match the v2 mains carrier board: R11–R16 1 kΩ and C11–C16
+// 10 nF, no pull-up (hue-simple-switch/hardware/v2-fit/build.py and REPORT.md). The "Details"
+// links point at headings in hue-simple-switch/hardware/README.md. Change them together.
 
 import type { Product } from "@/lib/how-to";
 
@@ -31,6 +33,8 @@ export type IlloId =
   | "simple-rc3"
   | "simple-box"
   | "wall-board"
+  | "wall-j2"
+  | "wall-tape"
   | "wall-usb"
   | "wall-breaker"
   | "wall-before"
@@ -172,7 +176,7 @@ export const DESIGN_STATUS_LABEL: Record<DesignStatus, string> = {
 
 export const DESIGN_STATUS_TEXT: Record<DesignStatus, string> = {
   experimental:
-    "Unproven. The in-wall board has a known isolation defect, and one was built and later failed. Do not build the current files.",
+    "Unproven. The maintainer built one in-wall board and it is installed and working, but that is one board: no lab test and no insulation test.",
   maintainer: "Built and in use by the maintainer, one installation.",
   community: "Built and reported working by several people.",
 };
@@ -209,8 +213,8 @@ export const SIMPLE_LEVELS: Level[] = [
     id: "wall",
     letter: "C",
     name: "In the wall",
-    needs: "Our mains carrier board and printed enclosure, behind your wall switch.",
-    who: "Do not build the current files: known isolation defect, revised board pending.",
+    needs: "Our mains carrier board in its printed, taped box, between the modules of your wall plate.",
+    who: "Built and installed once by the maintainer. An electrician does the mains work.",
     status: "experimental",
   },
 ];
@@ -404,7 +408,7 @@ export const RESISTORS: { lead: string; body: string }[] = [
   },
   {
     lead: "Long wires (metres, or next to mains cables in a wall): yes.",
-    body: "Per input: a **10 kΩ** pull-up from the pin to 3V3, a **1 kΩ** resistor in series between the pin and the wire, and a **10 nF** capacitor from the wire side of the 1 kΩ to GND. These are the values on our in-wall board.",
+    body: "Per input: a **10 kΩ** pull-up from the pin to 3V3, a **1 kΩ** resistor in series between the pin and the wire, and a **10 nF** capacitor from the wire side of the 1 kΩ to GND. Our in-wall board has the 1 kΩ and the 10 nF on each input, but no 10 kΩ: it uses the chip's own pull-up.",
   },
   {
     lead: "What goes wrong without them on long wires.",
@@ -419,12 +423,12 @@ export const WALL_REQUIREMENTS: { need: string; why: string; more?: { label: str
     why: "The power supply needs live and neutral. Many switch boxes (in Chile, and in older homes in the US and Europe) only have the two live wires. Without a neutral this board can't be used; there is no safe no-neutral version.",
   },
   {
-    need: "Room behind the switch",
-    why: "The enclosure is 46 × 56 mm and 26 mm tall. EU round boxes need the deep (60 mm) kind, UK boxes the 47 mm kind, most US single-gang boxes fit. In Chilean rectangular boxes it fits beside a one-module switch, not behind it. Measure yours.",
-    more: { label: "Box sizes by country", anchor: "#does-it-fit-my-box" },
+    need: "Room between the modules",
+    why: "The board's taped box is 38.3 × 24.05 mm and about 37 mm deep once installed. It has been fitted in one place: a Chilean box with a 3-module plate, a switch in the first and third position and the board behind the free middle one, its 24.05 mm side between the two switches. Anywhere else, it needs that much free space beside or behind the switch, plus room for the lever connectors. Measure yours.",
+    more: { label: "Sizes and box types", anchor: "#does-it-fit-my-box" },
   },
   {
-    need: "A plastic box",
+    need: "A plastic wall box",
     why: "A metal box cuts Wi-Fi range a lot.",
   },
   {
@@ -437,11 +441,31 @@ export type InstallStep = { title: string; body: string; who: "you" | "electrici
 
 export const WALL_INSTALL: InstallStep[] = [
   {
+    title: "Build the box",
+    body: "At your bench, before the electrician comes. Solder the power module flat under the board, the header to the XIAO, and two short tails of 0.75 mm² stranded wire to **L** and **N**. Slide the tray on. Crimp thin switch wires (24 to 30 AWG; 24 if they go into lever connectors) into J2's 7-pin JST PH housing and plug it in with the XIAO out: pins 1 to 6 are **D0**–**D5**, pin 7 is **GND**. Lay them toward the USB end, then seat the XIAO in its sockets, USB-C toward that end, on the marks. Nothing keys the sockets: check it isn't one pin off. Mark each wire with its pin: once the box is closed they leave it in one flat row.",
+    who: "you",
+    more: "#put-it-together",
+    pic: {
+      illo: "wall-j2",
+      alt: "The board with the XIAO lifted off its sockets: J2's housing plugged in, its thin wires running under where the XIAO goes and out at the USB end, and the L and N tails soldered at the other end.",
+    },
+  },
+  {
+    title: "Close it and tape it",
+    body: "Lay the switch wires in the cap's slot under the USB-C and lower the cap straight down. Fold the wires flat down the end. Wrap polyimide (Kapton) tape round it, three turns: about 19 mm wide round the cap and the top of the tray, then about 8 mm round the rest of the tray, and lead the wires along the tray's floor. The tape holds the box together and holds the wires. Over one mains part and over L and N, the tape is the only cover: keep it whole.",
+    who: "you",
+    more: "#put-it-together",
+    pic: {
+      illo: "wall-tape",
+      alt: "The closed box wrapped in amber tape, the L and N tails out of one end, the switch wires folded down the other end under the USB-C port.",
+    },
+  },
+  {
     title: "Set it up over USB, never on mains",
-    body: "Install, Wi-Fi, link, pair the Bridge and set up the inputs, before the XIAO is soldered to the board, or with nothing on the mains terminal. Then unplug USB. From here on, USB is never connected while the board is on mains; updates arrive over Wi-Fi.",
+    body: "With **L** and **N** connected to nothing, plug a USB-C cable into the XIAO through the slot at the end of the box. Install, Wi-Fi, link, pair the Bridge and set up the inputs. Then unplug USB. From here on, USB is never connected while L and N are on mains; updates arrive over Wi-Fi. You can also set up the XIAO on its own, before step 1.",
     who: "you",
     more: "#first-setup-usb-never-on-mains",
-    pic: { illo: "wall-usb", alt: "The carrier board with the XIAO on a USB-C cable, and a red cross on its empty mains terminal." },
+    pic: { illo: "wall-usb", alt: "The closed box with a USB-C cable in the XIAO's port, and a red cross on its loose L and N tails." },
   },
   {
     title: "Breaker off, and check it's dead",
@@ -451,81 +475,84 @@ export const WALL_INSTALL: InstallStep[] = [
   },
   {
     title: "Identify the wires in the box",
-    body: "Permanent live, neutral, the switched live that runs to the lamp, and the wires that run to each switch. Identify each one by testing it, never by its color: colors differ between countries and with the age of the wiring, and older work may follow no convention at all. No neutral: stop here.",
+    body: "Permanent live, neutral, the switched lives that run to the lamps, and the wires that run to each switch. Identify each one by testing it, never by its color: colors differ between countries and with the age of the wiring, and older work may follow no convention at all. No neutral: stop here.",
     who: "electrician",
     more: "#before-you-install-requirements",
-    pic: { illo: "wall-identify", alt: "The wall box opened: permanent live and switched live on the pulled-out switch, neutrals joined in one lever connector, earths in another." },
+    pic: {
+      illo: "wall-identify",
+      alt: "The wall box opened, its plate pulled out with two switch modules: permanent live into both switches, a switched live from each to the lamps, neutrals joined in one lever connector, earths in another.",
+    },
   },
   {
-    title: "Make the lamp permanent",
-    body: "Join the lamp's switched live to the permanent live with a lever connector (for example a WAGO 221). The lamp now stays powered, and the Hue Bridge turns it on and off.",
+    title: "Make the lamps permanent",
+    body: "Join each lamp's switched live to the permanent live with a lever connector (for example a WAGO 221). The lamps now stay powered, and the Hue Bridge turns them on and off.",
     who: "electrician",
-    pic: { illo: "wall-lamp", alt: "The lamp's live joined to the permanent live in a lever connector, and nothing left on the switch." },
+    pic: { illo: "wall-lamp", alt: "Both lamps' lives joined to the permanent live in one lever connector, and nothing left on the switches." },
   },
   {
     title: "Take the switch wires off mains, at both ends",
-    body: "Every wire that runs to a switch is disconnected from live, neutral and the lamp, in this box and at the switch. From now on it only joins the switch to the board.",
+    body: "Every wire that runs to a switch is disconnected from live, neutral and the lamps, in this box and at the switch. From now on it only joins the switch to the board.",
     who: "electrician",
-    pic: { illo: "wall-offmains", alt: "The pulled-out switch with both terminals empty and a No L, no N badge." },
+    pic: { illo: "wall-offmains", alt: "The two switch modules with their terminals empty and a No L, no N badge." },
   },
   {
     title: "Wire the switches",
-    body: "With the board in its base, lid off, in front of the box: each wire goes through its hole in the base wall into its terminal, and the screws are reached through the slots in the base floor. One terminal of each switch to **D0**–**D5** on J2 and J3. The other terminals joined with a lever connector, and one wire from there to **GND** on J3. J2 and J3 take about 1 mm²: for solid 1.5 mm² wire, join a short 0.5–0.75 mm² flexible pigtail with a lever connector.",
+    body: "One terminal of each switch takes its wire from the taped box: **D0** (J2 pin 1) to the first switch, **D1** (pin 2) to the second, and so on. The other terminals are joined with the **GND** wire, pin 7, in one lever connector. Those wires are thin: where a switch is further away on solid 1.5 mm² wire, join that wire to the thin one with a lever connector.",
     who: "electrician",
     more: "#wire-it",
     pic: {
       illo: "wall-switches",
-      alt: "The board in its open base, held in front of the box: two violet low-voltage wires from the pulled-out switch's terminals, through the base wall, into D0 and GND.",
+      alt: "The taped box held in front of the wall box: violet wires from its end to one terminal of each switch module, and the GND wire to a lever connector joined to the other terminal of both.",
     },
   },
   {
     title: "Wire mains",
-    body: "Permanent live to **L** on J1, from the lever connector that joins the lamp's live. Neutral to **N**, from the neutrals' connector. Both go through the two larger holes in the base wall. Earth stays joined to the box's other earth wires, not to the board.",
+    body: "The taped box's **L** tail into the lever connector of the permanent live, the one that joins the lamps' lives. Its **N** tail into the neutrals' connector. Earth stays joined to the box's other earth wires, not to the board.",
     who: "electrician",
     more: "#wire-it",
     pic: {
       illo: "wall-mains",
-      alt: "A third wire from the live connector and from the neutral connector, through the two larger holes in the base, into L and N; the earth connector stays as it was, and the violet switch wires are already on D0 and GND.",
+      alt: "The L tail from the box into the live connector and the N tail into the neutral connector; the earth connector stays as it was, and the violet switch wires are already on the switches.",
     },
   },
   {
-    title: "Close it and fit it",
-    body: "Tape over the slots in the base floor (Kapton or electrical tape) and click the lid on. Push it to the back of the box: behind the switch, or beside it in a rectangular box.",
+    title: "Fit it between the switches",
+    body: "The taped box goes behind the free middle position of the plate: XIAO toward the plate, the power module toward the back of the wall box, its 24.05 mm side between the two switch modules. The tape stays whole.",
     who: "electrician",
-    more: "#print-the-enclosure",
-    pic: { illo: "wall-fit", alt: "The closed enclosure at the back of the box with every wire in its hole, and the switch still pulled out in front." },
+    more: "#does-it-fit-my-box",
+    pic: { illo: "wall-fit", alt: "The plate held in front of the wall box, the taped box between its two switch modules, and its wires running into the box." },
   },
   {
     title: "Check before power",
-    body: "Confirm that no switch wire touches mains anywhere, with a continuity tester if needed. If one does, the board and its USB port would be at mains voltage. Then fix the switch back in its box.",
+    body: "Confirm that no switch wire touches mains anywhere, with a continuity tester if needed. If one does, the board and its USB port would be at mains voltage. Then fix the plate back in its box.",
     who: "electrician",
-    pic: { illo: "wall-check", alt: "The finished wiring, enclosure at the back, with a Checked badge on the violet wire to the switch." },
+    pic: { illo: "wall-check", alt: "The finished wiring with the plate pulled out, a Checked badge on the violet switch wires." },
   },
   {
     title: "Breaker on, and test",
-    body: "Within a minute the board shows as online, a green dot next to it on **Switches**: its LED is behind the switch now. Then press or flip each switch: the lights react.",
+    body: "Within a minute the board shows as online, a green dot next to it on **Switches**: its LED is inside the taped box now. Then press or flip each switch: the lights react.",
     who: "you",
-    pic: { illo: "wall-on", alt: "The switch back in the wall and the lamp lit." },
+    pic: { illo: "wall-on", alt: "The plate back in the wall and the lamps lit." },
   },
 ];
 
 export const WALL_BOARD: Pic = {
   illo: "wall-board",
-  alt: "The carrier board with the XIAO soldered flat on top, the printed lid above it and the base below it.",
+  alt: "The v2 carrier board with the XIAO in its sockets and the power module underneath, the printed cap above it and the tray below it.",
 };
 
 export const WALL_BEFORE: Pic = {
   illo: "wall-before",
-  alt: "Before: the wall box with the live running through the switch to the lamp.",
+  alt: "Before: the wall box with its plate of two switch modules, the live running through each switch to its lamp.",
 };
 
 export const WALL_AFTER: Pic = {
   illo: "wall-after",
-  alt: "After: the lamp's live joined to the permanent live, the enclosure at the back of the box on live and neutral only, and two violet low-voltage wires from it to the switch.",
+  alt: "After: the lamps' lives joined to the permanent live, the taped box between the two switch modules on live and neutral only, and violet low-voltage wires from it to the switches.",
 };
 
 export function buildSummary(product: Product): string {
   return product === "round"
     ? "What to buy, soldering the headers if they came loose, and how the parts go together."
-    : "Build one with no wiring at all or as a button box: what to buy, how to wire it, and whether you need resistors. The in-wall board is withdrawn until a revised board is ready.";
+    : "Build one with no wiring at all, as a button box, or on our in-wall mains board: what to buy, how to wire it, and whether you need resistors.";
 }

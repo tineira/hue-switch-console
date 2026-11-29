@@ -119,6 +119,15 @@ export function renderStill(def: SceneDef, w: number, maxH: number): Still {
     }
     return m;
   };
+  const glass = new Map<string, THREE.MeshBasicMaterial>();
+  const glassFor = (tone: string) => {
+    let m = glass.get(tone);
+    if (!m) {
+      m = new THREE.MeshBasicMaterial({ color: colour(tone), transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide });
+      glass.set(tone, m);
+    }
+    return m;
+  };
   // Earth is green/yellow. Real earth wire is striped lengthwise, which blurs to olive at
   // this scale, so the stripes wind round the wire: one green and one yellow band every 6 mm.
   // A tube's u runs along it and v round it; each wire gets its own repeat for its length.
@@ -169,6 +178,15 @@ export function renderStill(def: SceneDef, w: number, maxH: number): Still {
     const tex = m.userData.texture as THREE.Texture | undefined;
     if (tex) {
       m.material = new THREE.MeshBasicMaterial({ map: tex });
+      continue;
+    }
+    // See-through parts (the tape round the in-wall box): a tinted film with its edges, no
+    // silhouette, drawn after the solid parts so they show through it.
+    if (m.userData.glass) {
+      m.material = glassFor(m.userData.tone ?? "--background");
+      const eg = new THREE.EdgesGeometry(m.geometry, 20);
+      extra.push(eg);
+      m.add(new THREE.LineSegments(eg, edge));
       continue;
     }
     m.material = m.userData.tone === "earth" ? earthFor(m) : fillFor(m.userData.tone ?? "--background");
@@ -263,6 +281,7 @@ export function renderStill(def: SceneDef, w: number, maxH: number): Still {
   disposeTree(def.root);
   extra.forEach((g) => g.dispose());
   fills.forEach((m) => m.dispose());
+  glass.forEach((m) => m.dispose());
   earths.forEach((m) => {
     m.map?.dispose();
     m.dispose();

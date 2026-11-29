@@ -3,29 +3,31 @@ import { DIAL_SIZE, HDR_Z, buildAntenna, buildDisplay, buildHeaders, buildXiao, 
 import {
   BRIDGE,
   BUTTON_LUGS,
-  MECH,
-  WALL_D,
+  MODULE,
+  PLATE_POS,
+  V2_BOX,
+  WALL_IN,
   at,
   box,
   breaker,
   bulb,
-  carrierBoard,
   ceramicCap,
-  enclosure,
   hueBridge,
   joint,
   leverConnector,
   leverEntry,
-  mechOut,
-  mechanism,
   mesh,
+  moduleOut,
   panelButton,
   plate,
   resistor,
   solder,
   usbCable,
+  v2Board,
+  v2Enclosure,
   voltageTester,
   wallBox,
+  wallPlate,
   wire,
   type Tone,
 } from "@/app/how-to/illo/parts";
@@ -757,50 +759,102 @@ function simpleBox(): SceneDef {
 
 // ---------------------------------------------------------------------------------- In the wall
 
-function boardWithXiao() {
-  const x = xiao();
-  const b = carrierBoard(x);
-  return { ...b, x };
+// The v2 board in its box (hue-simple-switch/hardware/v2-fit), in the board frame (parts.ts
+// v2Board): XIAO side up, USB-C and J2's wires toward +x, L and N at the -x end.
+function boardBox(opts: { cap?: boolean; tape?: boolean; lift?: number; wires?: "closed" | "open" | "none"; along?: number; tails?: number; xiaoIn?: boolean } = {}) {
+  const { cap = true, tape = true, lift = 0, wires = "closed", along, tails, xiaoIn = true } = opts;
+  const x = xiaoIn ? xiao() : null;
+  const b = v2Board({ xiao: x, lift, wires, along, tails });
+  const enc = v2Enclosure();
+  const g = group(b.root, enc.tray);
+  if (cap) g.add(enc.cap);
+  if (tape) g.add(enc.tape);
+  return { g, b, x, ...enc };
 }
 
+// Where a point local to `o` is, in the coordinates of `root` (any depth below it).
+function inRoot(root: THREE.Object3D, o: THREE.Object3D, p: V3): V3 {
+  root.updateMatrixWorld(true);
+  const v = o.localToWorld(new THREE.Vector3(...p));
+  const r = root.worldToLocal(v);
+  return [r.x, r.y, r.z];
+}
+
+const BOX_DIR: V3 = [0.5, 0.85, 1.25];
+
 function wallBoard(): SceneDef {
-  const { root: b, x } = boardWithXiao();
-  const { base, lid } = enclosure();
-  // Exploded along the assembly axis, far enough apart that the lid doesn't hide the XIAO.
-  base.position.y = -52;
-  lid.position.y = 34;
-  const root = group(b, base, lid);
+  const { g, b, x, cap, tray } = boardBox({ tape: false, wires: "none", tails: 5 });
+  // Exploded along the assembly axis: the cap goes straight down onto the board, the tray up.
+  cap.position.y = 26;
+  tray.position.y = -26;
   return {
-    root,
-    dir: [0.8, 0.75, 1.3],
+    root: g,
+    dir: BOX_DIR,
     pad: 1.04,
     notes: [
-      note("Lid: window over BOOT and the LED", lid, [-18, 9.6, -3], "left"),
-      note("XIAO soldered flat, USB-C over the edge", x, [0, T + 1.9, -2], "left", "hot"),
-      note("Power module under the board", b, [-9.5, -12, 17], "left"),
-      note("Terminals: L N, and D0–D5 GND", b, [19.9, -4, -3], "right"),
-      note("Base with wire holes. Together 46 × 56 × 26 mm", base, [23, 8, 6], "right"),
+      note("Cap: a wall through the slot keeps mains and 3.3 V apart", cap, [-6.2, V2_BOX.top, V2_BOX.z1], "left"),
+      note("L and N: soldered wires", b.root, [-16.6, 0.6, 8.0], "left"),
+      note("Power module under the board", b.ps1, [-8, -4, 10], "left"),
+      note("XIAO in sockets, USB-C at this end", x!, [0, 3.4, 9], "right", "hot"),
+      note("J2: D0–D5 and GND, crimped", b.j2, [0, 8.6, 9.3], "right"),
+      note("Tray. Closed and taped: 38.3 × 24.05 × 35.5 mm", tray, [12, -10, V2_BOX.z1], "right"),
+    ],
+  };
+}
+
+function wallJ2(): SceneDef {
+  const { g, b, x } = boardBox({ cap: false, tape: false, lift: 18, wires: "open", along: 10, tails: 6 });
+  return {
+    root: g,
+    dir: BOX_DIR,
+    pad: 1.04,
+    notes: [
+      note("XIAO out: crimp the wires and plug them into J2 first", b.j2, [0, 8.6, 9.3], "left", "hot"),
+      note("Pins 1–6: D0–D5. Pin 7: GND", b.j2, [0, 4, 9.6], "left"),
+      note("L and N, in the tray's grooves", b.root, b.pts.L, "left"),
+      note("Then the XIAO, USB-C toward the wires", x!, [0, 3.4, 9], "right"),
+      note("Wires under the XIAO, out at the USB end", b.root, b.pts.J1, "right"),
+    ],
+    marks: [{ kind: "arrow", from: A(b.root, [6.58, 26, 9]), to: A(b.root, [6.58, 13.2, 9]), tone: "hot" }],
+  };
+}
+
+// The closed, taped box seen from its RV1 side, the USB end toward the camera.
+const TAPED_DIR: V3 = [0.85, 0.42, -1.0];
+
+function wallTape(): SceneDef {
+  const { g, b, tape } = boardBox({ along: 16, tails: 16 });
+  return {
+    root: g,
+    dir: TAPED_DIR,
+    pad: 1.04,
+    notes: [
+      note("Tape, about 19 mm, three turns", tape, [-4, 6, V2_BOX.z0 - 0.2], "left"),
+      note("And about 8 mm below it", tape, [-4, -13.5, V2_BOX.z0 - 0.2], "left"),
+      note("L and N tails", b.root, b.pts.L, "left"),
+      note("Here the tape is the only cover over a mains part", b.root, [-12.85, 2.5, V2_BOX.z0 - 0.2], "right", "danger"),
+      note("Switch wires out of the slot, folded down under the tape", b.root, [19.9, -4, -0.8], "right"),
     ],
   };
 }
 
 function wallUsb(): SceneDef {
-  const { root: b, pts } = boardWithXiao();
-  // The XIAO's USB-C mouth is 11.7 out from its centre (-10.1): the tongue goes all the way in.
-  const cable = usbCable([[0, 0, 36], [-12, 0, 50]]);
-  cable.rotation.y = -Math.PI / 2;
-  cable.position.set(-10.1 - USB_MOUTH_Z + 6.6, 1.6 + T + 1.58, 2.8);
-  const root = group(b, cable);
+  const { g, b } = boardBox({ along: 16, tails: 16 });
+  const cable = usbCable([[0, 0, 34], [-10, 0, 48]]);
+  cable.rotation.y = Math.PI / 2;
+  cable.position.set(...b.pts.usb);
+  g.add(cable);
+  const mid: V3 = [(b.pts.L[0] + b.pts.N[0]) / 2, b.pts.L[1] - 2, (b.pts.L[2] + b.pts.N[2]) / 2];
   return {
-    root,
-    dir: [0.6, 1.6, 1.2],
-    fit: [b, cable],
-    pad: 1.03,
+    root: g,
+    dir: TAPED_DIR,
+    fit: [g],
+    pad: 1.04,
     notes: [
-      note("USB-C: install, Wi-Fi, pairing, inputs", cable, [0, 3, 14], "right", "hot"),
-      note("Nothing on the mains terminal", b, pts.L, "right", "danger"),
+      note("USB-C through the slot: install, Wi-Fi, pairing, inputs", cable, [0, 3, 16], "right", "hot"),
+      note("L and N on nothing", b.root, b.pts.L, "left", "danger"),
     ],
-    marks: [{ kind: "cross", at: A(b, [pts.L[0] + 3, pts.L[1], (pts.L[2] + pts.N[2]) / 2]) }],
+    marks: [{ kind: "cross", at: A(b.root, mid) }],
   };
 }
 
@@ -825,189 +879,180 @@ function wallBreaker(): SceneDef {
 }
 
 type WallOpts = {
-  /** Old wiring: live through the switch to the lamp. */
+  /** Old wiring: live through each switch to its lamp. */
   before?: boolean;
-  /** Lamp's switched live joined to the permanent live. */
+  /** The lamps' switched lives joined to the permanent live. */
   lampJoined?: boolean;
   /**
-   * The board. "out": in its base, lid off, held in front of the box while it's wired (each wire
-   * goes through its hole in the base wall, and the terminal screws are reached through the
-   * base floor). "in": the closed enclosure at the back of the box.
+   * The board's taped box. "out": held in front of the wall box while it's wired. "plate":
+   * behind the plate's free middle position, between the two switch modules.
    */
-  board?: "out" | "in";
+  board?: "out" | "plate";
   switchWires?: boolean;
   mains?: boolean;
-  /** Switch mounted in the box instead of pulled out in front. */
+  /** The plate fixed on the wall box instead of pulled out in front. */
   mounted?: boolean;
   lit?: boolean;
-  /** Draw the lamp at the end of its cable. */
+  /** Draw the lamps at the end of their cable. */
   lamp?: boolean;
 };
 
-// Relative position of `p` (local to `o`, a direct child of the scene root) in scene mm.
-function inScene(o: THREE.Object3D, p: V3): V3 {
-  o.updateMatrix();
-  const v = new THREE.Vector3(...p).applyMatrix4(o.matrix);
-  return [v.x, v.y, v.z];
-}
-
-// A cutaway wall box (right side and top open) seen from the front right, above. The switch is pulled out to
-// the front left, turned round so its terminal openings face us. Lever connectors lie with
-// their openings toward the front. The carrier board stands at the back, XIAO side to the
-// front, turned so J1/J2 open upward and J3 opens to the right (the open side): every wire
-// visibly goes into an opening. While it's wired, the same way round, it's out in front of the box.
+// A cutaway wall box (right side and top open) for an upright 3-module plate, seen from the front
+// right, above. The plate is pulled out to the front left and turned round, so its two switch
+// modules' terminals face us. Lever connectors lie in the box with their openings toward the
+// front. The board's taped box goes behind the plate's middle position: XIAO toward the plate,
+// its J2 end to the right. While it's wired it's held out in front of the box, roof up.
 function wallScene(o: WallOpts) {
   const root = group();
   root.add(wallBox());
-  const mech = mechanism();
+  const { root: plate, modules } = wallPlate();
   if (!o.mounted) {
-    mech.position.set(-54, -14, 38);
-    mech.rotation.y = -2.5;
+    plate.position.set(-64, -18, 44);
+    plate.rotation.y = -2.5;
   }
-  root.add(mech);
-  // The lamp only where the step is about it; elsewhere its cable just leaves the picture.
+  root.add(plate);
+  const [modA, modB] = modules;
+  const S = (obj: THREE.Object3D, p: V3) => inRoot(root, obj, p);
+
+  // Two pendant lamps on one cable, only where the step is about them.
   const withLamp = Boolean(o.lamp);
-  // A pendant lamp: hanging from its cable, cap up.
-  const lampBulb = at(bulb(Boolean(o.lit)), 70, 44, -30);
-  lampBulb.scale.setScalar(0.85);
-  lampBulb.rotation.z = Math.PI;
-  if (withLamp) root.add(lampBulb);
+  const lamps = [64, 94].map((x) => {
+    const l = at(bulb(Boolean(o.lit)), x, 50, -30);
+    l.scale.setScalar(0.75);
+    l.rotation.z = Math.PI;
+    return l;
+  });
+  if (withLamp) root.add(...lamps);
 
   const w = (pts: V3[], tone: Tone, r = 0.9) => root.add(wire(pts, tone, r));
-  // Sheathed cables in through the top, supply and lamp, both on the left and near the front:
-  // from this camera they don't hide the board's terminals.
-  const CZ = -8;
-  const sup: V3 = [-26, 30, CZ], lamp: V3 = [-12, 30, CZ];
-  root.add(wire([[sup[0], 52, CZ], [sup[0], 32.5, CZ]], "switched", 3));
-  const lampUp: V3[] = withLamp ? [[lamp[0], 50, CZ], [14, 62, CZ - 6], [62, 60, -28], [70, 52, -30], [70, 45, -30]] : [[lamp[0], 52, CZ]];
-  root.add(wire([[lamp[0], 32.5, CZ], ...lampUp], "switched", 3));
+  // Two cables in through the top, near the front: the supply, and the one to the lamps.
+  const CZ = -12;
+  const TOP = WALL_IN.h / 2 + 6;
+  const sup: V3 = [-14, TOP, CZ], lampC: V3 = [6, TOP, CZ];
+  root.add(wire([[sup[0], TOP + 18, CZ], [sup[0], TOP, CZ]], "switched", 3.2));
+  const lampUp: V3[] = withLamp
+    ? [[lampC[0], TOP + 14, CZ], [22, TOP + 22, CZ - 8], [64, TOP + 20, -30], [64, 50.5, -30]]
+    : [[lampC[0], TOP + 18, CZ]];
+  root.add(wire([[lampC[0], TOP, CZ], ...lampUp], "switched", 3.2));
+  if (withLamp) root.add(wire([[64, TOP + 20, -30], [80, TOP + 21, -30], [94, TOP + 20, -30], [94, 50.5, -30]], "switched", 2.4));
+  // Conductor ends at each cable's mouth: supply L, N, E; lamps SL1, SL2, N, E.
+  const c = (cable: V3, dx: number): V3 => [cable[0] + dx, cable[1] - 0.5, cable[2]];
+  const supL = c(sup, -2.4), supN = c(sup, 0), supE = c(sup, 2.4);
+  const sl1 = c(lampC, -3.3), sl2 = c(lampC, -1.1), lampN = c(lampC, 1.1), lampE = c(lampC, 3.3);
 
-  // Into a mechanism terminal (from outside), or out of it.
-  const mOut = (t: "l" | "sl", d: number) => inScene(mech, mechOut(t, d));
-  const reach = o.mounted ? 3 : 9;
-  const intoMech = (t: "l" | "sl"): V3[] => [mOut(t, reach), mOut(t, 3), inScene(mech, t === "l" ? MECH.l : MECH.sl)];
+  // Lever connectors, openings toward the front. Mains ones on the box's floor, earth up top.
+  const lever = (n: number, x: number, y: number, z: number, parent: THREE.Object3D = root) => {
+    const cn = at(leverConnector(n), x, y, z);
+    cn.rotation.y = Math.PI / 2;
+    parent.add(cn);
+    return cn;
+  };
+  const FLOOR = -WALL_IN.h / 2;
+  const nN = o.mains ? 3 : 2, nL = o.mains ? 4 : 3;
+  const nConn = lever(nN, 13, FLOOR, -30);
+  const eConn = lever(2, -13, 36, -30);
+  const lConn = o.lampJoined ? lever(nL, -11, FLOOR, -30) : null;
+  const lv = (cn: THREE.Object3D, n: number, i: number, d: number) => S(cn, leverEntry(n, i, d));
+  const intoLever = (cn: THREE.Object3D, n: number, i: number): V3[] => [lv(cn, n, i, 10), lv(cn, n, i, 3), lv(cn, n, i, 0)];
+  // Down from a cable's mouth into a connector, round the front of the box's inside.
+  const down = (from: V3, cn: THREE.Object3D, n: number, i: number, sx: number): V3[] => {
+    const a = lv(cn, n, i, 10);
+    return [from, [from[0], from[1] - 6, from[2] + 2], [sx, from[1] - 14, -6], [sx, a[1] + 12, -5], [a[0], a[1] + 3, a[2] + 3], ...intoLever(cn, n, i)];
+  };
+  w(down(supN, nConn, nN, 0, 20), "neutral");
+  w(down(lampN, nConn, nN, 1, 22), "neutral");
+  w([supE, [supE[0], supE[1] - 5, supE[2] - 2], ...intoLever(eConn, 2, 0).map((p, i) => (i ? p : [p[0], p[1] + 3, p[2] + 2] as V3))], "earth");
+  w([lampE, [lampE[0] - 3, lampE[1] - 4, lampE[2]], [lampE[0] - 12, lampE[1] - 6, -16], ...intoLever(eConn, 2, 1)], "earth");
 
-  // Lever connectors in a row on the box floor, openings toward the front. With the switch back
-  // in, the only room left is a 10 mm strip on each side of it (and in front of the floor row),
-  // so wires run: along the top, down the left (live, neutral) or right (earth) side, along the
-  // floor row's front into their openings. Local (x, y, z) → (cx + z, cy + y, cz - x).
-  const lever = (n: number, x: number) => {
-    const c = at(leverConnector(n), x, -32, -20);
-    c.rotation.y = Math.PI / 2;
-    root.add(c);
-    return c;
-  };
-  const nN = o.mains ? 3 : 2, nL = o.mains ? 3 : 2;
-  const nConn = lever(nN, -3);
-  const eConn = lever(2, 16);
-  const lv = (c: THREE.Object3D, n: number, i: number, d: number) => inScene(c, leverEntry(n, i, d));
-  const intoLever = (c: THREE.Object3D, n: number, i: number): V3[] => [lv(c, n, i, 10), lv(c, n, i, 3), lv(c, n, i, 0)];
-  // From a cable end down a side strip at x `sx`, then along the front of the floor row.
-  const drop = (from: V3, sx: number, c: THREE.Object3D, n: number, i: number): V3[] => {
-    const a = lv(c, n, i, 10);
-    return [from, [from[0], 26, CZ + 2], [sx, 23, -3.5], [sx, -24.5, -3], [a[0] + (a[0] > sx ? -2 : 2), -26, -1.3], ...intoLever(c, n, i)];
-  };
-  // Out of a connector, back along the floor row (behind the incoming hooks), up the left side
-  // deep in the box, over the top behind the switch.
-  const riseLeft = (c: THREE.Object3D, n: number, i: number, sx: number, zDeep: number): V3[] => {
-    const a = lv(c, n, i, 10);
-    return [...intoLever(c, n, i).reverse(), [a[0], -24.6, -2.5], [sx + 2, -24.3, -3.5], [sx, -22, zDeep], [sx, 22, zDeep], [sx + 6, 27, zDeep - 8]];
-  };
-
-  const lConn = o.lampJoined ? lever(nL, -22) : null;
-  w(drop([sup[0] - 2.5, sup[1], sup[2]], -26.5, nConn, nN, 0), "neutral");
-  w(drop([lamp[0] - 2.5, lamp[1], lamp[2]], -24.5, nConn, nN, 1), "neutral");
-  w(drop([sup[0] + 2.5, sup[1], sup[2]], 25, eConn, 2, 0), "earth");
-  w(drop([lamp[0] + 2.5, lamp[1], lamp[2]], 27, eConn, 2, 1), "earth");
+  // Into a module's terminal (from outside), or out of it.
+  const reach = o.mounted ? 4 : 10;
+  const intoMod = (m: THREE.Object3D, t: "a" | "b"): V3[] => [S(m, moduleOut(t, reach)), S(m, moduleOut(t, 3)), S(m, MODULE[t])];
+  // Over the box's front top edge, toward the pulled-out plate.
+  const overTop = (from: V3, dx: number): V3[] => [from, [from[0] + dx, from[1] + 4, from[2] + 6], [from[0] + dx - 10, from[1] + 2, 10]];
 
   if (o.before) {
-    // Round the plate's edge (local x -40) to the terminal side, not through the plate.
-    w([sup, [-24, 20, -10], inScene(mech, [-47, 22, -5]), inScene(mech, [-34, 18, -24]), ...intoMech("l")], "live");
-    w([lamp, [-4, 16, 4], [-10, -8, 30], [-36, -10, 62], ...intoMech("sl")], "switched");
+    w([...overTop(supL, -4), [-46, 20, 34], ...intoMod(modA, "a")], "live");
+    // The feed loops on to the second switch.
+    w([...intoMod(modA, "a").reverse(), S(modA, [-16, -12, -38]), ...intoMod(modB, "a")], "live");
+    w([...overTop(sl1, -6), [-40, 26, 30], ...intoMod(modA, "b")], "switched");
+    w([...overTop(sl2, -8), [-38, 4, 32], ...intoMod(modB, "b")], "switched");
   } else if (lConn) {
-    w(drop(sup, -30.5, lConn, nL, 0), "live");
-    w(drop(lamp, -28.5, lConn, nL, 1), "switched");
+    w(down(supL, lConn, nL, 0, -22), "live");
+    w(down(sl1, lConn, nL, 1, -20), "switched");
+    w(down(sl2, lConn, nL, 2, -18), "switched");
   }
 
-  let board: ReturnType<typeof boardWithXiao> | null = null;
-  // Board-local → scene: KiCad x (J1/J2 side) up, the XIAO side to the front, J3's end to the right.
-  const out = o.board === "out";
-  const BOARD_AT: V3 = out ? BOARD_OUT : [0, 0, -WALL_D + 17.2];
-  const turn = new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(1, 0, 0));
-  let enc: THREE.Group | null = null;
+  // The board's taped box.
+  let bb: ReturnType<typeof boardBox> | null = null;
   if (o.board) {
-    board = boardWithXiao();
-    board.root.setRotationFromMatrix(turn);
-    board.root.position.set(...BOARD_AT);
-    root.add(board.root);
-    const { base, lid } = enclosure();
-    base.position.y = -17.2;
-    lid.position.y = -0.8;
-    enc = out ? group(base) : group(base, lid);
-    enc.setRotationFromMatrix(turn);
-    enc.position.set(...BOARD_AT);
-    root.add(enc);
+    bb = boardBox({ along: 4, tails: 4 });
+    if (o.board === "plate") {
+      // Plate frame: board x along x, its roof toward the plate (+z), KiCad y down the wall (-y).
+      bb.g.setRotationFromMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, -1, 0)));
+      bb.g.position.set(0, PLATE_POS[1], -1 - V2_BOX.top);
+      plate.add(bb.g);
+    } else {
+      bb.g.position.set(...BOARD_OUT);
+      root.add(bb.g);
+    }
   }
-  const bw = (p: V3): V3 => inScene(board!.root, p);
-  // Into a board terminal, through its hole in the base wall. The enclosure leaves about 9 mm
-  // to the box's top wall over J1/J2, and 4 mm to the side wall past J3.
-  const intoBoard = (k: string): V3[] => {
-    const p = board!.pts[k], u = board!.out[k];
-    const off = (d: number): V3 => bw([p[0] + u[0] * d, p[1] + u[1] * d, p[2] + u[2] * d]);
-    return u[0] ? [off(8), off(3), bw(p)] : [off(7), off(4), bw(p)];
+  const bp = (k: string) => S(bb!.b.root, bb!.b.pts[k]);
+  // A point `d` mm on from a tail's end, along the way it leaves.
+  const bOut = (k: string, d: number): V3 => {
+    const e = bb!.b.pts[k], u = bb!.b.out[k];
+    return S(bb!.b.root, [e[0] + u[0] * d, e[1] + u[1] * d, e[2] + u[2] * d]);
   };
-  // Scene offset from the board's origin, for routing round the module held out in front.
-  const B = (dx: number, dy: number, dz: number): V3 => [BOARD_AT[0] + dx, BOARD_AT[1] + dy, BOARD_AT[2] + dz];
-  if (board && o.switchWires) {
-    const l = inScene(mech, MECH.l), sl = inScene(mech, MECH.sl);
-    if (out) {
-      // Over the top into D0; under the module and up its right end into GND.
-      w([...intoMech("l").reverse(), [l[0] + 14, l[1] + 16, l[2] - 4], B(-10, 36, -6), B(1, 30, -3), ...intoBoard("D0")], "signal", 0.8);
-      w([...intoMech("sl").reverse(), [sl[0] + 4, sl[1] - 24, sl[2] - 4], B(-36, -30, -2), B(4, -32, -8), B(38, -16, -7), B(34, 2, -4), ...intoBoard("GND")], "signal", 0.8);
-    } else if (o.mounted) {
-      w([...intoMech("l").reverse(), [l[0] + 6, 24, -26], [2, 27, -36], ...intoBoard("D0")], "signal", 0.8);
-      w([...intoMech("sl").reverse(), [sl[0] + 10, 10, -26], [29, 6, -36], ...intoBoard("GND")], "signal", 0.8);
+
+  // The switches' common return: a low-voltage connector by the plate, behind the top module.
+  let gConn: THREE.Object3D | null = null;
+  if (bb && o.switchWires) {
+    gConn = lever(3, 13, 34, -26, plate);
+    const g = (i: number) => intoLever(gConn!, 3, i);
+    const route = (k: string, via: V3[], to: V3[]) => w([bp(k), bOut(k, 4), ...via, ...to], "signal", 0.65);
+    if (o.board === "out") {
+      route("J1", [B(-20, -10, -8), B(-60, 10, -20)], intoMod(modA, "a"));
+      route("J2", [B(-20, -12, -6), B(-56, -14, -16)], intoMod(modB, "a"));
+      route("J7", [B(-20, -14, -4), B(-52, 4, -30)], g(0));
     } else {
-      w([...intoMech("l").reverse(), [l[0] + 18, l[1] + 20, l[2] - 6], [8, 27, 0], [4, 28, -30], ...intoBoard("D0")], "signal", 0.8);
-      w([...intoMech("sl").reverse(), [sl[0] + 16, sl[1] - 16, sl[2] - 4], [10, -26, 20], [29, -8, -10], [29, 2, -38], ...intoBoard("GND")], "signal", 0.8);
+      route("J1", [S(plate, [8, 14, -34])], intoMod(modA, "a"));
+      route("J2", [S(plate, [8, -14, -34])], intoMod(modB, "a"));
+      route("J7", [S(plate, [16, 16, -36])], g(0));
     }
+    w([...g(1).reverse(), S(plate, [14, 28, -36]), ...intoMod(modA, "b")], "signal", 0.65);
+    w([...g(2).reverse(), S(plate, [22, 10, -38]), S(plate, [22, -16, -38]), ...intoMod(modB, "b")], "signal", 0.65);
   }
-  if (board && o.mains && lConn) {
-    if (out) {
-      // Out of the floor row toward the front, up, and down into the two larger holes.
-      const forward = (c: THREE.Object3D, n: number, dx: number): V3[] => {
-        const a = lv(c, n, 2, 10);
-        return [...intoLever(c, n, 2).reverse(), [a[0], -22, 6], B(-12.7 + dx, 30, -14)];
-      };
-      w([...forward(lConn, nL, 0), B(-12.7, 30, -6), ...intoBoard("L")], "live");
-      w([...forward(nConn, nN, 4), B(-7.7, 30, -6), ...intoBoard("N")], "neutral");
-    } else {
-      w([...riseLeft(lConn, nL, 2, -30.5, -12), ...intoBoard("L")], "live");
-      w([...riseLeft(nConn, nN, 2, -28, -15), ...intoBoard("N")], "neutral");
-    }
+  if (bb && o.mains && lConn) {
+    const into = (k: "L" | "N", cn: THREE.Object3D, n: number, i: number, tone: Tone) => {
+      const a = lv(cn, n, i, 10);
+      w([bp(k), bOut(k, 4), [a[0], a[1] + 14, a[2] + 10], ...intoLever(cn, n, i)], tone);
+    };
+    into("L", lConn, nL, 3, "live");
+    into("N", nConn, nN, 2, "neutral");
   }
-  return { root, mech, lampBulb, nConn, eConn, lConn, board, enc, bw, L: inScene(mech, MECH.l), SL: inScene(mech, MECH.sl) };
+  return { root, plate, modA, modB, lamps, nConn, eConn, lConn, gConn, bb, S };
 }
+
+// The taped box held out in front of the wall box while it's wired (scene mm), roof up.
+const BOARD_OUT: V3 = [24, -78, 46];
+const B = (dx: number, dy: number, dz: number): V3 => [BOARD_OUT[0] + dx, BOARD_OUT[1] + dy, BOARD_OUT[2] + dz];
 
 const WALL_DIR: V3 = [0.85, 0.8, 1.0];
 // Narrow callout columns, so the box gets the width.
 const WALL_WRAP = 12;
-// The board in its open base, held in front of the box while it's wired (board origin, scene mm).
-const BOARD_OUT: V3 = [10, -56, 34];
 
 function wallBefore(labels: boolean): SceneDef {
   const s = wallScene({ before: true, lamp: !labels });
   const notes: Note[] = labels
     ? [
-        note("Permanent live (L)", s.mech, [-34, 18, -24], "left"),
-        note("Switched live, to lamp", s.root, [-10, 6, 6], "left"),
+        note("Permanent live (L)", s.modA, MODULE.a, "right"),
+        note("Switched lives, to the lamps", s.modB, MODULE.b, "right"),
         note("Neutrals (N), joined", s.nConn, [0, 8, 0], "right"),
         note("Earths, joined", s.eConn, [0, 8, 0], "right"),
-        note("Switch, pulled out", s.mech, [0, -22, -10], "left"),
+        note("Plate with two switches, pulled out", s.plate, [0, -60, 3], "left"),
       ]
     : [
-        note("Live runs through the switch", s.mech, [0, -22, -10], "left"),
-        note("Switch off, lamp off", s.lampBulb, [14, 36, 0], "right"),
+        note("Live runs through each switch", s.plate, [0, -60, 3], "left"),
+        note("Switch off, lamp off", s.lamps[0], [14, 36, 0], "right"),
       ];
   return { root: s.root, dir: WALL_DIR, wrap: WALL_WRAP, pad: 1.03, notes };
 }
@@ -1020,14 +1065,11 @@ function wallLamp(): SceneDef {
     wrap: WALL_WRAP,
     pad: 1.03,
     notes: [
-      note("Lamp's live joined to L", s.lConn!, [0, 10, 0], "right", "hot"),
-      note("The lamp stays powered", s.lampBulb, [14, 36, 0], "right"),
-      note("Switch now free", s.mech, [0, 14, -24], "left"),
+      note("Lamps' lives joined to L", s.lConn!, [0, 10, 0], "right", "hot"),
+      note("The lamps stay powered", s.lamps[1], [14, 36, 0], "right"),
+      note("Switches now free", s.plate, [0, -60, 3], "left"),
     ],
-    marks: [
-      { kind: "cross", at: A(s.mech, MECH.l) },
-      { kind: "cross", at: A(s.mech, MECH.sl) },
-    ],
+    marks: (["a", "b"] as const).flatMap((t) => [s.modA, s.modB].map((m) => ({ kind: "cross" as const, at: A(m, MODULE[t]) }))),
   };
 }
 
@@ -1038,8 +1080,8 @@ function wallOffMains(): SceneDef {
     dir: WALL_DIR,
     wrap: WALL_WRAP,
     pad: 1.03,
-    notes: [note("Off mains at both ends", s.mech, [0, 14, -24], "left", "danger")],
-    marks: [{ kind: "badge", at: A(s.mech, [0, 28, -24]), text: "No L, no N", tone: "danger" }],
+    notes: [note("Off mains at both ends", s.plate, [0, -60, 3], "left", "danger")],
+    marks: [{ kind: "badge", at: A(s.plate, [0, 0, -34]), text: "No L, no N", tone: "danger" }],
   };
 }
 
@@ -1051,10 +1093,11 @@ function wallSwitches(): SceneDef {
     wrap: WALL_WRAP,
     pad: 1.03,
     notes: [
-      note("One terminal to D0", s.root, s.bw(s.board!.pts.D0), "right"),
-      note("The other to GND", s.root, s.bw(s.board!.pts.GND), "right"),
-      note("Board in its base, lid off", s.board!.root, [-2, 1.6, -14], "right"),
-      note("Violet: 3.3 V only", s.mech, [0, 14, -24], "left"),
+      note("D0 to one terminal of the first switch", s.modA, MODULE.a, "left"),
+      note("D1 to the second", s.modB, MODULE.a, "left"),
+      note("GND joined to both other terminals", s.gConn!, [0, 8, 0], "left"),
+      note("Violet: 3.3 V only", s.root, B(26, -8, 0), "right"),
+      note("The taped box", s.bb!.g, [0, V2_BOX.top, 0], "right"),
     ],
   };
 }
@@ -1067,51 +1110,51 @@ function wallMains(): SceneDef {
     wrap: WALL_WRAP,
     pad: 1.03,
     notes: [
-      note("Permanent live to L", s.root, s.bw(s.board!.pts.L), "right", "hot"),
-      note("Neutral to N", s.root, s.bw(s.board!.pts.N), "right", "hot"),
+      note("L tail to the permanent live", s.lConn!, [0, 10, 0], "right", "hot"),
+      note("N tail to the neutrals", s.nConn, [0, 10, 0], "right", "hot"),
       note("Earth stays with earths", s.eConn, [0, 8, 0], "right"),
     ],
   };
 }
 
-/** The finished wiring, enclosure at the back and the switch still out: fit, check, and "after". */
+/** The finished wiring, the box behind the plate and the plate still out: fit, check, and "after". */
 function wallDone(kind: "fit" | "check" | "after"): SceneDef {
-  const s = wallScene({ lampJoined: true, board: "in", switchWires: true, mains: true });
-  // A point on the GND switch wire (a control point of its route out of the switch).
-  const sw: V3 = [s.SL[0] + 16, s.SL[1] - 16, s.SL[2] - 4];
-  const lid = s.bw([-10, 8.8, -12]);
+  const s = wallScene({ lampJoined: true, board: "plate", switchWires: true, mains: true });
+  // A point on the D0 wire, near the module.
+  const sw = s.S(s.modA, moduleOut("a", 9));
+  const box = s.S(s.bb!.g, [0, V2_BOX.floor, V2_BOX.z0]);
   const notes: Note[] =
     kind === "fit"
       ? [
-          note("Lid on, tape over the slots in the base floor", s.root, lid, "right", "hot"),
-          note("Switch goes in front", s.mech, [0, -22, -10], "left"),
+          note("The taped box between the two switches, behind the middle position", s.bb!.g, [0, V2_BOX.floor, 0], "right", "hot"),
+          note("Its wires fold into the box", s.root, s.S(s.bb!.b.root, s.bb!.b.pts.L), "right"),
         ]
       : kind === "check"
         ? [
-            note("No switch wire touches L or N", s.root, sw, "left", "ok"),
-            note("Mains only into L and N", s.root, s.bw(s.board!.pts.L), "right"),
+            note("No switch wire touches L or N", s.root, sw, "right", "ok"),
+            note("Mains only into L and N", s.lConn!, [0, 10, 0], "right"),
           ]
         : [
-            note("Lamp's live joined to L", s.lConn!, [0, 10, 0], "right", "hot"),
-            note("Board on L and N only", s.root, s.bw(s.board!.pts.L), "right"),
-            note("Old switch wires: 3.3 V only", s.root, sw, "left"),
+            note("Lamps' lives joined to L", s.lConn!, [0, 10, 0], "right", "hot"),
+            note("Board on L and N only", s.root, box, "right"),
+            note("Switch wires: 3.3 V only", s.root, sw, "right"),
           ];
-  const marks: Mark[] = kind === "check" ? [{ kind: "badge", at: A(s.root, [sw[0], sw[1] - 9, sw[2]]), text: "Checked", tone: "ok" }] : [];
+  const marks: Mark[] = kind === "check" ? [{ kind: "badge", at: A(s.root, [sw[0], sw[1] - 10, sw[2]]), text: "Checked", tone: "ok" }] : [];
   return { root: s.root, dir: WALL_DIR, wrap: WALL_WRAP, pad: 1.03, notes, marks };
 }
 
 function wallOn(): SceneDef {
-  const s = wallScene({ lampJoined: true, board: "in", switchWires: true, mains: true, mounted: true, lit: true, lamp: true });
+  const s = wallScene({ lampJoined: true, board: "plate", switchWires: true, mains: true, mounted: true, lit: true, lamp: true });
   return {
     root: s.root,
     dir: WALL_DIR,
     wrap: WALL_WRAP,
     pad: 1.03,
     notes: [
-      note("Switch back in", s.mech, [30, 30, 3], "left"),
-      note("Press: the lamp reacts", s.lampBulb, [14, 36, 0], "right", "ok"),
+      note("Plate back in", s.modA, [0, 9, 4], "left"),
+      note("Press: the lamp reacts", s.lamps[0], [14, 36, 0], "right", "ok"),
     ],
-    marks: [{ kind: "glow", at: A(s.lampBulb, [0, 34, 0]), r: 40 }],
+    marks: [{ kind: "glow", at: A(s.lamps[0], [0, 34, 0]), r: 34 }],
   };
 }
 
@@ -1174,6 +1217,10 @@ export function buildScene(id: IlloId): SceneDef {
       return simpleBox();
     case "wall-board":
       return wallBoard();
+    case "wall-j2":
+      return wallJ2();
+    case "wall-tape":
+      return wallTape();
     case "wall-usb":
       return wallUsb();
     case "wall-breaker":
