@@ -4,7 +4,7 @@ import * as THREE from "three";
 // and Round Display (app/landing/round-model.ts). Everything is in mm, unscaled: the scene puts
 // all parts in one group scaled to metres. A mesh's `userData.tone` picks its fill colour in
 // the line style (illo/render.ts); `userData.smooth` drops the crease lines of round parts.
-// The carrier board and its box follow hue-simple-switch/hardware/v2-fit (build.py, enclosure/).
+// The carrier board and its box follow hue-simple-switch/hardware (build.py, enclosure/).
 
 export type Tone =
   | "hot"
@@ -278,13 +278,13 @@ export function bulb(lit: boolean): THREE.Group {
   return g;
 }
 
-// ------------------------------------------------------ v2 carrier board (hardware/v2-fit)
+// ---------------------------------------------------------- v2 carrier board (hardware/)
 
 type P3 = [number, number, number];
 
 // Board frame, in mm: x and z are KiCad's x and y (KiCad's y points down, so seen from above
 // with -z up the screen this is KiCad's top view), y is up from the board's top face, like
-// enclosure.scad's z. The numbers come from hue-simple-switch/hardware/v2-fit: build.py (parts),
+// enclosure.scad's z. The numbers come from hue-simple-switch/hardware: build.py (parts),
 // enclosure/board.scad (the XIAO and both wire runs) and enclosure/enclosure.scad (tray, cap,
 // tape), all of which give KiCad's y before their final mirror.
 const V2 = {

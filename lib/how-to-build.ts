@@ -3,7 +3,7 @@
 //
 // The in-wall facts (sizes, parts, J2's pins, wire sizes, install order) and the resistor and
 // capacitor values in RESISTORS must match the v2 mains carrier board: R11–R16 1 kΩ and C11–C16
-// 10 nF, no pull-up (hue-simple-switch/hardware/v2-fit/build.py and REPORT.md). The "Details"
+// 10 nF, no pull-up (hue-simple-switch/hardware/build.py and REPORT.md). The "Details"
 // links point at headings in hue-simple-switch/hardware/README.md. Change them together.
 
 import type { Product } from "@/lib/how-to";

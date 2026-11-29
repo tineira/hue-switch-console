@@ -760,7 +760,7 @@ function simpleBox(): SceneDef {
 
 // ---------------------------------------------------------------------------------- In the wall
 
-// The v2 board in its box (hue-simple-switch/hardware/v2-fit), in the board frame (parts.ts
+// The v2 board in its box (hue-simple-switch/hardware), in the board frame (parts.ts
 // v2Board): XIAO side up, USB-C and J2's wires toward +x, L and N at the -x end.
 function boardBox(opts: { cap?: boolean; tape?: boolean; lift?: number; wires?: "closed" | "open" | "none"; along?: number; tails?: number; xiaoIn?: boolean } = {}) {
   const { cap = true, tape = true, lift = 0, wires = "closed", along, tails, xiaoIn = true } = opts;
