@@ -24,7 +24,12 @@ import {
 } from "@/lib/web-setup/devices";
 import { ChipMismatchError, flashProduct } from "@/lib/web-setup/flash";
 import { hueBoot, hueClear, hueGet, hueGetSettled, huePair } from "@/lib/web-setup/huecmd";
-import { mintUsbDeviceToken, writeConsoleNvs } from "@/lib/web-setup/hueset";
+import {
+  HueOkTimeoutError,
+  lateUrlConfirmed,
+  mintUsbDeviceToken,
+  writeConsoleNvs,
+} from "@/lib/web-setup/hueset";
 import {
   PING_MISS_COPY,
   provisionWifi,
@@ -32,6 +37,7 @@ import {
   scanNetworks,
   type WifiNetwork,
 } from "@/lib/web-setup/improv";
+import { isOpenNetwork, manualEntryOpen, shouldAutoScan } from "@/lib/web-setup/wifi-step";
 import {
   loadManifestStatus,
   type ManifestStatus,
@@ -68,7 +74,6 @@ import { Illo } from "@/app/how-to/illo/illo";
 import { StateVisual } from "@/app/how-to/visuals";
 import {
   ButtonSteps,
-  InstallBarMock,
   CantBreak,
   ChipList,
   PortPickerMock,
@@ -284,6 +289,71 @@ function ActionRow({
   );
 }
 
+const INPUT =
+  "w-full rounded-md border border-line bg-background px-3 py-2 text-sm outline-none focus:border-filament";
+
+// Password and Save Wi-Fi on one line (the field grows, wraps on narrow screens). With
+// `onNetwork` it also asks for the network name; `secured` false (an open network) hides the
+// password. Enter submits.
+function WifiSaveForm({
+  network,
+  onNetwork,
+  secured,
+  password,
+  onPassword,
+  onSave,
+  busy,
+  saving,
+}: {
+  network: string;
+  onNetwork?: (value: string) => void;
+  secured: boolean;
+  password: string;
+  onPassword: (value: string) => void;
+  onSave: () => void;
+  busy: boolean;
+  saving: boolean;
+}) {
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!busy && network.trim()) onSave();
+      }}
+      className="flex flex-wrap items-end gap-2"
+    >
+      {onNetwork ? (
+        <label className="flex min-w-48 flex-1 flex-col gap-1">
+          <span className="font-medium">Network name</span>
+          <input
+            value={network}
+            onChange={(event) => onNetwork(event.target.value)}
+            autoComplete="off"
+            className={INPUT}
+          />
+        </label>
+      ) : null}
+      {secured ? (
+        <label className="flex min-w-48 flex-1 flex-col gap-1">
+          <span className="font-medium">Password</span>
+          <input
+            type="password"
+            value={password}
+            onChange={(event) => onPassword(event.target.value)}
+            autoComplete="off"
+            // The form opens when a network is picked; the password is what comes next.
+            autoFocus={!onNetwork}
+            className={INPUT}
+          />
+        </label>
+      ) : null}
+      <button type="submit" disabled={busy || !network.trim()} className={`${PRIMARY} shrink-0`}>
+        {saving ? "Saving…" : "Save Wi-Fi"}
+      </button>
+    </form>
+  );
+}
+
 type CheckState = "done" | "warn" | "error" | "todo";
 
 // revoked: the board's last key was revoked. replacing: a new key was saved here and the
@@ -370,6 +440,12 @@ export function SetupPanel({
   const [ssid, setSsid] = useState("");
   const [password, setPassword] = useState("");
   const [scanHint, setScanHint] = useState<string | null>(null);
+  // The scanned network whose password form is open under its row.
+  const [picked, setPicked] = useState<string | null>(null);
+  // "Enter a network name yourself", as the person left it; null follows the scan.
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  // Setup scans by itself once per connection (a new port or Disconnect starts over).
+  const [autoScanTried, setAutoScanTried] = useState(false);
   const [usbLog, setUsbLog] = useState<string[]>([]);
   const [recheckTries, setRecheckTries] = useState(RECHECK_TRIES);
   const [countdown, setCountdown] = useState<number | null>(null);
@@ -451,6 +527,9 @@ export function SetupPanel({
       portRef.current = port;
       setFlashed(null);
       setNetworks([]);
+      setPicked(null);
+      setManualOpen(null);
+      setAutoScanTried(false);
       setSsid("");
       setPassword("");
       setScanHint(null);
@@ -582,6 +661,9 @@ export function SetupPanel({
     setOpenStep(null);
     setFlashed(null);
     setNetworks([]);
+    setPicked(null);
+    setManualOpen(null);
+    setAutoScanTried(false);
     setSsid("");
     setPassword("");
     setScanHint(null);
@@ -614,12 +696,12 @@ export function SetupPanel({
     if (chosenProduct) void chooseBoard(chosenProduct === "round" ? "s3" : "c6");
   }
 
-  async function reread(session: BytePort) {
+  async function reread(session: BytePort): Promise<Huesta | null> {
     const hadCard = Boolean(detected?.huesta);
     const card = await hueGetSettled(session, appendUsbLog);
     if (!card) {
       if (hadCard) setError("The stored card could not be reread.");
-      return;
+      return null;
     }
     const looked = await readConsole(card);
     setDetected((prev) =>
@@ -632,6 +714,7 @@ export function SetupPanel({
           }
         : prev,
     );
+    return card;
   }
 
   // Reread on the open session only. Opening the port again would reset the Round.
@@ -810,13 +893,14 @@ export function SetupPanel({
     }
   }
 
-  async function runSaveWifi() {
+  // `name`: the picked network, or what was typed under "Enter a network name yourself".
+  async function runSaveWifi(name: string) {
     const session = sessionRef.current;
     if (!session || session.dead) {
       setError("Connect the board again.");
       return;
     }
-    const network = ssid.trim();
+    const network = name.trim();
     if (!network) {
       setError("Enter a Wi-Fi network name");
       return;
@@ -861,16 +945,30 @@ export function SetupPanel({
       const token = await mintUsbDeviceToken(
         usbKeyName({ mac: detected?.huesta?.mac, productId }),
       );
+      // Set when HUEOK url never came but HUEGET shows the board saved the link anyway.
+      let confirmedLate = false;
       try {
         await writeConsoleNvs(session, token, target);
       } catch (err) {
-        throw new Error(
-          `${errorMessage(err)} The key was created; revoke it on API keys if this device did not save it.`,
-        );
+        if (err instanceof HueOkTimeoutError && err.kind === "url") {
+          appendUsbLog("— HUEGET (no HUEOK url) —");
+          try {
+            const after = await reread(session);
+            confirmedLate = lateUrlConfirmed(err.kind, after, target);
+          } catch {
+            confirmedLate = false;
+          }
+          if (confirmedLate) appendUsbLog("HUEOK url was late or lost; HUEGET shows the url and token=1");
+        }
+        if (!confirmedLate) {
+          throw new Error(
+            `${errorMessage(err)} The key was created; revoke it on API keys if this device did not save it.`,
+          );
+        }
       }
       setStatus("Key saved.");
       setReplacedKeyMac(detected?.huesta?.mac ?? null);
-      await reread(session);
+      if (!confirmedLate) await reread(session);
       setOpenStep(null);
       setRecheckTries(0);
     } catch (err) {
@@ -1135,6 +1233,23 @@ export function SetupPanel({
   const switchHref =
     detected?.consoleRecord && card?.mac ? `/switches/${card.mac}` : "/switches";
   const sessionAlive = Boolean(detected?.cdc);
+
+  // A board with no network saved lists what it sees as soon as the Wi-Fi step opens.
+  const autoScan = shouldAutoScan({
+    stepOpen: open === "wifi",
+    sessionAlive,
+    card,
+    busy,
+    listed: networks.length > 0,
+    tried: autoScanTried,
+  });
+  const fireScan = useEffectEvent(() => {
+    setAutoScanTried(true);
+    void runScan();
+  });
+  useEffect(() => {
+    if (autoScan) fireScan();
+  }, [autoScan]);
 
   // 303A:1001 is any XIAO's built-in USB, so "Bootloader" would mislead until the chip answers.
   const boardTitle = detected
@@ -1514,7 +1629,7 @@ export function SetupPanel({
             <p className="text-muted">No buttons to press: the console restarts the Round by itself.</p>
           )}
           {installButton}
-          <InstallBarMock />
+          <p className="text-muted">A few seconds. Keep the cable in until it says it&apos;s done.</p>
         </>
       ) : null}
       <CantBreak />
@@ -1523,6 +1638,18 @@ export function SetupPanel({
     </>
   ) : null;
 
+  const scanning = busy && Boolean(status?.startsWith("Scanning"));
+  const savingWifi = busy && Boolean(status?.startsWith("Connecting"));
+  // Firmware with HUEGET and no network saved: the list comes without a click (shouldAutoScan).
+  const listsByItself = Boolean(card && !card.ssid);
+  const manualShown = manualOpen ?? manualEntryOpen({ hasCard: Boolean(card), scanHint });
+  // One password form at a time: under the picked row, or in the manual section.
+  function pickNetwork(next: string | null) {
+    setPicked(next);
+    setPassword("");
+    if (next) setManualOpen(false);
+  }
+
   const wifiBody = (
     <>
       {!sessionAlive ? (
@@ -1530,63 +1657,87 @@ export function SetupPanel({
       ) : (
         <div className="flex flex-col gap-3">
           <p className="text-muted">
-            Click <span className="font-medium text-foreground">Scan</span>, pick your 2.4 GHz network
-            and type its password. The password is not shown again.
+            {listsByItself ? (
+              "The board lists the networks it can see."
+            ) : (
+              <>
+                Click <span className="font-medium text-foreground">Scan</span>.
+              </>
+            )}{" "}
+            Pick your 2.4 GHz network, type its password and click{" "}
+            <span className="font-medium text-foreground">Save Wi-Fi</span>. The password is not shown
+            again.
           </p>
           <button type="button" disabled={busy} onClick={() => void runScan()} className={SECONDARY}>
-            {busy && status?.startsWith("Scanning") ? "Scanning…" : "Scan"}
+            {scanning ? "Scanning…" : networks.length > 0 || scanHint !== null ? "Scan again" : "Scan"}
           </button>
           {scanHint ? <p className="text-muted">{scanHint}</p> : null}
           {networks.length > 0 ? (
             <ul className="flex flex-col gap-1">
-              {networks.map((network) => (
-                <li key={network.ssid}>
-                  <button
-                    type="button"
-                    onClick={() => setSsid(network.ssid)}
-                    className={`w-full rounded-md border px-3 py-2 text-left ${
-                      ssid === network.ssid ? "border-filament bg-filament-soft" : "border-line bg-background"
+              {networks.map((network) => {
+                const chosen = picked === network.ssid;
+                const secured = !isOpenNetwork(network.auth);
+                return (
+                  <li
+                    key={network.ssid}
+                    className={`flex flex-col gap-3 rounded-md border ${
+                      chosen ? "border-filament bg-filament-soft pb-3" : "border-line bg-background"
                     }`}
                   >
-                    <span className="font-medium">{network.ssid}</span>
-                    <span className="ml-2 text-xs text-muted">
-                      {network.rssi} dBm
-                      {network.auth && network.auth !== "NO" ? ` · ${network.auth}` : ""}
-                    </span>
-                  </button>
-                </li>
-              ))}
+                    <button
+                      type="button"
+                      aria-expanded={chosen}
+                      onClick={() => pickNetwork(chosen ? null : network.ssid)}
+                      className="w-full px-3 py-2 text-left"
+                    >
+                      <span className="font-medium">{network.ssid}</span>
+                      <span className="ml-2 text-xs text-muted">
+                        {network.rssi} dBm · {secured ? "secured" : "open"}
+                      </span>
+                    </button>
+                    {chosen ? (
+                      <div className="px-3">
+                        <WifiSaveForm
+                          network={network.ssid}
+                          secured={secured}
+                          password={password}
+                          onPassword={setPassword}
+                          onSave={() => void runSaveWifi(network.ssid)}
+                          busy={busy}
+                          saving={savingWifi}
+                        />
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
           ) : null}
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="flex flex-col gap-1">
-              <span className="font-medium">Network name</span>
-              <input
-                value={ssid}
-                onChange={(event) => setSsid(event.target.value)}
-                autoComplete="off"
-                className="rounded-md border border-line bg-background px-3 py-2 text-sm outline-none focus:border-filament"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="font-medium">Password</span>
-              <input
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                autoComplete="off"
-                className="rounded-md border border-line bg-background px-3 py-2 text-sm outline-none focus:border-filament"
-              />
-            </label>
-          </div>
-          <button
-            type="button"
-            disabled={busy || !ssid.trim()}
-            onClick={() => void runSaveWifi()}
-            className={PRIMARY}
+          <details
+            open={manualShown}
+            onToggle={(event) => {
+              const next = event.currentTarget.open;
+              // React setting `open` fires this too; only a click changes what was shown.
+              if (next === manualShown) return;
+              setManualOpen(next);
+              if (next) pickNetwork(null);
+            }}
+            className="rounded-md border border-line bg-background p-3"
           >
-            {busy && status?.startsWith("Connecting") ? "Saving…" : "Save Wi-Fi"}
-          </button>
+            <summary className="cursor-pointer font-medium">Enter a network name yourself</summary>
+            <div className="mt-3">
+              <WifiSaveForm
+                network={ssid}
+                onNetwork={setSsid}
+                secured
+                password={password}
+                onPassword={setPassword}
+                onSave={() => void runSaveWifi(ssid)}
+                busy={busy}
+                saving={savingWifi}
+              />
+            </div>
+          </details>
         </div>
       )}
       {round ? (
