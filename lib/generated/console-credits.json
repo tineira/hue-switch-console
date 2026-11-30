@@ -1,13 +1,13 @@
 [
   {
     "name": "@neondatabase/serverless",
-    "version": "1.1.0",
+    "version": "1.2.2",
     "license": "MIT",
     "url": "https://neon.com"
   },
   {
     "name": "better-auth",
-    "version": "1.7.6",
+    "version": "1.7.29",
     "license": "MIT",
     "url": "https://better-auth.com"
   },
@@ -31,43 +31,43 @@
   },
   {
     "name": "next",
-    "version": "16.4.1",
+    "version": "16.4.6",
     "license": "MIT",
     "url": "https://nextjs.org"
   },
   {
     "name": "pg",
-    "version": "8.23.0",
+    "version": "8.23.1",
     "license": "MIT",
     "url": "https://github.com/brianc/node-postgres"
   },
   {
     "name": "react",
-    "version": "19.3.0",
+    "version": "19.3.1",
     "license": "MIT",
     "url": "https://react.dev/"
   },
   {
     "name": "react-dom",
-    "version": "19.3.0",
+    "version": "19.3.1",
     "license": "MIT",
     "url": "https://react.dev/"
   },
   {
     "name": "resend",
-    "version": "6.30.0",
+    "version": "6.41.0",
     "license": "MIT",
     "url": "https://github.com/resend/resend-node#readme"
   },
   {
     "name": "tailwindcss",
-    "version": "4.3.3",
+    "version": "4.3.5",
     "license": "MIT",
     "url": "https://tailwindcss.com"
   },
   {
     "name": "three",
-    "version": "0.186.1",
+    "version": "0.187.0",
     "license": "MIT",
     "url": "https://threejs.org/"
   },
