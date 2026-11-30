@@ -1,11 +1,12 @@
 import { minutesSince } from "@/lib/ago";
 
 /**
- * Case- and accent-insensitive order in the runtime locale.
- * "Baño" sorts with B, not after Z.
+ * Case- and accent-insensitive order in a fixed English locale, so the server
+ * and the browser sort the same list. Numbers sort naturally ("Hall 2" before
+ * "Hall 10"). "Baño" sorts with B, not after Z.
  */
 export function compareBase(a: string, b: string): number {
-  return a.localeCompare(b, undefined, { sensitivity: "base" });
+  return a.localeCompare(b, "en", { sensitivity: "base", numeric: true });
 }
 
 export type SavedSwitchName = {
