@@ -22,6 +22,11 @@ import {
 } from "@/lib/simple-channels";
 import { BridgeContext } from "@/app/switches/bridge-context";
 import { minutesSince } from "@/lib/ago";
+import {
+  NOT_SEEN_MIN,
+  partitionSwitchesBySeen,
+  sortSwitchesBySavedName,
+} from "@/lib/list-order";
 import { SYNC_REFRESH_MS } from "@/lib/config-sync";
 import type { BridgeSwitch, LoadedBridge } from "@/lib/bridge-switches";
 import type {
@@ -37,7 +42,7 @@ import { firmwareChangelogHref } from "@/lib/changelog-href";
 import type { FirmwareNotes } from "@/lib/firmware";
 import { notesBetween } from "@/lib/firmware-notes";
 import { compareVersions } from "@/lib/web-setup/devices";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 
@@ -169,10 +174,6 @@ function leavingLink(event: MouseEvent, switchesPath: string): HTMLAnchorElement
 
 const SWITCHES_PATH = "/switches";
 
-// Idle boards check in every 15 min (docs/device-api.md, `X-Poll-Sec`); older firmware without
-// the header polls hourly. 3 h covers three missed hourly polls.
-const NOT_SEEN_MIN = 180;
-
 const EMPTY_SNAPSHOT: TopologySnapshot = {
   receivedAt: "",
   bridgeid: "",
@@ -222,6 +223,54 @@ function RemoveConfirm({
 function notSeenText(min: number): string {
   const hours = Math.round(min / 60);
   return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} days`;
+}
+
+function OfflineSwitches({
+  bridgeId,
+  items,
+  selectedMac,
+  renderTab,
+}: {
+  bridgeId: string;
+  items: WorkspaceSwitch[];
+  selectedMac: string | null;
+  renderTab: (item: WorkspaceSwitch) => ReactNode;
+}) {
+  const containsSelected = items.some((item) => item.mac === selectedMac);
+  const [userOpen, setUserOpen] = useState(false);
+  return (
+    <details
+      className="group"
+      open={userOpen || containsSelected}
+      onToggle={(event) => {
+        const details = event.currentTarget;
+        // The selected switch lives in this section, so a close would hide its tab.
+        // Put it back in the same turn; `open` above does the same on the next render.
+        if (containsSelected && !details.open) {
+          details.open = true;
+          return;
+        }
+        const next = details.open;
+        setUserOpen((current) => (current === next ? current : next));
+      }}
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-1 py-1 text-sm text-muted hover:text-foreground">
+        <span
+          className="inline-block w-4 transition-transform group-open:rotate-90"
+          aria-hidden="true"
+        >
+          ›
+        </span>
+        Not seen lately ({items.length})
+      </summary>
+      <nav
+        aria-label={`Switches not seen lately on ${bridgeId}`}
+        className="mt-2 flex flex-wrap gap-2"
+      >
+        {items.map(renderTab)}
+      </nav>
+    </details>
+  );
 }
 
 /**
@@ -871,7 +920,11 @@ export function SwitchesWorkspace({
       ) : null}
 
       {bridges.map((bridge) => {
-        const onBridge = switches.filter((item) => item.bridgeid === bridge.bridgeid);
+        const onBridge = sortSwitchesBySavedName(
+          switches.filter((item) => item.bridgeid === bridge.bridgeid),
+          (item) => ({ mac: item.mac, name: names[item.mac] }),
+        );
+        const { active, quiet } = partitionSwitchesBySeen(onBridge, (item) => syncFor(item).last_seen_at);
         const empty =
           bridge.snapshot.lights.length === 0 &&
           bridge.snapshot.rooms.length === 0 &&
@@ -905,36 +958,47 @@ export function SwitchesWorkspace({
                 lights, and scenes when it checks in.
               </p>
             ) : null}
-            {onBridge.length > 0 ? (
+            {active.length > 0 ? (
               <nav aria-label={`Switches on ${bridge.bridgeid}`} className="flex flex-wrap gap-2">
-                {onBridge.map(renderTab)}
+                {active.map(renderTab)}
               </nav>
-            ) : removeAsk === `bridge:${bridge.bridgeid}` ? (
-              <RemoveConfirm
-                question={`Remove Bridge ${bridge.bridgeid}?`}
-                detail="Its rooms, lights and scenes leave the console. A switch paired with it brings it back when it checks in."
-                busy={removing}
-                onCancel={() => setRemoveAsk(null)}
-                onConfirm={() =>
-                  removeFromConsole(
-                    `/api/bridges/${encodeURIComponent(bridge.bridgeid)}`,
-                    `Bridge ${bridge.bridgeid}`,
-                    "bridge",
-                  )
-                }
+            ) : null}
+            {quiet.length > 0 ? (
+              <OfflineSwitches
+                bridgeId={bridge.bridgeid}
+                items={quiet}
+                selectedMac={selectedMac}
+                renderTab={renderTab}
               />
-            ) : (
-              <p className="text-sm text-muted">
-                No switches on this Bridge yet.{" "}
-                <button
-                  type="button"
-                  onClick={() => setRemoveAsk(`bridge:${bridge.bridgeid}`)}
-                  className="text-danger underline underline-offset-2"
-                >
-                  Remove this Bridge
-                </button>
-              </p>
-            )}
+            ) : null}
+            {onBridge.length === 0 ? (
+              removeAsk === `bridge:${bridge.bridgeid}` ? (
+                <RemoveConfirm
+                  question={`Remove Bridge ${bridge.bridgeid}?`}
+                  detail="Its rooms, lights and scenes leave the console. A switch paired with it brings it back when it checks in."
+                  busy={removing}
+                  onCancel={() => setRemoveAsk(null)}
+                  onConfirm={() =>
+                    removeFromConsole(
+                      `/api/bridges/${encodeURIComponent(bridge.bridgeid)}`,
+                      `Bridge ${bridge.bridgeid}`,
+                      "bridge",
+                    )
+                  }
+                />
+              ) : (
+                <p className="text-sm text-muted">
+                  No switches on this Bridge yet.{" "}
+                  <button
+                    type="button"
+                    onClick={() => setRemoveAsk(`bridge:${bridge.bridgeid}`)}
+                    className="text-danger underline underline-offset-2"
+                  >
+                    Remove this Bridge
+                  </button>
+                </p>
+              )
+            ) : null}
           </section>
         );
       })}

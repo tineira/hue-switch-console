@@ -27,6 +27,7 @@ import {
   pageNameFromGroup,
   pickableGroups,
 } from "@/lib/pages";
+import { sortRoomsThenZones } from "@/lib/list-order";
 import { ROUND_THEMES, roundThemeById } from "@/lib/round-themes";
 import type {
   PageGroup,
@@ -134,7 +135,7 @@ export function RoundPagesEditor({
     pageRecipes
       .map((recipe) => (recipe.action === "recall_scene" ? recipe.targets?.[0]?.name : null))
       .find(Boolean) ?? null;
-  const rooms = pickableGroups(snapshot);
+  const rooms = sortRoomsThenZones(pickableGroups(snapshot));
   const room = page?.group ? rooms.find((item) => item.id === page.group?.rid) : undefined;
 
   function setPages(nextPages: SwitchPage[], nextRecipes = recipes) {

@@ -1,8 +1,8 @@
-export function minutesSince(value: string | null): number | null {
+export function minutesSince(value: string | null, nowMs: number = Date.now()): number | null {
   if (!value) return null;
   const then = new Date(value).getTime();
   if (Number.isNaN(then)) return null;
-  return Math.max(0, Math.round((Date.now() - then) / 60000));
+  return Math.max(0, Math.round((nowMs - then) / 60000));
 }
 
 export function agoText(min: number): string {
