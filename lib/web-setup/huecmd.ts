@@ -6,7 +6,8 @@ import { BytePort } from "@/lib/web-setup/serial";
 
 export type HueLog = (line: string) => void;
 
-function discard(port: BytePort) {
+/** Drops whatever is buffered and not read yet. */
+export function discard(port: BytePort) {
   const pending = port.peek().length;
   if (pending) port.consume(pending);
 }
@@ -73,6 +74,25 @@ export async function hueGetSettled(
   return null;
 }
 
+/**
+ * The answer to the command just sent: `ok` or a `HUEERR` line. Other HUE lines (a late answer
+ * to an earlier command, such as `HUEOK url`) are skipped. Null when nothing came in time.
+ */
+async function answerLine(
+  port: BytePort,
+  ok: string,
+  timeoutMs: number,
+  onLog?: HueLog,
+): Promise<string | null> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const line = await nextHueLine(port, deadline - Date.now(), onLog);
+    if (line == null) return null;
+    if (line === ok || line.startsWith("HUEERR")) return line;
+  }
+  return null;
+}
+
 /** Immediate ack only. The board's 90s button wait is not held open here. */
 export async function huePair(
   port: BytePort,
@@ -81,7 +101,7 @@ export async function huePair(
   discard(port);
   onLog?.("TX HUEPAIR");
   await port.writeLine("HUEPAIR");
-  const line = await nextHueLine(port, 8000, onLog);
+  const line = await answerLine(port, "HUEOK pair", 8000, onLog);
   if (line === "HUEOK pair") return "ok";
   if (line != null && line.startsWith("HUEERR") && line.includes("no-wifi")) {
     return "no-wifi";
@@ -94,7 +114,7 @@ export async function hueClear(port: BytePort, onLog?: HueLog): Promise<void> {
   discard(port);
   onLog?.("TX HUECLR");
   await port.writeLine("HUECLR");
-  const line = await nextHueLine(port, 8000, onLog);
+  const line = await answerLine(port, "HUEOK clear", 8000, onLog);
   if (line === "HUEOK clear") return;
   if (!line) throw new Error("Timed out waiting for HUEOK clear");
   throw new Error(line);

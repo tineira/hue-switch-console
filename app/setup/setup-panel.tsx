@@ -37,7 +37,12 @@ import {
   scanNetworks,
   type WifiNetwork,
 } from "@/lib/web-setup/improv";
-import { isOpenNetwork, manualEntryOpen, shouldAutoScan } from "@/lib/web-setup/wifi-step";
+import {
+  isOpenNetwork,
+  manualEntryOpen,
+  shouldAutoScan,
+  wifiIntro,
+} from "@/lib/web-setup/wifi-step";
 import {
   loadManifestStatus,
   type ManifestStatus,
@@ -298,6 +303,7 @@ const INPUT =
 function WifiSaveForm({
   network,
   onNetwork,
+  passwordLabel,
   secured,
   password,
   onPassword,
@@ -307,6 +313,8 @@ function WifiSaveForm({
 }: {
   network: string;
   onNetwork?: (value: string) => void;
+  // Names the password field for screen readers when the network is shown elsewhere (its row).
+  passwordLabel?: string;
   secured: boolean;
   password: string;
   onPassword: (value: string) => void;
@@ -340,6 +348,7 @@ function WifiSaveForm({
             type="password"
             value={password}
             onChange={(event) => onPassword(event.target.value)}
+            aria-label={passwordLabel}
             autoComplete="off"
             // The form opens when a network is picked; the password is what comes next.
             autoFocus={!onNetwork}
@@ -432,7 +441,14 @@ export function SetupPanel({
   });
   const [detected, setDetected] = useState<Detected | null>(null);
   const [panel, setPanel] = useState<Panel>("none");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusyState] = useState(false);
+  // Mirrors `busy` at once, so a timer and an effect firing in the same tick can't both start
+  // talking to the board.
+  const busyRef = useRef(false);
+  function setBusy(next: boolean) {
+    busyRef.current = next;
+    setBusyState(next);
+  }
   const [status, setStatus] = useState<string | null>(null);
   const [percent, setPercent] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -696,12 +712,12 @@ export function SetupPanel({
     if (chosenProduct) void chooseBoard(chosenProduct === "round" ? "s3" : "c6");
   }
 
-  async function reread(session: BytePort): Promise<Huesta | null> {
+  async function reread(session: BytePort) {
     const hadCard = Boolean(detected?.huesta);
     const card = await hueGetSettled(session, appendUsbLog);
     if (!card) {
       if (hadCard) setError("The stored card could not be reread.");
-      return null;
+      return;
     }
     const looked = await readConsole(card);
     setDetected((prev) =>
@@ -714,11 +730,11 @@ export function SetupPanel({
           }
         : prev,
     );
-    return card;
   }
 
   // Reread on the open session only. Opening the port again would reset the Round.
   async function recheck(auto: boolean) {
+    if (busyRef.current) return;
     const session = sessionRef.current;
     setCountdown(null);
     if (auto) setRecheckTries((n) => n + 1);
@@ -855,6 +871,7 @@ export function SetupPanel({
   }
 
   async function runScan() {
+    if (busyRef.current) return;
     const session = sessionRef.current;
     if (!session || session.dead) {
       setError("Connect the board again.");
@@ -862,6 +879,8 @@ export function SetupPanel({
     }
     setBusy(true);
     setScanHint(null);
+    // Manual entry follows this scan again: it opens if this one gives nothing.
+    setManualOpen(null);
     setError(null);
     setStatus("Scanning Wi-Fi…");
     appendUsbLog("— scan —");
@@ -945,7 +964,7 @@ export function SetupPanel({
       const token = await mintUsbDeviceToken(
         usbKeyName({ mac: detected?.huesta?.mac, productId }),
       );
-      // Set when HUEOK url never came but HUEGET shows the board saved the link anyway.
+      // HUEOK url never came, but HUEGET shows the board saved the link anyway.
       let confirmedLate = false;
       try {
         await writeConsoleNvs(session, token, target);
@@ -953,7 +972,8 @@ export function SetupPanel({
         if (err instanceof HueOkTimeoutError && err.kind === "url") {
           appendUsbLog("— HUEGET (no HUEOK url) —");
           try {
-            const after = await reread(session);
+            // One try: a board that just answered HUEOK token is reading USB.
+            const after = await hueGet(session, 6000, appendUsbLog);
             confirmedLate = lateUrlConfirmed(err.kind, after, target);
           } catch {
             confirmedLate = false;
@@ -968,7 +988,7 @@ export function SetupPanel({
       }
       setStatus("Key saved.");
       setReplacedKeyMac(detected?.huesta?.mac ?? null);
-      if (!confirmedLate) await reread(session);
+      await reread(session);
       setOpenStep(null);
       setRecheckTries(0);
     } catch (err) {
@@ -1640,8 +1660,13 @@ export function SetupPanel({
 
   const scanning = busy && Boolean(status?.startsWith("Scanning"));
   const savingWifi = busy && Boolean(status?.startsWith("Connecting"));
-  // Firmware with HUEGET and no network saved: the list comes without a click (shouldAutoScan).
-  const listsByItself = Boolean(card && !card.ssid);
+  const intro = wifiIntro({
+    scanning,
+    listed: networks.length > 0,
+    scanHint,
+    // Firmware with HUEGET and no network saved: the list comes without a click (shouldAutoScan).
+    listsByItself: Boolean(card && !card.ssid),
+  });
   const manualShown = manualOpen ?? manualEntryOpen({ hasCard: Boolean(card), scanHint });
   // One password form at a time: under the picked row, or in the manual section.
   function pickNetwork(next: string | null) {
@@ -1657,16 +1682,30 @@ export function SetupPanel({
       ) : (
         <div className="flex flex-col gap-3">
           <p className="text-muted">
-            {listsByItself ? (
-              "The board lists the networks it can see."
+            {intro === "scanning" ? (
+              "The board is looking for networks. This takes a few seconds."
+            ) : intro === "coming" ? (
+              "The board lists the networks it can see in a moment."
             ) : (
               <>
-                Click <span className="font-medium text-foreground">Scan</span>.
+                {intro === "list" ? (
+                  "Pick your 2.4 GHz network, type its password and click "
+                ) : intro === "nothing" ? (
+                  <>
+                    Type your 2.4 GHz network&apos;s name and password under{" "}
+                    <span className="font-medium text-foreground">Enter a network name yourself</span>{" "}
+                    and click{" "}
+                  </>
+                ) : (
+                  <>
+                    Click <span className="font-medium text-foreground">Scan</span>, pick your 2.4 GHz
+                    network, type its password and click{" "}
+                  </>
+                )}
+                <span className="font-medium text-foreground">Save Wi-Fi</span>. The password is not
+                shown again.
               </>
-            )}{" "}
-            Pick your 2.4 GHz network, type its password and click{" "}
-            <span className="font-medium text-foreground">Save Wi-Fi</span>. The password is not shown
-            again.
+            )}
           </p>
           <button type="button" disabled={busy} onClick={() => void runScan()} className={SECONDARY}>
             {scanning ? "Scanning…" : networks.length > 0 || scanHint !== null ? "Scan again" : "Scan"}
@@ -1699,6 +1738,7 @@ export function SetupPanel({
                       <div className="px-3">
                         <WifiSaveForm
                           network={network.ssid}
+                          passwordLabel={`Password for ${network.ssid}`}
                           secured={secured}
                           password={password}
                           onPassword={setPassword}

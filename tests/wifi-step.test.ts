@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { isOpenNetwork, manualEntryOpen, shouldAutoScan } from "@/lib/web-setup/wifi-step";
+import {
+  isOpenNetwork,
+  manualEntryOpen,
+  shouldAutoScan,
+  wifiIntro,
+} from "@/lib/web-setup/wifi-step";
 
 describe("isOpenNetwork", () => {
   it("reads Improv's auth flag", () => {
@@ -52,5 +57,26 @@ describe("manualEntryOpen", () => {
 
   it("opens on firmware without HUEGET", () => {
     expect(manualEntryOpen({ hasCard: false, scanHint: null })).toBe(true);
+  });
+});
+
+describe("wifiIntro", () => {
+  const idle = { scanning: false, listed: false, scanHint: null, listsByItself: true };
+
+  it("says what is happening while the board scans", () => {
+    expect(wifiIntro({ ...idle, scanning: true })).toBe("scanning");
+  });
+
+  it("asks for a pick once there is a list", () => {
+    expect(wifiIntro({ ...idle, listed: true })).toBe("list");
+  });
+
+  it("points at manual entry when the scan gave nothing", () => {
+    expect(wifiIntro({ ...idle, scanHint: "No networks reported." })).toBe("nothing");
+  });
+
+  it("promises a list only before the scan that comes by itself", () => {
+    expect(wifiIntro(idle)).toBe("coming");
+    expect(wifiIntro({ ...idle, listsByItself: false })).toBe("click");
   });
 });
