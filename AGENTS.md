@@ -21,7 +21,7 @@ Agent rules: https://github.com/tineira/agentic-os (read `README.md` first). Thi
 | Product copy language | en (all three repos; no new Spanish) |
 | Working language (docs, code, commits) | English |
 | Adversarial review | on (default; Tomas can override) — default pairs: see agentic-os `models/routing.md` |
-| Backlog / status | Contributor-workable work: GitHub issues in each repo. Internal: Linear project "Hue Switch" (team Tineria, `TIN`). No backlog or status lists in docs |
+| Backlog / status | Contributor-workable work: GitHub issues in each repo. Internal: Linear project "Hue Switch" (team Tineira, `TIN`). No backlog or status lists in docs |
 | Specs and decisions | Cross-repo contract changes: a public GitHub issue from the "Contract change" template (`.github/ISSUE_TEMPLATE/contract-change.md`). Console-only and product specs, decisions and review reports: the maintainer's internal tracker. No specs, plans or mockups in the repo (`docs/archive/` is frozen; `npm run lint` checks) |
 | Deploy | Vercel project "hue-switch-console", production on push to `main` (alias `hue.tineira.com`); docs-only pushes skip the build (`scripts/vercel-ignore.sh`) |
 | Database | Neon Postgres (`DATABASE_URL`; any Postgres with `DATABASE_DRIVER=pg`), shared by localhost and prod: no (use a development database) |
