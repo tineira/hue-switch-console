@@ -16,6 +16,9 @@ export default async function SwitchesLayout({ children }: LayoutProps<"/switche
     listReleaseNotes("round").catch(() => []),
     listReleaseNotes("simple").catch(() => []),
   ]);
+  // Frozen here so the browser's first paint uses the same instant as this HTML.
+  // eslint-disable-next-line react-hooks/purity -- server clock, shared by the offline chip and fold
+  const renderedAt = Date.now();
   return (
     <Shell email={user.email} userId={user.id} wide>
       <SwitchesArea
@@ -23,6 +26,7 @@ export default async function SwitchesLayout({ children }: LayoutProps<"/switche
         switches={switches}
         latestFirmware={latest}
         releaseNotes={{ round: roundNotes, simple: simpleNotes }}
+        renderedAt={renderedAt}
       >
         {children}
       </SwitchesArea>

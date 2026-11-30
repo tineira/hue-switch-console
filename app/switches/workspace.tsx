@@ -22,10 +22,12 @@ import {
 } from "@/lib/simple-channels";
 import { BridgeContext } from "@/app/switches/bridge-context";
 import {
+  SEEN_CLOCK_MS,
   offlineFoldOpen,
   offlineMinutes,
   partitionSwitchesBySeen,
   rememberOfflineFold,
+  renderSeenClock,
   sortSwitchesBySavedName,
 } from "@/lib/list-order";
 import { SYNC_REFRESH_MS } from "@/lib/config-sync";
@@ -290,11 +292,14 @@ export function SwitchesWorkspace({
   switches,
   latestFirmware,
   releaseNotes,
+  renderedAt,
 }: {
   bridges: LoadedBridge[];
   switches: WorkspaceSwitch[];
   latestFirmware: { round: string; simple: string };
   releaseNotes: { round: FirmwareNotes[]; simple: FirmwareNotes[] };
+  /** Server render time. The first client render uses it too. */
+  renderedAt: number;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -343,6 +348,8 @@ export function SwitchesWorkspace({
   const [savedAt, setSavedAt] = useState<{ mac: string; rev: number | null } | null>(null);
   // Only one gesture card open on the page at a time.
   const [openGesture, setOpenGesture] = useState<string | null>(null);
+  // Null until mount, so server HTML and hydration share `renderedAt`.
+  const [liveNow, setLiveNow] = useState<number | null>(null);
   // The switch the open cards, notice and rename form belong to. A tab or Back / Forward
   // changes the URL; reset them during render when it does.
   const [shownMac, setShownMac] = useState(selectedMac);
@@ -378,6 +385,15 @@ export function SwitchesWorkspace({
   useEffect(() => {
     if (selectedName) document.title = `${selectedName} · Hue switch console`;
   }, [selectedName]);
+
+  useEffect(() => {
+    function tick() {
+      setLiveNow(Date.now());
+    }
+    tick();
+    const timer = window.setInterval(tick, SEEN_CLOCK_MS);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // While this page is visible, switches poll fast and their sync status stays current.
   useEffect(() => {
@@ -472,8 +488,7 @@ export function SwitchesWorkspace({
 
   // One clock for the offline chip and the "Not seen lately" fold. A later
   // render may cross the 3 h line; both readers must use this same instant.
-  // eslint-disable-next-line react-hooks/purity -- one Date.now for this render, shared by the chip and the fold
-  const now = Date.now();
+  const now = renderSeenClock(renderedAt, liveNow);
 
   function notSeenMin(item: WorkspaceSwitch): number | null {
     return offlineMinutes(syncFor(item).last_seen_at, now);

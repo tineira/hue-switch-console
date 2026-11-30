@@ -58,6 +58,18 @@ export function sortSwitchesBySavedName<T>(
 // the header polls hourly. 3 h covers three missed hourly polls.
 export const NOT_SEEN_MIN = 180;
 
+/** How often the offline chip and fold pick up the browser clock after mount. */
+export const SEEN_CLOCK_MS = 60_000;
+
+/**
+ * Clock for the offline chip and the "Not seen lately" fold, one value per render.
+ * The first paint (server and hydration) uses `serverNowMs`. After mount, `liveNowMs`
+ * is the browser clock. Null means that clock is not running yet.
+ */
+export function renderSeenClock(serverNowMs: number, liveNowMs: number | null): number {
+  return liveNowMs ?? serverNowMs;
+}
+
 /**
  * Minutes since the last check-in when that is past `notSeenMin`, otherwise null.
  * Never-seen and unparseable times are null: the tab says "never seen", not "offline".

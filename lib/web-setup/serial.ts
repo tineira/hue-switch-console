@@ -417,7 +417,9 @@ export class BytePort {
         this.consume(bytes.length);
         return match[1];
       }
-      const got = await this.fill(Math.max(1, timeoutMs - (Date.now() - start)));
+      // A buffered prefix with no newline is not a finished line. Waiting only when
+      // the buffer is empty returns immediately and this loop spins until the timeout.
+      const got = await this.fill(Math.max(1, timeoutMs - (Date.now() - start)), true);
       if (!got && (this.closed || this.lost)) return null;
     }
     return null;

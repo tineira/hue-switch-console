@@ -14,12 +14,15 @@ export function SwitchesArea({
   switches,
   latestFirmware,
   releaseNotes,
+  renderedAt,
   children,
 }: {
   bridges: LoadedBridge[];
   switches: BridgeSwitch[];
   latestFirmware: { round: string; simple: string };
   releaseNotes: { round: FirmwareNotes[]; simple: FirmwareNotes[] };
+  /** Server `Date.now()` so the first paint of the offline fold matches hydration. */
+  renderedAt: number;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -35,6 +38,7 @@ export function SwitchesArea({
           switches={switches}
           latestFirmware={latestFirmware}
           releaseNotes={releaseNotes}
+          renderedAt={renderedAt}
         />
       ) : null}
     </>
