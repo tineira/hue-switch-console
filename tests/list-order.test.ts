@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   NOT_SEEN_MIN,
+  compareBase,
   isNotSeenLately,
   partitionSwitchesBySeen,
   sortRoomsThenZones,
@@ -98,6 +99,56 @@ describe("switch tab order", () => {
       "ffffffffffff",
       "bbbbbbbbbbbb",
     ]);
+  });
+});
+
+describe("pinned English order", () => {
+  it('sorts "Hall 2" before "Hall 10" for switches and for rooms or zones', () => {
+    expect(compareBase("Hall 2", "Hall 10")).toBeLessThan(0);
+    const switches = sortSwitchesBySavedName(
+      [
+        { mac: "bbbbbbbbbbbb", name: "Hall 10" },
+        { mac: "aaaaaaaaaaaa", name: "Hall 2" },
+      ],
+      (item) => item,
+    );
+    expect(switches.map((item) => item.name)).toEqual(["Hall 2", "Hall 10"]);
+
+    const rooms = sortRoomsThenZones([
+      { name: "Hall 10", rtype: "room" },
+      { name: "Hall 2", rtype: "room" },
+      { name: "Hall 10", rtype: "zone" },
+      { name: "Hall 2", rtype: "zone" },
+    ]);
+    expect(rooms.map((item) => `${item.rtype}:${item.name}`)).toEqual([
+      "room:Hall 2",
+      "room:Hall 10",
+      "zone:Hall 2",
+      "zone:Hall 10",
+    ]);
+  });
+
+  it('sorts "Baño" with "Bano" and does not read the runtime default locale', () => {
+    const locales: Array<Intl.LocalesArgument | undefined> = [];
+    const original = String.prototype.localeCompare;
+    String.prototype.localeCompare = function (
+      this: string,
+      that: string,
+      localesArg?: Intl.LocalesArgument,
+      options?: Intl.CollatorOptions,
+    ): number {
+      locales.push(localesArg);
+      return original.call(this, that, localesArg, options);
+    } as typeof String.prototype.localeCompare;
+    try {
+      expect(compareBase("Baño", "Bano")).toBe(0);
+      expect(compareBase("Baño", "Cocina")).toBeLessThan(0);
+      expect(compareBase("Ático", "Baño")).toBeLessThan(0);
+      expect(locales.length).toBeGreaterThan(0);
+      expect(locales.every((locale) => locale === "en")).toBe(true);
+    } finally {
+      String.prototype.localeCompare = original;
+    }
   });
 });
 
