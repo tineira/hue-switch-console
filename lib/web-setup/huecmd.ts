@@ -12,6 +12,22 @@ export function discard(port: BytePort) {
   if (pending) port.consume(pending);
 }
 
+export const PORT_LOST = "Serial port lost. Connect the board again.";
+
+// How long stale lines (a late answer to an earlier attempt) are read and dropped before a write.
+const DRAIN_MS = 150;
+
+/** Drops buffered bytes and any line that arrives in the next moment: none answers what comes next. */
+export async function drainLines(port: BytePort): Promise<void> {
+  discard(port);
+  const deadline = Date.now() + DRAIN_MS;
+  while (!port.dead) {
+    const remain = deadline - Date.now();
+    if (remain <= 0) break;
+    if ((await port.readLine(remain)) == null) break;
+  }
+}
+
 /** First line that starts with HUE. Other bytes are ignored until the deadline. */
 async function nextHueLine(
   port: BytePort,
@@ -75,8 +91,9 @@ export async function hueGetSettled(
 }
 
 /**
- * The answer to the command just sent: `ok` or a `HUEERR` line. Other HUE lines (a late answer
- * to an earlier command, such as `HUEOK url`) are skipped. Null when nothing came in time.
+ * The answer to the command just sent: `ok` or a `HUEERR` line. Callers drain pending lines
+ * before the write, so a stale `HUEERR` is not this command's answer. Other HUE lines (a late
+ * answer to an earlier command, such as `HUEOK url`) are skipped. Null when nothing came in time.
  */
 async function answerLine(
   port: BytePort,
@@ -98,7 +115,8 @@ export async function huePair(
   port: BytePort,
   onLog?: HueLog,
 ): Promise<"ok" | "no-wifi"> {
-  discard(port);
+  await drainLines(port);
+  if (port.dead) throw new Error(PORT_LOST);
   onLog?.("TX HUEPAIR");
   await port.writeLine("HUEPAIR");
   const line = await answerLine(port, "HUEOK pair", 8000, onLog);
@@ -111,7 +129,8 @@ export async function huePair(
 }
 
 export async function hueClear(port: BytePort, onLog?: HueLog): Promise<void> {
-  discard(port);
+  await drainLines(port);
+  if (port.dead) throw new Error(PORT_LOST);
   onLog?.("TX HUECLR");
   await port.writeLine("HUECLR");
   const line = await answerLine(port, "HUEOK clear", 8000, onLog);

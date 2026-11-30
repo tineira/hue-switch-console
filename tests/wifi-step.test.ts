@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  MANUAL_ENTRY_TITLE,
   isOpenNetwork,
   manualEntryOpen,
+  nothingFoundParts,
+  scanReallyStarts,
   shouldAutoScan,
   wifiIntro,
 } from "@/lib/web-setup/wifi-step";
@@ -46,6 +49,15 @@ describe("shouldAutoScan", () => {
   });
 });
 
+describe("scanReallyStarts", () => {
+  it("counts the automatic scan as tried only once it gets past the busy guard", () => {
+    expect(scanReallyStarts({ busy: false, sessionAlive: true })).toBe(true);
+    expect(scanReallyStarts({ busy: true, sessionAlive: true })).toBe(false);
+    expect(scanReallyStarts({ busy: false, sessionAlive: false })).toBe(false);
+    expect(scanReallyStarts({ busy: true, sessionAlive: false })).toBe(false);
+  });
+});
+
 describe("manualEntryOpen", () => {
   it("stays closed while the scan can still list networks", () => {
     expect(manualEntryOpen({ hasCard: true, scanHint: null })).toBe(false);
@@ -61,7 +73,13 @@ describe("manualEntryOpen", () => {
 });
 
 describe("wifiIntro", () => {
-  const idle = { scanning: false, listed: false, scanHint: null, listsByItself: true };
+  const idle = {
+    scanning: false,
+    listed: false,
+    scanHint: null,
+    listsByItself: true,
+    manualOpen: false,
+  };
 
   it("says what is happening while the board scans", () => {
     expect(wifiIntro({ ...idle, scanning: true })).toBe("scanning");
@@ -71,8 +89,22 @@ describe("wifiIntro", () => {
     expect(wifiIntro({ ...idle, listed: true })).toBe("list");
   });
 
-  it("points at manual entry when the scan gave nothing", () => {
-    expect(wifiIntro({ ...idle, scanHint: "No networks reported." })).toBe("nothing");
+  it("points at manual entry when the scan gave nothing, open or collapsed", () => {
+    expect(wifiIntro({ ...idle, scanHint: "No networks reported.", manualOpen: true })).toBe(
+      "nothing-open",
+    );
+    expect(wifiIntro({ ...idle, scanHint: "No networks reported.", manualOpen: false })).toBe(
+      "nothing-closed",
+    );
+
+    const open = nothingFoundParts(true);
+    const closed = nothingFoundParts(false);
+    expect(`${open.before}${MANUAL_ENTRY_TITLE}${open.after}Save Wi-Fi.`).toBe(
+      "Type your 2.4 GHz network's name and password under Enter a network name yourself and click Save Wi-Fi.",
+    );
+    expect(`${closed.before}${MANUAL_ENTRY_TITLE}${closed.after}Save Wi-Fi.`).toBe(
+      "Open Enter a network name yourself, type your 2.4 GHz network's name and password, and click Save Wi-Fi.",
+    );
   });
 
   it("promises a list only before the scan that comes by itself", () => {

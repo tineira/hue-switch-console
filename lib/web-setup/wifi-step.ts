@@ -25,6 +25,14 @@ export function shouldAutoScan(input: {
 }
 
 /**
+ * The automatic scan counts as tried only when it gets past the busy guard and the port
+ * is still open. A scan that returns at once can run on a later turn.
+ */
+export function scanReallyStarts(input: { busy: boolean; sessionAlive: boolean }): boolean {
+  return !input.busy && input.sessionAlive;
+}
+
+/**
  * "Enter a network name yourself" opens by itself when the scan gave no list (a hint says why)
  * and on firmware without `HUEGET`, which may not scan at all.
  */
@@ -32,20 +40,48 @@ export function manualEntryOpen(input: { hasCard: boolean; scanHint: string | nu
   return !input.hasCard || input.scanHint !== null;
 }
 
+/** The summary of the collapsed network-name field. */
+export const MANUAL_ENTRY_TITLE = "Enter a network name yourself";
+
 /**
  * Which line opens the step: the scan running, a list to pick from, a scan that gave nothing
- * (manual entry is open), a list still to come by itself, or a Scan to click.
+ * (manual entry may be open or collapsed), a list still to come by itself, or a Scan to click.
  */
-export type WifiIntro = "scanning" | "list" | "nothing" | "coming" | "click";
+export type WifiIntro =
+  | "scanning"
+  | "list"
+  | "nothing-open"
+  | "nothing-closed"
+  | "coming"
+  | "click";
 
 export function wifiIntro(input: {
   scanning: boolean;
   listed: boolean;
   scanHint: string | null;
   listsByItself: boolean;
+  /** Whether "Enter a network name yourself" is open. Read only when the scan found nothing. */
+  manualOpen: boolean;
 }): WifiIntro {
   if (input.scanning) return "scanning";
   if (input.listed) return "list";
-  if (input.scanHint !== null) return "nothing";
+  if (input.scanHint !== null) return input.manualOpen ? "nothing-open" : "nothing-closed";
   return input.listsByItself ? "coming" : "click";
+}
+
+/**
+ * Words around `MANUAL_ENTRY_TITLE` when the scan found nothing.
+ * Open: the field is already showing. Closed: the line says to open it.
+ */
+export function nothingFoundParts(manualOpen: boolean): { before: string; after: string } {
+  if (manualOpen) {
+    return {
+      before: "Type your 2.4 GHz network's name and password under ",
+      after: " and click ",
+    };
+  }
+  return {
+    before: "Open ",
+    after: ", type your 2.4 GHz network's name and password, and click ",
+  };
 }

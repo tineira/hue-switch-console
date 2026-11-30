@@ -39,7 +39,10 @@ import {
 } from "@/lib/web-setup/improv";
 import {
   isOpenNetwork,
+  MANUAL_ENTRY_TITLE,
   manualEntryOpen,
+  nothingFoundParts,
+  scanReallyStarts,
   shouldAutoScan,
   wifiIntro,
 } from "@/lib/web-setup/wifi-step";
@@ -870,13 +873,19 @@ export function SetupPanel({
     }
   }
 
-  async function runScan() {
-    if (busyRef.current) return;
+  async function runScan(fromAuto = false) {
     const session = sessionRef.current;
-    if (!session || session.dead) {
-      setError("Connect the board again.");
+    const starts = scanReallyStarts({
+      busy: busyRef.current,
+      sessionAlive: Boolean(session && !session.dead),
+    });
+    // A busy page, or a port that is already gone, did not scan. Leave the automatic
+    // attempt unmarked so it can run when the page is idle again.
+    if (!starts || !session || session.dead) {
+      if (!busyRef.current) setError("Connect the board again.");
       return;
     }
+    if (fromAuto) setAutoScanTried(true);
     setBusy(true);
     setScanHint(null);
     // Manual entry follows this scan again: it opens if this one gives nothing.
@@ -1264,8 +1273,7 @@ export function SetupPanel({
     tried: autoScanTried,
   });
   const fireScan = useEffectEvent(() => {
-    setAutoScanTried(true);
-    void runScan();
+    void runScan(true);
   });
   useEffect(() => {
     if (autoScan) fireScan();
@@ -1660,14 +1668,16 @@ export function SetupPanel({
 
   const scanning = busy && Boolean(status?.startsWith("Scanning"));
   const savingWifi = busy && Boolean(status?.startsWith("Connecting"));
+  const manualShown = manualOpen ?? manualEntryOpen({ hasCard: Boolean(card), scanHint });
   const intro = wifiIntro({
     scanning,
     listed: networks.length > 0,
     scanHint,
     // Firmware with HUEGET and no network saved: the list comes without a click (shouldAutoScan).
     listsByItself: Boolean(card && !card.ssid),
+    manualOpen: manualShown,
   });
-  const manualShown = manualOpen ?? manualEntryOpen({ hasCard: Boolean(card), scanHint });
+  const nothing = nothingFoundParts(manualShown);
   // One password form at a time: under the picked row, or in the manual section.
   function pickNetwork(next: string | null) {
     setPicked(next);
@@ -1690,11 +1700,11 @@ export function SetupPanel({
               <>
                 {intro === "list" ? (
                   "Pick your 2.4 GHz network, type its password and click "
-                ) : intro === "nothing" ? (
+                ) : intro === "nothing-open" || intro === "nothing-closed" ? (
                   <>
-                    Type your 2.4 GHz network&apos;s name and password under{" "}
-                    <span className="font-medium text-foreground">Enter a network name yourself</span>{" "}
-                    and click{" "}
+                    {nothing.before}
+                    <span className="font-medium text-foreground">{MANUAL_ENTRY_TITLE}</span>
+                    {nothing.after}
                   </>
                 ) : (
                   <>
@@ -1764,7 +1774,7 @@ export function SetupPanel({
             }}
             className="rounded-md border border-line bg-background p-3"
           >
-            <summary className="cursor-pointer font-medium">Enter a network name yourself</summary>
+            <summary className="cursor-pointer font-medium">{MANUAL_ENTRY_TITLE}</summary>
             <div className="mt-3">
               <WifiSaveForm
                 network={ssid}

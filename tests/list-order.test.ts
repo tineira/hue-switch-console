@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   NOT_SEEN_MIN,
   compareBase,
+  compareMac,
   isNotSeenLately,
+  offlineFoldOpen,
+  offlineMinutes,
   partitionSwitchesBySeen,
+  rememberOfflineFold,
   sortRoomsThenZones,
   sortSwitchesBySavedName,
 } from "@/lib/list-order";
@@ -99,6 +103,110 @@ describe("switch tab order", () => {
       "ffffffffffff",
       "bbbbbbbbbbbb",
     ]);
+  });
+});
+
+describe("unnamed boards by MAC text", () => {
+  // The review's order, with the abbreviated MACs written out. Mixed case stays as stored.
+  const macs = [
+    "A0:F2:aa:bb:cc:01",
+    "9c:cc:01:18:d1:8c",
+    "9C:CC:01:18:CB:3C",
+    "58:E6:aa:bb:cc:01",
+    "9c:cc:01:18:5e:c0",
+  ];
+
+  it("orders unnamed boards as lowercase code units, not as numbers", () => {
+    // The numeric name sort puts every `9c` before `58` (9 < 58). MAC text must not.
+    expect(compareBase("9c:cc:01:18:5e:c0", "58:e6:aa:bb:cc:01")).toBeLessThan(0);
+    expect(compareMac("58:E6:aa:bb:cc:01", "9c:cc:01:18:5e:c0")).toBeLessThan(0);
+    expect(compareMac("9C:CC:01:18:5E:C0", "9c:cc:01:18:5e:c0")).toBe(0);
+
+    const sorted = sortSwitchesBySavedName(
+      macs.map((mac) => ({ mac, name: null })),
+      (item) => item,
+    ).map((item) => item.mac);
+    expect(sorted).toEqual([
+      "58:E6:aa:bb:cc:01",
+      "9c:cc:01:18:5e:c0",
+      "9C:CC:01:18:CB:3C",
+      "9c:cc:01:18:d1:8c",
+      "A0:F2:aa:bb:cc:01",
+    ]);
+  });
+
+  it("breaks an equal saved name with the same MAC order", () => {
+    const sorted = sortSwitchesBySavedName(
+      macs.map((mac) => ({ mac, name: "Kitchen" })),
+      (item) => item,
+    ).map((item) => item.mac);
+    expect(sorted).toEqual([
+      "58:E6:aa:bb:cc:01",
+      "9c:cc:01:18:5e:c0",
+      "9C:CC:01:18:CB:3C",
+      "9c:cc:01:18:d1:8c",
+      "A0:F2:aa:bb:cc:01",
+    ]);
+  });
+});
+
+describe("one clock for offline", () => {
+  it("agrees for a board seen exactly 3 h ago and for one a minute older", () => {
+    const onTime = ago(NOT_SEEN_MIN);
+    const late = ago(NOT_SEEN_MIN + 1);
+    expect(offlineMinutes(onTime, NOW)).toBeNull();
+    expect(isNotSeenLately(onTime, NOW)).toBe(false);
+    expect(offlineMinutes(late, NOW)).toBe(NOT_SEEN_MIN + 1);
+    expect(isNotSeenLately(late, NOW)).toBe(true);
+  });
+
+  it("does not call a never-seen board offline, and still folds it", () => {
+    expect(offlineMinutes(null, NOW)).toBeNull();
+    expect(offlineMinutes(undefined, NOW)).toBeNull();
+    expect(offlineMinutes("", NOW)).toBeNull();
+    expect(isNotSeenLately(null, NOW)).toBe(true);
+  });
+
+  it("moves together when the clock moves", () => {
+    const seen = ago(NOT_SEEN_MIN);
+    const later = NOW + 60_000;
+    expect(offlineMinutes(seen, NOW)).toBeNull();
+    expect(isNotSeenLately(seen, NOW)).toBe(false);
+    expect(offlineMinutes(seen, later)).toBe(NOT_SEEN_MIN + 1);
+    expect(isNotSeenLately(seen, later)).toBe(true);
+  });
+});
+
+describe("offline fold", () => {
+  it("opens for the selected switch and folds again when that was the only reason", () => {
+    expect(offlineFoldOpen({ userOpen: false, containsSelected: true })).toBe(true);
+    expect(
+      rememberOfflineFold({ userOpen: false, containsSelected: true, detailsOpen: true }),
+    ).toBe(false);
+    expect(offlineFoldOpen({ userOpen: false, containsSelected: false })).toBe(false);
+  });
+
+  it("stays open after the selection leaves when the person opened it", () => {
+    const userOpen = rememberOfflineFold({
+      userOpen: false,
+      containsSelected: false,
+      detailsOpen: true,
+    });
+    expect(userOpen).toBe(true);
+    expect(
+      rememberOfflineFold({ userOpen, containsSelected: true, detailsOpen: true }),
+    ).toBe(true);
+    expect(
+      rememberOfflineFold({ userOpen, containsSelected: true, detailsOpen: false }),
+    ).toBe(true);
+    expect(offlineFoldOpen({ userOpen, containsSelected: false })).toBe(true);
+  });
+
+  it("folds when the person closes it and the selection is elsewhere", () => {
+    expect(
+      rememberOfflineFold({ userOpen: true, containsSelected: false, detailsOpen: false }),
+    ).toBe(false);
+    expect(offlineFoldOpen({ userOpen: false, containsSelected: false })).toBe(false);
   });
 });
 
