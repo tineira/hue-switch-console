@@ -21,10 +21,11 @@ import {
   supportsChannelTypes,
 } from "@/lib/simple-channels";
 import { BridgeContext } from "@/app/switches/bridge-context";
-import { minutesSince } from "@/lib/ago";
 import {
-  NOT_SEEN_MIN,
+  offlineFoldOpen,
+  offlineMinutes,
   partitionSwitchesBySeen,
+  rememberOfflineFold,
   sortSwitchesBySavedName,
 } from "@/lib/list-order";
 import { SYNC_REFRESH_MS } from "@/lib/config-sync";
@@ -241,7 +242,7 @@ function OfflineSwitches({
   return (
     <details
       className="group"
-      open={userOpen || containsSelected}
+      open={offlineFoldOpen({ userOpen, containsSelected })}
       onToggle={(event) => {
         const details = event.currentTarget;
         // The selected switch lives in this section, so a close would hide its tab.
@@ -250,8 +251,14 @@ function OfflineSwitches({
           details.open = true;
           return;
         }
-        const next = details.open;
-        setUserOpen((current) => (current === next ? current : next));
+        // Opening because the selection is in here is not the person's choice.
+        setUserOpen((current) =>
+          rememberOfflineFold({
+            userOpen: current,
+            containsSelected,
+            detailsOpen: details.open,
+          }),
+        );
       }}
     >
       <summary className="flex cursor-pointer list-none items-center gap-1 py-1 text-sm text-muted hover:text-foreground">
@@ -463,9 +470,13 @@ export function SwitchesWorkspace({
     }
   }
 
+  // One clock for the offline chip and the "Not seen lately" fold. A later
+  // render may cross the 3 h line; both readers must use this same instant.
+  // eslint-disable-next-line react-hooks/purity -- one Date.now for this render, shared by the chip and the fold
+  const now = Date.now();
+
   function notSeenMin(item: WorkspaceSwitch): number | null {
-    const min = minutesSince(syncFor(item).last_seen_at);
-    return min !== null && min > NOT_SEEN_MIN ? min : null;
+    return offlineMinutes(syncFor(item).last_seen_at, now);
   }
 
   function itemDirty(item: WorkspaceSwitch): boolean {
@@ -924,7 +935,11 @@ export function SwitchesWorkspace({
           switches.filter((item) => item.bridgeid === bridge.bridgeid),
           (item) => ({ mac: item.mac, name: names[item.mac] }),
         );
-        const { active, quiet } = partitionSwitchesBySeen(onBridge, (item) => syncFor(item).last_seen_at);
+        const { active, quiet } = partitionSwitchesBySeen(
+          onBridge,
+          (item) => syncFor(item).last_seen_at,
+          now,
+        );
         const empty =
           bridge.snapshot.lights.length === 0 &&
           bridge.snapshot.rooms.length === 0 &&

@@ -1,13 +1,11 @@
 import { normalizeOrigin } from "@/lib/console-url";
 import type { Huesta } from "@/lib/web-setup/devices";
-import { discard } from "@/lib/web-setup/huecmd";
+import { drainLines, PORT_LOST } from "@/lib/web-setup/huecmd";
 import { BytePort } from "@/lib/web-setup/serial";
 
 const HUEOK_MS = 8000;
-// How long stale lines (a late answer to an earlier attempt) are read and dropped before HUESET.
-const DRAIN_MS = 150;
 
-export const PORT_LOST = "Serial port lost. Connect the board again.";
+export { PORT_LOST };
 
 /** No `HUEOK <kind>` within the wait. The board may still have saved the value. */
 export class HueOkTimeoutError extends Error {
@@ -34,17 +32,6 @@ export function lateUrlConfirmed(
   if (!origin || origin !== normalizeOrigin(target)) return false;
   const url = new URL(stored);
   return url.pathname === "/" && !url.search && !url.hash && !url.username && !url.password;
-}
-
-/** Drops buffered bytes and any line that arrives in the next moment: none answers what comes next. */
-async function drainLines(port: BytePort): Promise<void> {
-  discard(port);
-  const deadline = Date.now() + DRAIN_MS;
-  while (!port.dead) {
-    const remain = deadline - Date.now();
-    if (remain <= 0) break;
-    if ((await port.readLine(remain)) == null) break;
-  }
 }
 
 async function expectHueOk(port: BytePort, kind: "token" | "url"): Promise<void> {

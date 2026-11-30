@@ -4,6 +4,7 @@
 
 import { agoText, minutesSince } from "@/lib/ago";
 import type { BridgeSwitch, LoadedBridge } from "@/lib/bridge-switches";
+import { compareBase } from "@/lib/list-order";
 import { formatMac } from "@/lib/mac";
 import { computeDim } from "@/lib/pages";
 import { kindLabel } from "@/lib/simple-channels";
@@ -101,8 +102,7 @@ export function switchColor(sw: MapSwitch): string {
 export const plural = (n: number, one: string, many?: string) =>
   `${n} ${n === 1 ? one : (many ?? `${one}s`)}`;
 
-const byName = (a: { name: string }, b: { name: string }) =>
-  a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+const byName = (a: { name: string }, b: { name: string }) => compareBase(a.name, b.name);
 
 export function buildLightsModel(bridge: LoadedBridge, items: BridgeSwitch[]): LightsModel {
   const snapshot = bridge.snapshot;
