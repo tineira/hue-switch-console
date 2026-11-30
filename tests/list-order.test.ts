@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   NOT_SEEN_MIN,
+  SEEN_CLOCK_MS,
   compareBase,
   compareMac,
   isNotSeenLately,
@@ -8,6 +9,7 @@ import {
   offlineMinutes,
   partitionSwitchesBySeen,
   rememberOfflineFold,
+  renderSeenClock,
   sortRoomsThenZones,
   sortSwitchesBySavedName,
 } from "@/lib/list-order";
@@ -147,6 +149,19 @@ describe("unnamed boards by MAC text", () => {
       "9c:cc:01:18:d1:8c",
       "A0:F2:aa:bb:cc:01",
     ]);
+  });
+});
+
+describe("render clock", () => {
+  it("uses the server clock until the browser clock is running", () => {
+    expect(SEEN_CLOCK_MS).toBeGreaterThanOrEqual(60_000);
+    const server = NOW;
+    const seen = ago(NOT_SEEN_MIN);
+    expect(renderSeenClock(server, null)).toBe(server);
+    expect(isNotSeenLately(seen, renderSeenClock(server, null))).toBe(false);
+    const live = server + 60_000;
+    expect(renderSeenClock(server, live)).toBe(live);
+    expect(isNotSeenLately(seen, renderSeenClock(server, live))).toBe(true);
   });
 });
 
