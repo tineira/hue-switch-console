@@ -18,6 +18,7 @@ import {
   type GestureSlot,
   type GestureSummary,
 } from "@/lib/gestures";
+import { sortRoomsThenZones } from "@/lib/list-order";
 import { pageGroupFromRoom, pickableGroups } from "@/lib/pages";
 import {
   BOOT_CHANNEL_ID,
@@ -749,7 +750,7 @@ function SwitchEditor({
   onNotice: (text: string | null) => void;
 }) {
   const boot = isBootChannel(config.id);
-  const rooms = pickableGroups(snapshot);
+  const rooms = sortRoomsThenZones(pickableGroups(snapshot));
   const room = groupRoom(snapshot, config.group);
   const roomName = room?.name ?? "the group";
   const gestures = channelGestures(config, snapshot, wantsScenes);
