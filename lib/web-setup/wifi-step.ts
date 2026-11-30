@@ -31,3 +31,21 @@ export function shouldAutoScan(input: {
 export function manualEntryOpen(input: { hasCard: boolean; scanHint: string | null }): boolean {
   return !input.hasCard || input.scanHint !== null;
 }
+
+/**
+ * Which line opens the step: the scan running, a list to pick from, a scan that gave nothing
+ * (manual entry is open), a list still to come by itself, or a Scan to click.
+ */
+export type WifiIntro = "scanning" | "list" | "nothing" | "coming" | "click";
+
+export function wifiIntro(input: {
+  scanning: boolean;
+  listed: boolean;
+  scanHint: string | null;
+  listsByItself: boolean;
+}): WifiIntro {
+  if (input.scanning) return "scanning";
+  if (input.listed) return "list";
+  if (input.scanHint !== null) return "nothing";
+  return input.listsByItself ? "coming" : "click";
+}

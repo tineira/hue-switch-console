@@ -1,6 +1,13 @@
-import { consoleMove } from "@/lib/console-url";
+import { normalizeOrigin } from "@/lib/console-url";
 import type { Huesta } from "@/lib/web-setup/devices";
+import { discard } from "@/lib/web-setup/huecmd";
 import { BytePort } from "@/lib/web-setup/serial";
+
+const HUEOK_MS = 8000;
+// How long stale lines (a late answer to an earlier attempt) are read and dropped before HUESET.
+const DRAIN_MS = 150;
+
+export const PORT_LOST = "Serial port lost. Connect the board again.";
 
 /** No `HUEOK <kind>` within the wait. The board may still have saved the value. */
 export class HueOkTimeoutError extends Error {
@@ -11,9 +18,10 @@ export class HueOkTimeoutError extends Error {
 }
 
 /**
- * After `HUESET url` timed out (and `HUEOK token` came back), a fresh `HUEGET` that shows the
- * target console and `token=1` means the board saved both and its answer was late or lost.
- * A token timeout never counts: `token=1` cannot tell the new key from an old one.
+ * After `HUESET url` timed out (and `HUEOK token` came back), a fresh `HUEGET` that shows
+ * exactly the console origin Setup wrote (scheme, host and port, no path) and `token=1` means the
+ * board saved both and its answer was late or lost. A token timeout never counts: `token=1`
+ * cannot tell the new key from an old one.
  */
 export function lateUrlConfirmed(
   timedOut: "token" | "url",
@@ -21,12 +29,28 @@ export function lateUrlConfirmed(
   target: string,
 ): boolean {
   if (timedOut !== "url" || !card || !card.token) return false;
-  return consoleMove(card.url, target).kind === "same";
+  const stored = card.url.trim();
+  const origin = normalizeOrigin(stored);
+  if (!origin || origin !== normalizeOrigin(target)) return false;
+  const url = new URL(stored);
+  return url.pathname === "/" && !url.search && !url.hash && !url.username && !url.password;
+}
+
+/** Drops buffered bytes and any line that arrives in the next moment: none answers what comes next. */
+async function drainLines(port: BytePort): Promise<void> {
+  discard(port);
+  const deadline = Date.now() + DRAIN_MS;
+  while (!port.dead) {
+    const remain = deadline - Date.now();
+    if (remain <= 0) break;
+    if ((await port.readLine(remain)) == null) break;
+  }
 }
 
 async function expectHueOk(port: BytePort, kind: "token" | "url"): Promise<void> {
-  const deadline = Date.now() + 8000;
+  const deadline = Date.now() + HUEOK_MS;
   while (Date.now() < deadline) {
+    if (port.dead) throw new Error(PORT_LOST);
     const line = await port.readLine(Math.min(2000, deadline - Date.now()));
     if (line == null) continue;
     const trimmed = line.trim();
@@ -44,8 +68,11 @@ export async function writeConsoleNvs(
   token: string,
   url: string,
 ): Promise<void> {
+  await drainLines(port);
+  if (port.dead) throw new Error(PORT_LOST);
   await port.writeLine(`HUESET token ${token}`);
   await expectHueOk(port, "token");
+  await drainLines(port);
   await port.writeLine(`HUESET url ${url}`);
   await expectHueOk(port, "url");
 }
