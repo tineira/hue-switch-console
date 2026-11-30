@@ -70,7 +70,7 @@ export function guideSteps(product: Product): GuideStep[] {
     {
       id: "wifi",
       title: "Save Wi-Fi",
-      summary: "Click **Scan**, pick your **2.4 GHz** network, type the password and click **Save Wi-Fi**.",
+      summary: "The board lists the networks it can see. Pick your **2.4 GHz** network, type its password and click **Save Wi-Fi**.",
       why: "The switch talks to your Hue Bridge and to this console over Wi-Fi. The XIAO's radio is 2.4 GHz only, and it must join the same network as the Bridge.",
       trouble: [
         "**Your network isn't listed:** it may be 5 GHz only. Many routers have a 2.4 GHz band you can turn on or give its own name.",
