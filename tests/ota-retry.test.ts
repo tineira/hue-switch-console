@@ -9,13 +9,13 @@ describe("otaRetryText", () => {
 
   it("names both cases for size, which the code alone cannot tell apart", () => {
     expect(otaRetryText("size")).toBe(
-      "tries again after it restarts, or within an hour if the download was cut off",
+      "tries again after it restarts, or within about 90 minutes if the download was cut off",
     );
   });
 
   it("keeps the hour for failures the switch retries on its own", () => {
     for (const code of ["heap", "connect", "http", "write", "boot", "other", null]) {
-      expect(otaRetryText(code)).toBe("tries again within an hour");
+      expect(otaRetryText(code)).toBe("tries again within about 90 minutes");
     }
   });
 });

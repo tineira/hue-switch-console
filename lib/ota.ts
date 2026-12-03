@@ -58,7 +58,8 @@ export function otaStatus(
 /**
  * When the switch tries the same update again after a failure, as both firmwares' ota.h do:
  * `sha` and a wrong announced length (`size`) block the version until the switch restarts;
- * every other failure, and a `size` from a download that was cut off, retries after an hour.
+ * every other failure, and a `size` from a download that was cut off, retries at the first check-in
+ * an hour or more later: up to about 90 minutes with 30-minute idle slots.
  * `size` alone does not say which, so its text names both.
  */
 export function otaRetryText(code: string | null): string {
@@ -66,9 +67,9 @@ export function otaRetryText(code: string | null): string {
     case "sha":
       return "tries again after it restarts (turn its power off and on)";
     case "size":
-      return "tries again after it restarts, or within an hour if the download was cut off";
+      return "tries again after it restarts, or within about 90 minutes if the download was cut off";
     default:
-      return "tries again within an hour";
+      return "tries again within about 90 minutes";
   }
 }
 

@@ -170,7 +170,7 @@ export function tasks(product: Product): Task[] {
         `On Switches, click **Change** next to ${
           round ? "**Tap** or **Double tap**" : "**Double-click**"
         }, pick **Cycle scenes** and click the new scene. Pick several and each press steps to the next, up to 8.`,
-        "New scenes reach the console within about an hour. To see one right away, unplug the board and plug it back in.",
+        "New scenes reach the console within about 90 minutes. To see one right away, unplug the board and plug it back in.",
       ],
     },
     round
@@ -192,7 +192,7 @@ export function tasks(product: Product): Task[] {
     {
       title: "Make a change apply right away",
       steps: [
-        `Each gesture says in words what it will do. Click **Save changes**, and the switch picks the change up the next time it checks in: within about 30 minutes, and faster while **Switches** stays open.`,
+        `Each gesture says in words what it will do. Click **Save changes**, and the switch picks the change up the next time it checks in: within about 30 minutes. After that check-in, it checks every 30 seconds while **Switches** stays open.`,
         "To apply it now, unplug the board and plug it back in.",
         "Changes on several switches? **Save all** saves them together.",
       ],

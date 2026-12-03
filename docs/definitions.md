@@ -248,7 +248,7 @@ The Hue call is the `toggle` action (`GET on` + inverse `PUT`). On a `grouped_li
 
 At boot: load recipes from NVS **before** handling GPIO. The first read of each GPIO **only sets the state**; it does not fire `on`/`off`. Then Wi‑Fi, poll, etc.
 
-If the user changes a recipe in the app, the switch learns about it on the poll. The console sets the interval: 30 s while the switch has no config or the Switches page is open, 15 min otherwise (firmware from before this change: 1 min with no recipes, else every 1 h). Reboot = fetch recipes now; it does not fire GPIO events. Each poll reports the `rev` in NVS, so the console shows whether the switch runs the saved config (`docs/archive/specs/config-sync.md`).
+If the user changes a recipe in the app, the switch learns about it on the poll. The console sets the interval: 30 s while the switch has no config or the Switches page is open, otherwise a shared 30-minute slot (`docs/device-api.md`, `X-Poll-Sec`) (firmware from before this change: 1 min with no recipes, else every 1 h). Reboot = fetch recipes now; it does not fire GPIO events. Each poll reports the `rev` in NVS, so the console shows whether the switch runs the saved config (`docs/archive/specs/config-sync.md`).
 
 **Other rules:**
 

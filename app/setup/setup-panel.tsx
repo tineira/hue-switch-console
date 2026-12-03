@@ -1983,7 +1983,7 @@ export function SetupPanel({
               <p className="font-semibold text-ok">This board is set up.</p>
               <p className="text-muted">
                 Next, give its {round ? "pages a room or zone" : "buttons a job"}. Then unplug it and{" "}
-                {round ? "put it where it goes" : "mount it"}. Changes reach the switch within about 15
+                {round ? "put it where it goes" : "mount it"}. Changes reach the switch within about 30
                 minutes, or right away if you unplug it and plug it back in.
               </p>
               {showsNow("done")}
