@@ -250,9 +250,18 @@ Every `200` and `204` carries the header `X-Poll-Sec: <seconds>`, the delay
 until the next poll. A `200` body also carries `"pollSec"` with the same value
 (for logs; firmware reads the header). The console decides the value; today it
 is 30 s while the switch has no config, while its owner has the Switches page
-open (or saved in the last 15 min), and while the switch is behind; 900 s
-otherwise (300 s before the multi-user accounts change). A switch on the 900 s
-poll picks up the fast poll only at its next check-in.
+open (or saved in the last 15 min), and while the switch is behind.
+
+Otherwise the switch is idle, and its poll lands on a shared 30-minute slot
+(UTC :00 and :30) at a fixed offset of 0–59 s that the console derives from
+its MAC: the value is the number of seconds until that time, skipping a slot
+less than 30 s away (so 30–1830 s). Every switch then polls within the same
+minute, and the console's database wakes once per slot instead of once per
+switch. Each response recomputes the delay from the console's clock, so the
+board needs no clock of its own and its timer drift never adds up. Firmware
+schedules the next poll the value's seconds after this one, as before. (Idle
+was a flat 900 s until 2026-12, and 300 s before the multi-user accounts
+change.) An idle switch picks up the fast poll only at its next check-in.
 
 ### Response `200`
 

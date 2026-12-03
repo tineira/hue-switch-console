@@ -235,7 +235,7 @@ function SetupSection({ product, version }: { product: Product; version: string 
             <span className="text-muted">
               Setup&apos;s card turns green and says{" "}
               <span className="font-medium text-foreground">This board is set up</span>. Later
-              changes reach the switch within about 15 minutes, or right away if you unplug it and plug
+              changes reach the switch within about 30 minutes, or right away if you unplug it and plug
               it back in.
             </span>
           </div>
