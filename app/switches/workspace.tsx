@@ -151,6 +151,11 @@ function formatWhen(iso: string | null | undefined): string {
   return new Date(iso).toLocaleString();
 }
 
+/** The browser clock, for effects and event handlers only (never during render). */
+function browserNow(): number {
+  return Date.now();
+}
+
 /** A plain left click on a link that leaves the switch pages; modified clicks open elsewhere. */
 function leavingLink(event: MouseEvent, switchesPath: string): HTMLAnchorElement | null {
   if (event.defaultPrevented || event.button !== 0) return null;
@@ -377,6 +382,13 @@ export function SwitchesWorkspace({
     if (selectedName) document.title = `${selectedName} · Hue switch console`;
   }, [selectedName]);
 
+  // A fresh snapshot moves the page clock with it, so a countdown never reads a deadline the
+  // switch already missed as still ahead.
+  function applySync(next: NonNullable<Awaited<ReturnType<typeof fetchSync>>>) {
+    setSync(next);
+    setLiveNow(browserNow());
+  }
+
   useEffect(() => {
     function tick() {
       setLiveNow(Date.now());
@@ -392,6 +404,7 @@ export function SwitchesWorkspace({
     async function refresh() {
       if (document.visibilityState !== "visible") return;
       const next = await fetchSync();
+      // Same as applySync, inline so the effect has no function dependency.
       if (alive && next) {
         setSync(next);
         setLiveNow(Date.now());
@@ -663,7 +676,7 @@ export function SwitchesWorkspace({
         items.length > 1 ? `Saved ${items.length} switches.` : `Saved · rev ${lastRev}.`,
       );
       const next = await fetchSync();
-      if (next) setSync(next);
+      if (next) applySync(next);
       // Refresh the server data so Back and the overview show what was saved. The
       // switches layout keeps this component mounted, so drafts on other switches stay.
       router.refresh();
@@ -687,7 +700,7 @@ export function SwitchesWorkspace({
         return;
       }
       const next = await fetchSync();
-      if (next) setSync(next);
+      if (next) applySync(next);
     } catch {
       setError("Could not replace the switch's config");
     } finally {
@@ -793,7 +806,7 @@ export function SwitchesWorkspace({
         return;
       }
       const next = await fetchSync();
-      if (next) setSync(next);
+      if (next) applySync(next);
     } catch {
       setError(failed);
     } finally {
