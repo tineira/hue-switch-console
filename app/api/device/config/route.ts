@@ -153,6 +153,7 @@ export async function GET(req: Request) {
       hasConfig,
       editingUntil: sw.editing_until,
       behind: reported !== null && reported < rev,
+      mac,
     });
     await recordConfigPoll({
       id: sw.id,

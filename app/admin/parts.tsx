@@ -11,8 +11,9 @@ import type { ProductId } from "@/lib/web-setup/products";
 // What the admin tabs share (docs/archive/specs/admin-tabs.md).
 
 // Free-tier yardsticks (docs/archive/specs/multi-user-accounts.md §2.11): one board at the
-// 900 s idle poll makes about 2,900 calls a month; Vercel Hobby allows 1,000,000; Neon Free 0.5 GB.
-export const CALLS_PER_SWITCH_MONTH = 2900;
+// 30-minute idle slot makes about 1,500 calls a month (TIN-1359); Vercel Hobby allows 1,000,000;
+// Neon Free 0.5 GB.
+export const CALLS_PER_SWITCH_MONTH = 1500;
 export const VERCEL_CALLS_MONTH = 1_000_000;
 export const NEON_BYTES = 512 * 1024 * 1024;
 

@@ -54,7 +54,7 @@ export function sortSwitchesBySavedName<T>(
     .map((row) => row.item);
 }
 
-// Idle boards check in every 15 min (docs/device-api.md, `X-Poll-Sec`); older firmware without
+// Idle boards check in every 30 min (docs/device-api.md, `X-Poll-Sec`); older firmware without
 // the header polls hourly. 3 h covers three missed hourly polls.
 export const NOT_SEEN_MIN = 180;
 

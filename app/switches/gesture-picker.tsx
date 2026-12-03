@@ -23,7 +23,7 @@ const TARGET_ACTIONS: GestureAction[] = ["toggle", "on", "off", "dim", "onoff"];
 
 // Switches resend the Bridge's scenes when they boot and about hourly after that.
 const SCENE_REFRESH =
-  "New scenes show up here within about an hour, or right away if you unplug the switch and plug it back in.";
+  "New scenes show up here within about 90 minutes, or right away if you unplug the switch and plug it back in.";
 
 export function choiceClass(selected: boolean): string {
   return `rounded-md border px-3 py-1.5 text-sm ${
