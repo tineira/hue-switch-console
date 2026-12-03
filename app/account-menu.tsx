@@ -13,7 +13,7 @@ const BASE_ITEMS = [
 
 export function AccountMenu({ email, isAdmin }: { email?: string; isAdmin?: boolean }) {
   const ITEMS = isAdmin ? [...BASE_ITEMS, { href: "/admin", label: "Admin" }] : BASE_ITEMS;
-  const path = usePathname();
+  const path = usePathname() ?? "";
   const [open, setOpen] = useState(false);
 
   useEffect(() => {

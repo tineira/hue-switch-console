@@ -457,6 +457,8 @@ Present only when the switch's owner offered an update on Switches
   reports that version.
 - `url` is a path. Resolve it against the console URL in NVS, so the download
   uses the same scheme, host and TLS trust as this poll.
+- The download answers `200` with `Content-Length` equal to `size`, never
+  chunked: every shipped firmware stops with `size` when the length is missing.
 - It is the app image (`firmware.bin`) only: write it to the inactive OTA slot,
   check `size` and sha256 before making it bootable, never erase NVS.
 - Apply only when `ota.version` ≠ `FIRMWARE_VERSION`. Absent `ota` means no

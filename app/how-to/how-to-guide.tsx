@@ -494,7 +494,7 @@ function afterBuild(product: Product, level: HowTo["level"]): Topic {
 // same URL and Back steps through topics (docs/archive/specs/how-to-navigation.md).
 export function HowToGuide({ version }: { version: string | null }) {
   const params = useSearchParams();
-  const view = readHowTo((key) => params.get(key));
+  const view = readHowTo((key) => params?.get(key) ?? null);
   const { product, topic, level } = view;
   const topicsRef = useRef<HTMLDivElement>(null);
   // An anchor to scroll to once the view it belongs to has rendered.

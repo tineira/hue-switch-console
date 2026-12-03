@@ -10,6 +10,10 @@ What changed in the console, the Round switch, and the Simple switch. Newest fir
 
 The console has no version number. Each heading is the day the change went live.
 
+### 2026-12-03
+
+- **Wi-Fi updates finish again.** Updating a switch over Wi-Fi stopped with "the download was incomplete or the wrong size", and the switch stayed on its old firmware. The console now sends the firmware with its size, as the switches expect. A switch that showed this error tries again once it restarts: turn its power off and on, or wait for its next restart.
+
 ### 2026-11-28
 
 - **The in-wall build guide describes the revised board.** The Simple's **In the wall** guide is about the new board: the maintainer has built one and it is installed and working, so it is listed as **Experimental**. It says what has to fit in your wall box, how you put the board together at your bench, and the steps for your electrician, with new drawings of the board in its taped box behind a 3-module plate. Its known weak points are on the page.

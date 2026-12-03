@@ -302,7 +302,7 @@ export function SwitchesWorkspace({
   renderedAt: number;
 }) {
   const router = useRouter();
-  const pathname = usePathname();
+  const pathname = usePathname() ?? "";
   const pathMac = pathname.startsWith(`${SWITCHES_PATH}/`)
     ? pathname.slice(SWITCHES_PATH.length + 1).split("/")[0]
     : null;

@@ -25,7 +25,7 @@ export function SwitchesArea({
   renderedAt: number;
   children: React.ReactNode;
 }) {
-  const pathname = usePathname();
+  const pathname = usePathname() ?? "";
   const mac = pathname.startsWith("/switches/") ? pathname.split("/")[2] : null;
   const editing = mac !== null && switches.some((item) => item.mac === mac);
 
