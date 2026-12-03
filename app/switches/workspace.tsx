@@ -31,6 +31,7 @@ import {
   sortSwitchesBySavedName,
 } from "@/lib/list-order";
 import { SYNC_REFRESH_MS } from "@/lib/config-sync";
+import { nextCheckIn, nextCheckInLine } from "@/lib/check-in";
 import type { BridgeSwitch, LoadedBridge } from "@/lib/bridge-switches";
 import type {
   RoundRecipe,
@@ -150,14 +151,9 @@ function formatWhen(iso: string | null | undefined): string {
   return new Date(iso).toLocaleString();
 }
 
-function formatUntil(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return null;
-  const min = Math.round((then - Date.now()) / 60000);
-  if (min < 0) return null;
-  if (min < 1) return "in under a minute";
-  return `in about ${min} min`;
+/** The browser clock, for effects and event handlers only (never during render). */
+function browserNow(): number {
+  return Date.now();
 }
 
 /** A plain left click on a link that leaves the switch pages; modified clicks open elsewhere. */
@@ -386,6 +382,13 @@ export function SwitchesWorkspace({
     if (selectedName) document.title = `${selectedName} · Hue switch console`;
   }, [selectedName]);
 
+  // A fresh snapshot moves the page clock with it, so a countdown never reads a deadline the
+  // switch already missed as still ahead.
+  function applySync(next: NonNullable<Awaited<ReturnType<typeof fetchSync>>>) {
+    setSync(next);
+    setLiveNow(browserNow());
+  }
+
   useEffect(() => {
     function tick() {
       setLiveNow(Date.now());
@@ -401,7 +404,11 @@ export function SwitchesWorkspace({
     async function refresh() {
       if (document.visibilityState !== "visible") return;
       const next = await fetchSync();
-      if (alive && next) setSync(next);
+      // Same as applySync, inline so the effect has no function dependency.
+      if (alive && next) {
+        setSync(next);
+        setLiveNow(Date.now());
+      }
     }
     void refresh();
     const timer = window.setInterval(refresh, SYNC_REFRESH_MS);
@@ -492,6 +499,18 @@ export function SwitchesWorkspace({
 
   function notSeenMin(item: WorkspaceSwitch): number | null {
     return offlineMinutes(syncFor(item).last_seen_at, now);
+  }
+
+  // Never-seen switches have no next check-in to show.
+  function nextCheckInFor(item: WorkspaceSwitch) {
+    const info = syncFor(item);
+    return info.last_seen_at ? nextCheckIn(info.next_poll_at, info.last_seen_at, now) : null;
+  }
+
+  // "in about 18 min" while the next check-in is still ahead, on the same clock as the row.
+  function checkInUntil(item: WorkspaceSwitch): string | null {
+    const next = nextCheckInFor(item);
+    return next?.ahead ? next.text : null;
   }
 
   function itemDirty(item: WorkspaceSwitch): boolean {
@@ -657,7 +676,7 @@ export function SwitchesWorkspace({
         items.length > 1 ? `Saved ${items.length} switches.` : `Saved · rev ${lastRev}.`,
       );
       const next = await fetchSync();
-      if (next) setSync(next);
+      if (next) applySync(next);
       // Refresh the server data so Back and the overview show what was saved. The
       // switches layout keeps this component mounted, so drafts on other switches stay.
       router.refresh();
@@ -681,7 +700,7 @@ export function SwitchesWorkspace({
         return;
       }
       const next = await fetchSync();
-      if (next) setSync(next);
+      if (next) applySync(next);
     } catch {
       setError("Could not replace the switch's config");
     } finally {
@@ -697,7 +716,7 @@ export function SwitchesWorkspace({
         return null;
       case "pending": {
         const saved = info.rev_changed_at ? `Saved ${formatWhen(info.rev_changed_at)}` : "Saved";
-        const until = formatUntil(info.next_poll_at);
+        const until = checkInUntil(item);
         return {
           text: until
             ? `${saved}, not on the switch yet. It checks in ${until}.`
@@ -787,7 +806,7 @@ export function SwitchesWorkspace({
         return;
       }
       const next = await fetchSync();
-      if (next) setSync(next);
+      if (next) applySync(next);
     } catch {
       setError(failed);
     } finally {
@@ -817,7 +836,7 @@ export function SwitchesWorkspace({
     const status = otaFor(item);
     const latest = latestFor(item);
     if (status === "offered") {
-      const until = formatUntil(syncFor(item).next_poll_at);
+      const until = checkInUntil(item);
       return {
         text:
           `The switch installs ${latest} when it next checks in` +
@@ -888,12 +907,18 @@ export function SwitchesWorkspace({
         ) : null}
         {state ? <span className={`shrink-0 text-xs ${state.tone}`}>{state.text}</span> : null}
         {!state && syncFor(item).last_seen_at && notSeenMin(item) === null ? (
-          <span
-            className="h-2 w-2 shrink-0 rounded-full bg-ok"
-            role="img"
-            aria-label="Online"
-            title="Online"
-          />
+          (() => {
+            const next = nextCheckInFor(item);
+            const label = next ? `Online · next check-in ${next.text}` : "Online";
+            return (
+              <span
+                className="h-2 w-2 shrink-0 rounded-full bg-ok"
+                role="img"
+                aria-label={label}
+                title={label}
+              />
+            );
+          })()
         ) : null}
         {!state && update ? (
           <span className="shrink-0 text-filament" title={`Update to ${update} available`}>
@@ -1184,6 +1209,19 @@ export function SwitchesWorkspace({
                 </dd>
                 <dt className="text-muted">Last check-in</dt>
                 <dd>{syncFor(selected).last_seen_at ? formatWhen(syncFor(selected).last_seen_at) : "Never"}</dd>
+                {syncFor(selected).last_seen_at
+                  ? (() => {
+                      const next = nextCheckInFor(selected);
+                      return (
+                        <>
+                          <dt className="text-muted">Next check-in</dt>
+                          <dd className={next?.ahead ? undefined : "text-muted"}>
+                            {next ? nextCheckInLine(next) : "Not known yet"}
+                          </dd>
+                        </>
+                      );
+                    })()
+                  : null}
                 <dt className="text-muted">Board</dt>
                 <dd>
                   {round ? "Round" : "Simple"} · <span className="font-mono">{formatMac(selected.mac)}</span>
