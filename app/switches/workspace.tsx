@@ -31,6 +31,7 @@ import {
   sortSwitchesBySavedName,
 } from "@/lib/list-order";
 import { SYNC_REFRESH_MS } from "@/lib/config-sync";
+import { nextCheckIn, nextCheckInLine } from "@/lib/check-in";
 import type { BridgeSwitch, LoadedBridge } from "@/lib/bridge-switches";
 import type {
   RoundRecipe,
@@ -494,6 +495,12 @@ export function SwitchesWorkspace({
     return offlineMinutes(syncFor(item).last_seen_at, now);
   }
 
+  // Never-seen switches have no next check-in to show.
+  function nextCheckInFor(item: WorkspaceSwitch) {
+    const info = syncFor(item);
+    return info.last_seen_at ? nextCheckIn(info.next_poll_at, info.last_seen_at, now) : null;
+  }
+
   function itemDirty(item: WorkspaceSwitch): boolean {
     if (isRoundItem(item)) {
       const draft = roundDrafts[item.mac];
@@ -888,12 +895,18 @@ export function SwitchesWorkspace({
         ) : null}
         {state ? <span className={`shrink-0 text-xs ${state.tone}`}>{state.text}</span> : null}
         {!state && syncFor(item).last_seen_at && notSeenMin(item) === null ? (
-          <span
-            className="h-2 w-2 shrink-0 rounded-full bg-ok"
-            role="img"
-            aria-label="Online"
-            title="Online"
-          />
+          (() => {
+            const next = nextCheckInFor(item);
+            const label = next ? `Online · next check-in ${next.text}` : "Online";
+            return (
+              <span
+                className="h-2 w-2 shrink-0 rounded-full bg-ok"
+                role="img"
+                aria-label={label}
+                title={label}
+              />
+            );
+          })()
         ) : null}
         {!state && update ? (
           <span className="shrink-0 text-filament" title={`Update to ${update} available`}>
@@ -1184,6 +1197,15 @@ export function SwitchesWorkspace({
                 </dd>
                 <dt className="text-muted">Last check-in</dt>
                 <dd>{syncFor(selected).last_seen_at ? formatWhen(syncFor(selected).last_seen_at) : "Never"}</dd>
+                {(() => {
+                  const next = nextCheckInFor(selected);
+                  return next ? (
+                    <>
+                      <dt className="text-muted">Next check-in</dt>
+                      <dd>{nextCheckInLine(next)}</dd>
+                    </>
+                  ) : null;
+                })()}
                 <dt className="text-muted">Board</dt>
                 <dd>
                   {round ? "Round" : "Simple"} · <span className="font-mono">{formatMac(selected.mac)}</span>
