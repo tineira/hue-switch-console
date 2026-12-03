@@ -13,6 +13,7 @@ The console has no version number. Each heading is the day the change went live.
 ### 2026-12-03
 
 - **Wi-Fi updates finish again.** Updating a switch over Wi-Fi stopped with "the download was incomplete or the wrong size", and the switch stayed on its old firmware. The console now sends the firmware with its size, as the switches expect. A switch that showed this error tries again once it restarts: turn its power off and on, or wait for its next restart.
+- **A failed update says when the switch tries again.** Switches used to say every failed update would be retried within an hour. After a corrupted download the switch waits for a restart, and after a size error it may too, so the message now says so.
 
 ### 2026-11-28
 

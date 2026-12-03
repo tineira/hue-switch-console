@@ -39,7 +39,7 @@ import type {
   SwitchPublic,
   TopologySnapshot,
 } from "@/lib/types";
-import { otaCapable, otaErrorText, otaStatus, type OtaStatus } from "@/lib/ota";
+import { otaCapable, otaErrorText, otaRetryText, otaStatus, type OtaStatus } from "@/lib/ota";
 import { UpdateNotes } from "@/app/update-notes";
 import { firmwareChangelogHref } from "@/lib/changelog-href";
 import type { FirmwareNotes } from "@/lib/firmware";
@@ -832,7 +832,8 @@ export function SwitchesWorkspace({
       return {
         text:
           `The update to ${latest} didn't finish: ${otaErrorText(syncFor(item).ota_error)}. ` +
-          `The switch still runs ${syncFor(item).firmware ?? "its old firmware"} and tries again within an hour.`,
+          `The switch still runs ${syncFor(item).firmware ?? "its old firmware"} and ` +
+          `${otaRetryText(syncFor(item).ota_error)}.`,
         tone: "warn",
       };
     }
