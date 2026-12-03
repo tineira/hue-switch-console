@@ -121,6 +121,10 @@ See [`docs/device-api.md`](docs/device-api.md). Short version:
 
 `POST /api/ingest` is gone (`410`). Postgres replaces the old file / KV store.
 
+`GET /api/health` answers `200 {"ok":true}` for uptime monitors: no auth, never
+cached, and it does not query the database (on Neon's Free plan a frequent check
+would keep the compute awake and use up the month's compute hours).
+
 Firmware TLS against `https://hue.tineira.com` must **verify** the certificate.
 
 ## Docs-only pushes
