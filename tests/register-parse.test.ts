@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseRegisterFirmware } from "@/lib/ota";
 import {
   asString,
   parseChannels,
@@ -138,5 +139,18 @@ describe("asString", () => {
     expect(asString("  0.6.3 ")).toBe("0.6.3");
     expect(asString("   ")).toBeUndefined();
     expect(asString(3)).toBeUndefined();
+  });
+});
+
+describe("parseRegisterFirmware", () => {
+  it("accepts major.minor.patch, trimmed", () => {
+    expect(parseRegisterFirmware("0.6.1")).toBe("0.6.1");
+    expect(parseRegisterFirmware(" 1.2.3 ")).toBe("1.2.3");
+  });
+
+  it("is undefined (keep the stored value) for anything else", () => {
+    for (const raw of ["", "beta", "1.2", "1.2.3-rc1", "<script>", undefined, null, 5]) {
+      expect(parseRegisterFirmware(raw), String(raw)).toBeUndefined();
+    }
   });
 });

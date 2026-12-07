@@ -16,6 +16,11 @@ export function parseReportedFirmware(raw: string | null): string | null {
   return /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(value) ? value : null;
 }
 
+/** The `firmware` field of a register body; undefined (keep the stored value) unless `major.minor.patch`. */
+export function parseRegisterFirmware(raw: unknown): string | undefined {
+  return typeof raw === "string" ? (parseReportedFirmware(raw) ?? undefined) : undefined;
+}
+
 /** The `ota_error` query parameter. Unknown codes are kept for logs (§2.1). */
 export function parseOtaError(raw: string | null): string | null {
   if (raw === null) return null;

@@ -145,7 +145,7 @@ Content-Type: application/json
 | `channels` | yes when registering a GPIO board | `{ id, gpio, label }`: the pins the board has. Empty array allowed. Round Display may send `[]`. Simple firmware < 0.3.0 also sends `kind` (`maintained` \| `momentary`); it is accepted and ignored, because the user picks each channel's type in the console. Simple firmware ≥ 0.5.0 sends `boot` and `d0`–`d5` (seven channels); older Simple firmware sends `boot`, `d0`–`d2` |
 | `product` | yes (with `mac`) | `"round"` or `"simple"`. A register with `mac` and no valid `product` is refused with `400 product_required`; the console no longer guesses the product from `channels`. Wipe round→simple **only** when a stored Round registers with `"product": "simple"` |
 | `mac` | firmware: yes | Omit for `push-from-bridge` topology-only upload |
-| `firmware` | no | Free string. Stored as the switch's firmware; the config poll also reports it (below) |
+| `firmware` | no | `major.minor.patch`. Stored as the switch's firmware; any other value is ignored and the stored one is kept; the config poll also reports it (below) |
 | `label` | no | Console display name on **first** insert only. Later registers do not overwrite a name set in the UI. Not sent to the board |
 | `bridge_ip` | no | LAN address of the Bridge; not a tunnel |
 | `source` | no | Default `xiao` if `mac` is set, else `unknown`. Script uses `push-from-bridge` |

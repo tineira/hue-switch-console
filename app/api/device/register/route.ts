@@ -6,6 +6,7 @@ import {
 import { authenticateDevice } from "@/lib/device-auth";
 import { ensureSchema } from "@/lib/ensure-schema";
 import { isDbConfigured } from "@/lib/env";
+import { parseRegisterFirmware } from "@/lib/ota";
 import { databaseError, jsonError, jsonOk } from "@/lib/http";
 import { accountLimits, recordRegisterRefused, registerLimitHit } from "@/lib/limits";
 import {
@@ -130,7 +131,7 @@ export async function POST(req: Request) {
       userId: device.userId,
       mac,
       label: asString(raw.label),
-      firmware: asString(raw.firmware),
+      firmware: parseRegisterFirmware(raw.firmware),
       bridgeid,
       bridgeIp: asString(raw.bridge_ip),
       channels,
