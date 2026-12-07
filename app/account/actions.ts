@@ -3,7 +3,7 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { isAdminEmail, isEmailConfigured } from "@/lib/account-config";
-import { clientIp, codeSendAllowed } from "@/lib/auth-limits";
+import { clientIp, recordCodeRequest } from "@/lib/auth-limits";
 import { requireSessionUser } from "@/lib/auth";
 import { auth } from "@/lib/better-auth";
 import { emailCapReached, sendEmailChangedNotice } from "@/lib/email";
@@ -49,9 +49,10 @@ export async function changeEmail(
   if (!isValidEmail(newEmail)) return { step: "email", error: "Enter a valid email address." };
   if (newEmail === user.email) return { step: "email", error: "That is already your email." };
   if (await emailCapReached()) return { step: "email", error: "Email is busy right now. Try again later." };
-  if (!(await codeSendAllowed(newEmail, clientIp(h)))) {
-    return { step: "email", error: "Too many codes requested. Wait a few minutes and try again." };
-  }
+  // Shares the sign-in limits on the new address and IP, plus a daily limit per account.
+  const request = await recordCodeRequest(newEmail, clientIp(h), user.id);
+  if (request === "limited") return { step: "email", error: "Too many codes requested. Try again later." };
+  if (request === "failed") return { step: "email", error: "Email change is unavailable right now. Try again later." };
   try {
     await auth().api.requestEmailChangeEmailOTP({ body: { newEmail }, headers: h });
   } catch {

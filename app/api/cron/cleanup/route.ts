@@ -25,6 +25,7 @@ export async function GET(req: Request) {
        or (kind not in ('email_bounced', 'email_complained') and created_at < now() - interval '7 days')
     returning id
   `;
+  const codeRequests = await db`delete from code_requests where at < now() - interval '7 days' returning id`;
   const verifications = await db`delete from verifications where expires_at < now() - interval '7 days' returning id`;
   const sessions = await db`delete from sessions where expires_at < now() returning id`;
   // Pending entries keep their place however long they wait. Others go 90 days after they
@@ -63,6 +64,7 @@ export async function GET(req: Request) {
     unsuspended: unsuspended.length,
     deleted: {
       auth_events: events.length,
+      code_requests: codeRequests.length,
       verifications: verifications.length,
       sessions: sessions.length,
       invite_requests: requests.length,

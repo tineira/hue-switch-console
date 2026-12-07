@@ -298,6 +298,19 @@ create index if not exists auth_events_email_idx on auth_events (kind, email, cr
 
 create index if not exists auth_events_time_idx on auth_events (kind, created_at);
 
+-- Emailed-code requests the limits allowed (sign-in, and a new address from /account), counted
+-- by lib/auth-limits.ts. A table of its own, without foreign keys, so an older deployment that
+-- re-applies its schema ignores it. account_id: the user changing their email, else null.
+create table if not exists code_requests (
+  id bigserial primary key,
+  email text not null,
+  ip text,
+  account_id text,
+  at timestamptz not null default now()
+);
+
+create index if not exists code_requests_email_idx on code_requests (email, at);
+
 -- Waitlist with a user cap (docs/archive/specs/waitlist.md §2.8). invite_requests is the waitlist.
 create table if not exists console_settings (
   id boolean primary key default true check (id),                   -- one row

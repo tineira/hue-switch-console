@@ -91,9 +91,9 @@ function PrivacyContent() {
           The key itself is shown to you once and not kept.
         </p>
         <p>
-          <strong>Sign-in safety records.</strong> When a sign-in code is sent or a wrong code is
-          entered: the email address, IP address and time. These limit abuse and are deleted
-          after 7 days.
+          <strong>Sign-in safety records.</strong> When a sign-in or email-change code is requested
+          and allowed, or a wrong code is entered: the email address, IP address and time (and
+          your account, for an email change). These limit abuse and are deleted after 7 days.
         </p>
         <p>
           <strong>Waitlist.</strong> If you join the waitlist: your email and the date. It is kept

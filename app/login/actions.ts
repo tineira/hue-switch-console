@@ -6,9 +6,9 @@ import { githubConfigured, googleConfigured, isEmailConfigured } from "@/lib/acc
 import {
   clientIp,
   codeCheckAllowed,
-  codeSendAllowed,
   inviteRequestAllowed,
   recordCodeFailed,
+  recordCodeRequest,
 } from "@/lib/auth-limits";
 import { ensureSeedUser } from "@/lib/auth";
 import { auth } from "@/lib/better-auth";
@@ -78,8 +78,14 @@ export async function sendCode(_prev: CodeState, formData: FormData): Promise<Co
         : "Email sign-in is busy. Try again later.",
     };
   }
-  if (!(await codeSendAllowed(email, ip))) {
-    return { step: "email", email, error: "Too many codes requested. Wait a few minutes and try again." };
+  // Recorded and limited before the account is looked up, so the limit answers alike for
+  // active, suspended and unknown addresses.
+  const request = await recordCodeRequest(email, ip);
+  if (request === "limited") {
+    return { step: "email", email, error: "Too many codes requested. Try again later." };
+  }
+  if (request === "failed") {
+    return { step: "email", email, error: "Email sign-in is unavailable right now. Try again later." };
   }
 
   // A suspended account can't sign in, so no code is sent. The reply stays the same, so the
