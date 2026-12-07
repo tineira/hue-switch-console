@@ -25,6 +25,11 @@ updates:
       # ships plugins whose peer range includes ESLint 10.
       - dependency-name: eslint
         versions: [">=10"]
+      # @types/node must match the Node major the app runs on (engines: 24.x, used by CI and
+      # Vercel). Newer majors type APIs Node 24 lacks, so a call compiles and fails at runtime.
+      # Bump it by hand together with engines when the runtime moves.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
