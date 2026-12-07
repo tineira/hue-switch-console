@@ -42,6 +42,12 @@ describe("safeReturnPath", () => {
     expect(safeReturnPath("/a/../../login")).toBe("/");
   });
 
+  it("never returns a scheme-relative path left by dot segments", () => {
+    for (const raw of ["/.//evil.example", "/%2e//evil.example", "/a/..//evil.example"]) {
+      expect(safeReturnPath(raw), raw).toBe("/");
+    }
+  });
+
   it("refuses very long values", () => {
     expect(safeReturnPath(`/${"a".repeat(600)}`)).toBe("/");
   });

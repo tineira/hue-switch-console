@@ -20,6 +20,8 @@ export function safeReturnPath(raw: string | null | undefined): string {
     return "/";
   }
   if (url.origin !== BASE) return "/";
+  // Dot segments can leave `//host` or `/\host` behind (`/.//host`, `/a/..//host`); a browser reads it as another origin.
+  if (url.pathname.startsWith("//") || url.pathname.includes("\\")) return "/";
   // Returning to sign-in, or to an API route, is never what the person wanted.
   if (url.pathname === "/login" || url.pathname.startsWith("/login/")) return "/";
   if (url.pathname === "/api" || url.pathname.startsWith("/api/")) return "/";
