@@ -68,7 +68,9 @@ function homeSwitch(mac: string, extra: Partial<HomeSwitch>): HomeSwitch {
     firmware: "0.9.0",
     wifi_capable: true,
     key: "confirmed",
-    wifi_pk: keys[mac]?.wifiPk ?? null,
+    wifi_pk: keys[mac]?.wifiPk,
+    fingerprint: null,
+    pending_fingerprint: null,
     conflict: null,
     blocked: false,
     net_in_use: { id: "u1", role: "primary", next: false, ssid: "Casa" },
@@ -91,10 +93,10 @@ beforeEach(async () => {
   switches = [
     homeSwitch("aabbccddee01", { key: "confirmed" }),
     homeSwitch("aabbccddee02", { key: "trusted", reenter: [{ id: "c7", role: "backup", ssid: "Tomas’s iPhone" }] }),
-    homeSwitch("aabbccddee03", { wifi_capable: false, key: "none", firmware: "0.8.1", wifi_pk: null }),
-    homeSwitch("aabbccddee04", { key: "confirmed", conflict: "key", wifi_pk: null }),
-    homeSwitch("aabbccddee05", { key: "pending", wifi_pk: null }),
-    homeSwitch("aabbccddee06", { blocked: true, wifi_pk: null }),
+    homeSwitch("aabbccddee03", { wifi_capable: false, key: "none", firmware: "0.8.1", wifi_pk: undefined }),
+    homeSwitch("aabbccddee04", { key: "confirmed", conflict: "key", wifi_pk: undefined }),
+    homeSwitch("aabbccddee05", { key: "pending", wifi_pk: undefined }),
+    homeSwitch("aabbccddee06", { blocked: true, wifi_pk: undefined }),
   ];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
     sent.push({

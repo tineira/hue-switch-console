@@ -1,67 +1,25 @@
 // Client for the home Wi-Fi Human API (docs/device-api.md § "Human API for a Bridge's networks").
 // Every request the Wi-Fi pages send is built here, so tests/wifi-requests.test.ts can check that
-// no password leaves the browser outside `sealed`. The types are this client's own reading of the
-// docs; once the console core (TIN-1525) is merged, switch to its exported types where they exist.
+// no password leaves the browser outside `sealed`.
+//
+// The shapes are the console core's own (lib/wifi.ts, TIN-1525), imported as types only:
+// lib/wifi.ts uses node:crypto, so this browser code must not import its values.
 
-import { SealError, sealPassword, type WifiRole } from "@/lib/wifi-seal";
+import type { ConflictKind, RoleView, WifiItem, WifiRole, homeView } from "@/lib/wifi";
+import { SealError, sealPassword } from "@/lib/wifi-seal";
 
-export type { WifiRole } from "@/lib/wifi-seal";
+export type { KeyStatus, WifiRole } from "@/lib/wifi";
 
-export type KeyStatus = "none" | "pending" | "trusted" | "confirmed";
-export type KeyConflict = null | "key" | "firmware";
+export type KeyConflict = ConflictKind | null;
 
-export type NetworkItem = {
-  id: string;
-  role: WifiRole;
-  next: boolean;
-  ssid: string;
-  /** In `switches[].networks`: whether the switch applied a list that carried it. */
-  delivered?: boolean;
-};
-
-export type ReenterItem = { id: string; role: WifiRole; ssid: string };
-
-export type HomeSwitch = {
-  mac: string;
-  label: string | null;
-  product: "round" | "simple" | string;
-  firmware: string | null;
-  wifi_capable: boolean;
-  key: KeyStatus;
-  /** Only when `key` is `confirmed` or `trusted` and `conflict` is null: the key to seal to. */
-  wifi_pk?: string | null;
-  /** The held key's fingerprint (`3f9a 0c21 77be 5d04`), or null. */
-  fingerprint?: string | null;
-  /** The pending (unconfirmed or different) key's fingerprint, or null. */
-  pending_fingerprint?: string | null;
-  conflict: KeyConflict;
-  blocked: boolean;
-  net_in_use: NetworkItem | null;
-  net_in_use_since: string | null;
-  networks: NetworkItem[];
-  reenter: ReenterItem[];
-};
-
-export type RoleNext = {
-  id: string;
-  ssid: string;
-  sealed_for: number;
-  received: number;
-  moved: number;
-  can_cancel: boolean;
-  not_moved: string[];
-};
-
-export type RoleState = {
-  current: { ssid: string; switches: number }[];
-  next: RoleNext | null;
-};
-
-export type HomeNetworks = {
-  bridgeid: string;
-  roles: Record<WifiRole, RoleState>;
-  switches: HomeSwitch[];
-};
+/** The body of `GET …/networks` (and of `sync` and every write), as the server builds it. */
+export type HomeNetworks = ReturnType<typeof homeView>;
+export type HomeSwitch = HomeNetworks["switches"][number];
+/** An item in `switches[].networks`; `delivered` says the switch applied a list that carried it. */
+export type NetworkItem = WifiItem & { delivered?: boolean };
+export type ReenterItem = HomeSwitch["reenter"][number];
+export type RoleState = RoleView;
+export type RoleNext = NonNullable<RoleView["next"]>;
 
 /** `{ "<mac>": { wifi_pk, sealed } }`: one sealed copy per switch, with the key it was sealed to. */
 export type Seals = Record<string, { wifi_pk: string; sealed: string }>;

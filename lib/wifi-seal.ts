@@ -12,8 +12,12 @@ export const SEALED_BLOB_BYTES = 126;
 /** base64url of the blob without padding. */
 export const SEALED_LENGTH = 168;
 
-export type WifiRole = "primary" | "secondary" | "backup";
-export const WIFI_ROLES: WifiRole[] = ["primary", "secondary", "backup"];
+// The role type is the console core's (lib/wifi.ts); its values can't be imported here because
+// lib/wifi.ts uses node:crypto. tests/wifi-core-parity.test.ts checks this list against it.
+import type { WifiRole } from "@/lib/wifi";
+
+export type { WifiRole } from "@/lib/wifi";
+export const WIFI_ROLES: readonly WifiRole[] = ["primary", "secondary", "backup"];
 
 const HKDF_INFO_PREFIX = "hue-wifi-v1";
 const PLAINTEXT_BYTES = MAX_PASSWORD_BYTES + 1;

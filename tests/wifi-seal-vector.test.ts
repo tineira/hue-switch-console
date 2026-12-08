@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { referenceOpen, subtle } from "./wifi-reference-opener";
 import { sealPasswordForTestVector, wifiKeyFingerprint, type WifiRole } from "@/lib/wifi-seal";
@@ -52,15 +52,13 @@ describe("sealed format v1 test vector", () => {
     expect(await wifiKeyFingerprint(VECTOR.wifiPk, subtle)).toBe(VECTOR.fingerprint);
   });
 
-  // After the rebase onto main the contract doc is in this tree: the copy above must match it.
-  it.runIf(existsSync("docs/device-api.md") && readFileSync("docs/device-api.md", "utf8").includes("sealed-test-vector:start"))(
-    "matches docs/device-api.md",
-    () => {
-      const doc = readFileSync("docs/device-api.md", "utf8");
-      const block = doc.slice(doc.indexOf("sealed-test-vector:start"), doc.indexOf("sealed-test-vector:end"));
-      for (const value of [VECTOR.sk, VECTOR.wifiPk, VECTOR.fingerprint, VECTOR.esk, VECTOR.epk, VECTOR.nonce, VECTOR.sealed, VECTOR.ssid]) {
-        expect(block).toContain(value);
-      }
-    },
-  );
+  // The contract doc (merged with TIN-1525) holds the same values: the copy above must match it.
+  it("matches docs/device-api.md", () => {
+    const doc = readFileSync("docs/device-api.md", "utf8");
+    const block = doc.slice(doc.indexOf("sealed-test-vector:start"), doc.indexOf("sealed-test-vector:end"));
+    expect(block.length).toBeGreaterThan(100);
+    for (const value of [VECTOR.sk, VECTOR.wifiPk, VECTOR.fingerprint, VECTOR.esk, VECTOR.epk, VECTOR.nonce, VECTOR.sealed, VECTOR.ssid]) {
+      expect(block).toContain(value);
+    }
+  });
 });

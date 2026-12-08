@@ -24,6 +24,8 @@ function sw(mac: string, extra: Partial<HomeSwitch> = {}): HomeSwitch {
     wifi_capable: true,
     key: "confirmed",
     wifi_pk: "k".repeat(43),
+    fingerprint: null,
+    pending_fingerprint: null,
     conflict: null,
     blocked: false,
     net_in_use: { id: "u1", role: "primary", next: false, ssid: "Casa" },
@@ -53,13 +55,13 @@ describe("who gets a sealed copy", () => {
     const list = [
       sw("000000000001"),
       sw("000000000002", { key: "trusted" }),
-      sw("000000000003", { wifi_capable: false, key: "none", wifi_pk: null, firmware: "0.8.1" }),
-      sw("000000000004", { conflict: "key", wifi_pk: null }),
-      sw("000000000005", { key: "pending", wifi_pk: null }),
-      sw("000000000006", { key: "none", wifi_pk: null }),
+      sw("000000000003", { wifi_capable: false, key: "none", wifi_pk: undefined, firmware: "0.8.1" }),
+      sw("000000000004", { conflict: "key", wifi_pk: undefined }),
+      sw("000000000005", { key: "pending", wifi_pk: undefined }),
+      sw("000000000006", { key: "none", wifi_pk: undefined }),
       sw("000000000007", { blocked: true }),
       // A usable status but no key in the answer: never sealed.
-      sw("000000000008", { wifi_pk: null }),
+      sw("000000000008", { wifi_pk: undefined }),
     ];
     const { targets, left } = sealTargets(list);
     expect(targets.map((t) => t.mac)).toEqual(["000000000001", "000000000002"]);
@@ -117,7 +119,7 @@ describe("a prepared change", () => {
       networks: [{ id: "c4", role: "primary", next: true, ssid: "Casa", delivered: false }],
     });
     const late = sw("000000000004");
-    const old = sw("000000000005", { wifi_capable: false, key: "none", wifi_pk: null, networks: [] });
+    const old = sw("000000000005", { wifi_capable: false, key: "none", wifi_pk: undefined, networks: [] });
     expect(changeStateOf(moved, NEXT)).toBe("moved");
     expect(changeStateOf(received, NEXT)).toBe("received");
     expect(changeStateOf(waiting, NEXT)).toBe("waiting");
@@ -142,7 +144,7 @@ describe("alerts", () => {
     expect(keyAlert(sw("a", { blocked: true, conflict: "key" }))).toBe("blocked");
     expect(keyAlert(sw("a", { conflict: "key" }))).toBe("unusual");
     expect(keyAlert(sw("a", { conflict: "firmware" }))).toBe("firmware");
-    expect(keyAlert(sw("a", { key: "pending", wifi_pk: null }))).toBe("unconfirmed");
+    expect(keyAlert(sw("a", { key: "pending", wifi_pk: undefined }))).toBe("unconfirmed");
     expect(keyAlert(sw("a"))).toBeNull();
   });
 });
