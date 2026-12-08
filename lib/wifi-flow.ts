@@ -1,0 +1,435 @@
+// The home Wi-Fi steps a request runs: read, apply a pure rule from lib/wifi.ts, compare-and-set
+// through lib/wifi-db.ts, retry on a miss. Every step is scoped by the caller's user_id.
+
+import {
+  addNetwork,
+  addSeals,
+  applyKeyEvent,
+  applyNetError,
+  blockKey,
+  blockKeyIds,
+  cancelChange,
+  changeDone,
+  dismissConflict,
+  canDismiss,
+  finishChange,
+  homeView,
+  keyStateEqual,
+  keyUsable,
+  listKey,
+  markSent,
+  mergeWifiList,
+  netErrorText,
+  pinKey,
+  pollList,
+  promote,
+  recordReport,
+  removeRole,
+  servedNetRev,
+  settleKeyState,
+  shouldSendNetworks,
+  type HomeResult,
+  type HomeSwitch,
+  type KeyState,
+  type NetError,
+  type NetRow,
+  type PollItem,
+  type WifiItem,
+  type WifiRole,
+} from "@/lib/wifi";
+import {
+  getPin,
+  getWifiSwitch,
+  listNetRows,
+  listWifiSwitchesOnBridge,
+  recordKeyEvent,
+  revokeKeys,
+  switchesOnKeys,
+  upsertPin,
+  withRetry,
+  writeKeyState,
+  writeNetworks,
+  type NetChange,
+  type WifiSwitch,
+} from "@/lib/wifi-db";
+
+function stripFlags(rows: (NetRow & { hasSealed?: boolean })[]): NetRow[] {
+  return rows.map(({ id, role, next, ssid, sealed, sentRev, deliveredAt, movedAt, reenter }) => ({
+    id,
+    role,
+    next,
+    ssid,
+    sealed,
+    sentRev,
+    deliveredAt,
+    movedAt,
+    reenter,
+  }));
+}
+
+function rowsEqual(a: NetRow[], b: NetRow[]): boolean {
+  const key = (rows: NetRow[]) => JSON.stringify([...rows].sort((x, y) => x.id.localeCompare(y.id)));
+  return key(a) === key(b);
+}
+
+// ---------------------------------------------------------------- the switch's key
+
+/** Applies a register or poll to the key state; returns the state after it. */
+export async function applyDeviceKeyEvent(
+  userId: string,
+  mac: string,
+  event:
+    | { kind: "register"; apiKeyId: string; wifiPk: string | null; firmwareOk: boolean | null; now: number }
+    | { kind: "poll"; apiKeyId: string; hasNet: boolean; firmwareOk: boolean | null; now: number },
+): Promise<KeyState | null> {
+  return withRetry(async () => {
+    const sw = await getWifiSwitch(userId, mac);
+    if (!sw) return null;
+    const pin = event.kind === "register" && event.wifiPk && !sw.key.wifiPk ? await getPin(userId, mac) : null;
+    const next = applyKeyEvent(sw.key, event.kind === "register" ? { ...event, pin } : event);
+    if (keyStateEqual(next, sw.key)) return next;
+    return (await writeKeyState(userId, sw.switchId, sw.stateVersion, next)) ? next : false;
+  });
+}
+
+/** Setup's pin (exit a). Works without a switch row; a pin of a new key resets the u counter. */
+export async function pinWifiKey(userId: string, mac: string, wifiPk: string): Promise<{ switchFound: boolean }> {
+  await upsertPin(userId, mac, wifiPk);
+  const found = await withRetry(async () => {
+    const sw = await getWifiSwitch(userId, mac);
+    if (!sw) return { found: false };
+    const next = pinKey(sw.key, wifiPk);
+    const resetUHigh = sw.key.wifiPk !== wifiPk;
+    return (await writeKeyState(userId, sw.switchId, sw.stateVersion, next, { resetUHigh })) ? { found: true } : false;
+  });
+  await recordKeyEvent({ userId, mac, action: "pin", wifiPk });
+  return { switchFound: found.found };
+}
+
+export type BlockOutcome =
+  | { ok: true; revokedKeyIds: string[]; switches: { mac: string; label: string | null }[] }
+  | { ok: false; error: "not_found" | "nothing_to_block" };
+
+/** Block (exit b): revoke every recorded device key, name every switch on them, mark Blocked. */
+export async function blockSwitch(userId: string, mac: string, now: number): Promise<BlockOutcome> {
+  const step = await withRetry(async () => {
+    const sw = await getWifiSwitch(userId, mac);
+    if (!sw) return { ok: false as const, error: "not_found" as const };
+    const keyIds = blockKeyIds(sw.key);
+    if (keyIds.length === 0) return { ok: false as const, error: "nothing_to_block" as const };
+    const next = blockKey(sw.key, now);
+    return (await writeKeyState(userId, sw.switchId, sw.stateVersion, next)) ? { ok: true as const, keyIds } : false;
+  });
+  if (!step.ok) return step;
+  const switches = await switchesOnKeys(userId, step.keyIds);
+  const revoked = await revokeKeys(userId, step.keyIds);
+  await recordKeyEvent({ userId, mac, action: "block", details: { revoked_key_ids: revoked, switches: switches.map((s) => s.mac) } });
+  return { ok: true, revokedKeyIds: revoked, switches };
+}
+
+/** Dismiss (exit d). */
+export async function dismissWifiConflict(
+  userId: string,
+  mac: string,
+): Promise<"ok" | "not_found" | "not_dismissable"> {
+  const result = await withRetry(async () => {
+    const sw = await getWifiSwitch(userId, mac);
+    if (!sw) return "not_found" as const;
+    if (!canDismiss(sw.key)) return "not_dismissable" as const;
+    return (await writeKeyState(userId, sw.switchId, sw.stateVersion, dismissConflict(sw.key))) ? ("ok" as const) : false;
+  });
+  if (result === "ok") await recordKeyEvent({ userId, mac, action: "dismiss" });
+  return result;
+}
+
+// ---------------------------------------------------------------- register: wifi_list
+
+export async function mergeRegisterWifiList(userId: string, mac: string, list: WifiItem[], now: number) {
+  await withRetry(async () => {
+    const sw = await getWifiSwitch(userId, mac);
+    if (!sw) return true;
+    const rows = stripFlags((await listNetRows(userId, [sw.switchId], true)).get(sw.switchId) ?? []);
+    const merged = mergeWifiList(rows, sw.uHigh, list, now);
+    const changed = !rowsEqual(rows, merged.rows);
+    const change: NetChange = {
+      switchId: sw.switchId,
+      expectedVersion: sw.netVersion,
+      wifiList: list,
+      uHigh: merged.uHigh,
+      ...(changed ? { rows: merged.rows, bump: listKey(rows) !== listKey(merged.rows) } : {}),
+    };
+    return writeNetworks(userId, [change]);
+  });
+}
+
+export async function recordWifiListError(userId: string, mac: string, message: string) {
+  await withRetry(async () => {
+    const sw = await getWifiSwitch(userId, mac);
+    if (!sw) return true;
+    return writeNetworks(userId, [
+      { switchId: sw.switchId, expectedVersion: sw.netVersion, error: `wifi_list: ${message}`.slice(0, 120) },
+    ]);
+  });
+}
+
+// ---------------------------------------------------------------- poll
+
+function homeOf(switches: WifiSwitch[], rows: Map<string, NetRow[]>): HomeSwitch[] {
+  return switches.map((sw) => ({
+    switchId: sw.switchId,
+    mac: sw.mac,
+    netInUse: sw.netInUse,
+    rows: rows.get(sw.switchId) ?? [],
+  }));
+}
+
+async function loadHomeRows(userId: string, bridgeid: string) {
+  const switches = await listWifiSwitchesOnBridge(userId, bridgeid);
+  const raw = await listNetRows(userId, switches.map((sw) => sw.switchId), true);
+  const rows = new Map([...raw].map(([id, list]) => [id, stripFlags(list)]));
+  return { switches, rows };
+}
+
+/** Writes a home-level result: only the switches whose rows changed; a changed list bumps. */
+function homeChanges(switches: WifiSwitch[], before: Map<string, NetRow[]>, after: Map<string, NetRow[]>): NetChange[] {
+  const changes: NetChange[] = [];
+  for (const sw of switches) {
+    const old = before.get(sw.switchId) ?? [];
+    const next = after.get(sw.switchId) ?? old;
+    if (rowsEqual(old, next)) continue;
+    changes.push({
+      switchId: sw.switchId,
+      expectedVersion: sw.netVersion,
+      rows: next,
+      bump: listKey(old) !== listKey(next),
+    });
+  }
+  return changes;
+}
+
+/** Promote change `id` for the home once every switch that received it moved (invariant 6). */
+export async function promoteIfDone(userId: string, bridgeid: string, id: string): Promise<boolean> {
+  return withRetry(async () => {
+    const { switches, rows } = await loadHomeRows(userId, bridgeid);
+    const home = homeOf(switches, rows);
+    if (!changeDone(home, id)) return true;
+    const changes = homeChanges(switches, rows, promote(home, id));
+    return writeNetworks(userId, changes);
+  });
+}
+
+export type PollWifi = {
+  apiKeyId: string;
+  net: number | null;
+  wifi: string | null;
+  netError: NetError | null;
+  firmwareOk: boolean | null;
+  now: number;
+};
+
+/**
+ * Everything a poll does for home Wi-Fi: the key's conflict signals, the switch's report (net,
+ * wifi, net_error), promotion, and the `networks` answer (null when none is sent).
+ */
+export async function wifiOnPoll(
+  userId: string,
+  mac: string,
+  bridgeid: string,
+  input: PollWifi,
+): Promise<{ rev: number; items: PollItem[] } | null> {
+  await applyDeviceKeyEvent(userId, mac, {
+    kind: "poll",
+    apiKeyId: input.apiKeyId,
+    hasNet: input.net !== null,
+    firmwareOk: input.firmwareOk,
+    now: input.now,
+  });
+  if (input.net === null) return null;
+  const net = input.net;
+
+  // The report.
+  const movedTo = await withRetry(async () => {
+    const sw = await getWifiSwitch(userId, mac);
+    if (!sw) return { next: null as string | null };
+    const rows = stripFlags((await listNetRows(userId, [sw.switchId], true)).get(sw.switchId) ?? []);
+    let after = input.netError ? applyNetError(rows, input.netError, sw.netWifiList, input.now) : rows;
+    after = recordReport(after, { net, wifi: input.wifi, now: input.now });
+    const nextRow = input.wifi ? rows.find((r) => r.id === input.wifi && r.next && !r.reenter) : undefined;
+    const rowsChanged = !rowsEqual(rows, after);
+    const inUseChanged = input.wifi !== null && input.wifi !== sw.netInUse;
+    if (!rowsChanged && !inUseChanged && sw.netAppliedRev === net && !input.netError) {
+      return { next: nextRow ? nextRow.id : null };
+    }
+    const ok = await writeNetworks(userId, [
+      {
+        switchId: sw.switchId,
+        expectedVersion: sw.netVersion,
+        appliedRev: net,
+        ...(input.wifi !== null ? { inUse: input.wifi } : {}),
+        ...(input.netError ? { error: netErrorText(input.netError) } : {}),
+        ...(rowsChanged ? { rows: after } : {}),
+        // A failed list is never tried again at the same revision: always bump on one.
+        bump:
+          listKey(rows) !== listKey(after) ||
+          Boolean(input.netError && input.netError.kind !== "unknown"),
+      },
+    ]);
+    return ok ? { next: nextRow ? nextRow.id : null } : false;
+  });
+  if (movedTo.next) await promoteIfDone(userId, bridgeid, movedTo.next);
+
+  // The answer.
+  return withRetry(async () => {
+    const sw = await getWifiSwitch(userId, mac);
+    if (!sw) return null;
+    const key = settleKeyState(sw.key, input.now);
+    const rows = stripFlags((await listNetRows(userId, [sw.switchId], true)).get(sw.switchId) ?? []);
+    const list = pollList(rows);
+    const served = servedNetRev(net, sw.netRev);
+    if (!shouldSendNetworks({ net, netRev: served, usable: keyUsable(key), hasList: list !== null })) return null;
+    const marked = markSent(rows, served);
+    if (served !== sw.netRev || !rowsEqual(rows, marked)) {
+      const ok = await writeNetworks(userId, [
+        {
+          switchId: sw.switchId,
+          expectedVersion: sw.netVersion,
+          rows: marked,
+          ...(served !== sw.netRev ? { past: served } : {}),
+        },
+      ]);
+      if (!ok) return false;
+    }
+    return { rev: served, items: pollList(marked) ?? [] };
+  });
+}
+
+// ---------------------------------------------------------------- the owner's operations
+
+export type SealInput = { mac: string; wifiPk: string; sealed: string };
+
+export type HomeOp =
+  | { kind: "create"; role: WifiRole; ssid: string; seals: SealInput[] }
+  | { kind: "replace"; ssid: string; seals: SealInput[] }
+  | { kind: "seals"; id: string; seals: SealInput[] }
+  | { kind: "cancel"; role: WifiRole }
+  | { kind: "finish"; role: WifiRole }
+  | { kind: "remove"; role: WifiRole };
+
+export type HomeOpOutcome =
+  | { ok: true; skipped?: string[]; promoted?: string[]; notMoved?: string[] }
+  | { ok: false; error: string; switches?: string[]; status: number };
+
+/**
+ * Seals checked against fresh state: every mac a switch of this account on this Bridge, its key
+ * usable and the one the browser sealed to. Returns the blobs by switch id, or the error.
+ */
+export function checkSeals(
+  switches: WifiSwitch[],
+  seals: SealInput[],
+  now: number,
+): { ok: true; byId: Map<string, string>; skipped: string[] } | { ok: false; error: string; status: number; switches?: string[] } {
+  const byMac = new Map(switches.map((sw) => [sw.mac, sw]));
+  const byId = new Map<string, string>();
+  const changed: string[] = [];
+  for (const seal of seals) {
+    const sw = byMac.get(seal.mac);
+    if (!sw) return { ok: false, error: "not_found", status: 404, switches: [seal.mac] };
+    const key = settleKeyState(sw.key, now);
+    if (!keyUsable(key) || key.wifiPk !== seal.wifiPk) {
+      changed.push(seal.mac);
+      continue;
+    }
+    byId.set(sw.switchId, seal.sealed);
+  }
+  if (changed.length > 0) return { ok: false, error: "key_changed", status: 409, switches: changed };
+  const skipped = switches.filter((sw) => !byId.has(sw.switchId)).map((sw) => sw.mac);
+  return { ok: true, byId, skipped };
+}
+
+const HOME_STATUS: Record<string, number> = {
+  no_change: 409,
+  change_in_use: 409,
+  change_pending: 409,
+  use_replace: 409,
+  use_change: 409,
+  primary_required: 409,
+  network_in_use: 409,
+  no_network: 404,
+};
+
+export async function runHomeOp(
+  userId: string,
+  bridgeid: string,
+  op: HomeOp,
+  now: number,
+  newId: () => Promise<string>,
+): Promise<HomeOpOutcome> {
+  // One id per created network, taken once, outside the retry loop.
+  const createdId = op.kind === "create" || op.kind === "replace" ? await newId() : null;
+  return withRetry(async () => {
+    const { switches, rows } = await loadHomeRows(userId, bridgeid);
+    const home = homeOf(switches, rows);
+    let result: HomeResult & { skipped?: string[] };
+    let skipped: string[] | undefined;
+    if (op.kind === "create" || op.kind === "replace" || op.kind === "seals") {
+      const checked = checkSeals(switches, op.seals, now);
+      if (!checked.ok) return { ok: false, error: checked.error, status: checked.status, switches: checked.switches };
+      skipped = checked.skipped;
+      if (op.kind === "seals") {
+        result = addSeals(home, op.id, checked.byId);
+        if (result.ok) skipped = [...new Set([...(skipped ?? []), ...(result.skipped ?? [])])];
+      } else {
+        result = addNetwork(home, {
+          mode: op.kind,
+          id: createdId as string,
+          role: op.kind === "create" ? op.role : "backup",
+          ssid: op.ssid,
+          seals: checked.byId,
+        });
+      }
+    } else if (op.kind === "cancel") {
+      result = cancelChange(home, op.role);
+    } else if (op.kind === "finish") {
+      result = finishChange(home, op.role);
+    } else {
+      result = removeRole(home, op.role);
+    }
+    if (!result.ok) {
+      return { ok: false, error: result.error, status: HOME_STATUS[result.error] ?? 409, switches: result.switches };
+    }
+    const changes = homeChanges(switches, rows, result.rows);
+    if (!(await writeNetworks(userId, changes))) return false;
+    return { ok: true, skipped, promoted: result.promoted, notMoved: result.notMoved };
+  });
+}
+
+/** The GET body: never a blob. */
+export async function loadHomeView(userId: string, bridgeid: string, now: number) {
+  const switches = await listWifiSwitchesOnBridge(userId, bridgeid);
+  const rows = await listNetRows(userId, switches.map((sw) => sw.switchId), false);
+  return homeView(
+    bridgeid,
+    switches.map((sw) => ({
+      switchId: sw.switchId,
+      mac: sw.mac,
+      label: sw.label,
+      product: sw.product,
+      firmware: sw.firmware,
+      key: sw.key,
+      netInUse: sw.netInUse,
+      netInUseSince: sw.netInUseSince,
+      rows: (rows.get(sw.switchId) ?? []).map((row) => ({
+        id: row.id,
+        role: row.role,
+        next: row.next,
+        ssid: row.ssid,
+        sentRev: row.sentRev,
+        deliveredAt: row.deliveredAt,
+        movedAt: row.movedAt,
+        reenter: row.reenter,
+        hasSealed: row.hasSealed,
+      })),
+    })),
+    now,
+  );
+}

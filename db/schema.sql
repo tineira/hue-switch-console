@@ -393,6 +393,97 @@ begin
 
 end $$;
 
+-- Home Wi-Fi networks (docs/device-api.md, § Home Wi-Fi networks). Additive only.
+-- The switch's Wi-Fi key: the one key the console holds, its status, the device key it was
+-- accepted from, a different key held aside (with the device key that sent it), a conflict
+-- (every device key that raised it), Blocked. wifi_state_version guards every read-modify-write.
+alter table switches add column if not exists wifi_pk text;
+alter table switches add column if not exists wifi_pk_status text not null default 'none'
+  check (wifi_pk_status in ('none', 'pending', 'trusted', 'confirmed'));
+alter table switches add column if not exists wifi_pk_key_id uuid;
+alter table switches add column if not exists wifi_pk_pending text;
+alter table switches add column if not exists wifi_pk_pending_key_id uuid;
+alter table switches add column if not exists wifi_conflict text check (wifi_conflict in ('key', 'firmware'));
+alter table switches add column if not exists wifi_conflict_key_ids uuid[] not null default '{}';
+alter table switches add column if not exists wifi_conflict_at timestamptz;
+alter table switches add column if not exists wifi_conflict_clean_at timestamptz;
+alter table switches add column if not exists wifi_blocked_at timestamptz;
+alter table switches add column if not exists wifi_state_version integer not null default 0;
+-- The switch's network list: the console's revision, what the switch reported, the network in
+-- use, the last wifi_list, the last net_error. net_version guards every read-modify-write.
+alter table switches add column if not exists net_rev integer not null default 0;
+alter table switches add column if not exists net_applied_rev integer;
+alter table switches add column if not exists net_in_use text;
+alter table switches add column if not exists net_in_use_since timestamptz;
+alter table switches add column if not exists net_wifi_list jsonb;
+alter table switches add column if not exists net_error text;
+alter table switches add column if not exists net_error_at timestamptz;
+alter table switches add column if not exists net_version integer not null default 0;
+-- The highest u counter recorded from wifi_list (dropped rows included); a Setup pin of a new key resets it.
+alter table switches add column if not exists net_u_high integer not null default 0;
+
+-- Trust on first use, only for switches registered before this feature: set once, on the rows
+-- that exist when the column is first added, with the device key each row had then. The block
+-- runs on every schema apply but changes nothing once the column exists; the lock serialises
+-- two instances applying at once. New rows get false.
+do $$
+begin
+  lock table switches in share row exclusive mode;
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = current_schema() and table_name = 'switches'
+                   and column_name = 'wifi_grandfathered') then
+    alter table switches add column wifi_grandfathered boolean not null default false;
+    alter table switches add column wifi_grandfather_key_id uuid;
+    update switches set wifi_grandfathered = true, wifi_grandfather_key_id = api_key_id;
+  end if;
+end $$;
+
+-- Keys Setup read over USB (HUEPUB), by account and MAC, whether or not the switch row exists.
+create table if not exists wifi_key_pins (
+  user_id uuid not null references users (id) on delete cascade,
+  mac text not null check (mac ~ '^[0-9a-f]{12}$'),
+  wifi_pk text not null check (wifi_pk ~ '^[A-Za-z0-9_-]{43}$'),
+  pinned_at timestamptz not null default now(),
+  primary key (user_id, mac)
+);
+
+-- Audit of what a signed-in session did to a switch's Wi-Fi key: pin, block, dismiss.
+create table if not exists wifi_key_events (
+  id bigserial primary key,
+  user_id uuid not null references users (id) on delete cascade,
+  mac text not null,
+  action text not null check (action in ('pin', 'block', 'dismiss')),
+  wifi_pk text,
+  details jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists wifi_key_events_user_idx on wifi_key_events (user_id, mac, created_at);
+
+-- One switch's credentials as the console knows them: ids starting with u come from the board
+-- (register wifi_list), the console's never do. sealed is kept until promotion or cancel; no
+-- readable password is ever stored.
+create table if not exists switch_networks (
+  user_id uuid not null references users (id) on delete cascade,
+  switch_id uuid not null references switches (id) on delete cascade,
+  id text not null check (id ~ '^[a-z0-9]{1,8}$'),
+  role text not null check (role in ('primary', 'secondary', 'backup')),
+  next boolean not null default false,
+  ssid text not null check (octet_length(ssid) between 1 and 32),
+  sealed text check (sealed is null or sealed ~ '^[A-Za-z0-9_-]{168}$'),
+  sent_rev integer,
+  delivered_at timestamptz,
+  moved_at timestamptz,
+  reenter boolean not null default false,
+  created_at timestamptz not null default now(),
+  primary key (switch_id, id)
+);
+
+create index if not exists switch_networks_user_idx on switch_networks (user_id, switch_id);
+
+-- Console network ids: "c" + base 36 of this sequence, never reused.
+create sequence if not exists wifi_network_seq;
+
 -- The schema version this database last applied (docs/archive/specs/schema-version.md §2.3). ensureSchema()
 -- reads it once per process and runs this file only when the code's version differs.
 create table if not exists schema_meta (

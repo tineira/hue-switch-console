@@ -1,0 +1,329 @@
+import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import {
+  EMPTY_KEY_STATE,
+  addNetwork,
+  addSeals,
+  applyNetError,
+  cancelChange,
+  changeDone,
+  finishChange,
+  homeView,
+  isSealed,
+  isWifiPk,
+  keyFingerprint,
+  markSent,
+  mergeWifiList,
+  parseNetError,
+  parseWifiList,
+  pollList,
+  promote,
+  recordReport,
+  removeRole,
+  servedNetRev,
+  shouldSendNetworks,
+  type HomeSwitch,
+  type NetRow,
+} from "@/lib/wifi";
+
+const T0 = Date.parse("2026-12-08T12:00:00Z");
+const AT = new Date(T0).toISOString();
+const SEALED = "AQ" + "A".repeat(166);
+const SEALED2 = "AQ" + "B".repeat(166);
+
+function row(over: Partial<NetRow> & Pick<NetRow, "id" | "role">): NetRow {
+  return {
+    next: false,
+    ssid: "Casa",
+    sealed: null,
+    sentRev: null,
+    deliveredAt: AT,
+    movedAt: null,
+    reenter: false,
+    ...over,
+  };
+}
+
+describe("parsing", () => {
+  it("wifi_list: valid lists, and malformed ones are null", () => {
+    expect(parseWifiList(undefined)).toBeUndefined();
+    expect(parseWifiList([{ id: "u1", role: "primary", next: false, ssid: "Casa" }])).toHaveLength(1);
+    expect(parseWifiList([{ id: "U1", role: "primary", next: false, ssid: "Casa" }])).toBeNull();
+    expect(parseWifiList([{ id: "u1", role: "backup", next: true, ssid: "Casa" }])).toBeNull();
+    expect(
+      parseWifiList([
+        { id: "u1", role: "primary", next: false, ssid: "A" },
+        { id: "u1", role: "secondary", next: false, ssid: "B" },
+      ]),
+    ).toBeNull();
+    expect(parseWifiList([{ id: "u1", role: "primary", next: false, ssid: "x".repeat(33) }])).toBeNull();
+    expect(parseWifiList("nope")).toBeNull();
+  });
+
+  it("every net_error form", () => {
+    expect(parseNetError("open:c4")).toEqual({ kind: "open", id: "c4" });
+    expect(parseNetError("missing:u2")).toEqual({ kind: "missing", id: "u2" });
+    expect(parseNetError("list")).toEqual({ kind: "list" });
+    expect(parseNetError("weird")).toEqual({ kind: "unknown", text: "weird" });
+    expect(parseNetError(null)).toBeNull();
+  });
+
+  it("sealed and wifi_pk shapes", () => {
+    expect(isSealed(SEALED)).toBe(true);
+    expect(isSealed("AA" + "A".repeat(166))).toBe(false); // version byte 0x00
+    expect(isSealed(SEALED.slice(1))).toBe(false);
+    expect(isWifiPk("A".repeat(43))).toBe(false); // all zero
+  });
+});
+
+describe("when networks is sent", () => {
+  const list = [row({ id: "u1", role: "primary" })];
+  it("old firmware (no net) never gets networks", () => {
+    expect(shouldSendNetworks({ net: null, netRev: 3, usable: true, hasList: true })).toBe(false);
+  });
+  it("only when the revision differs, the key is usable and the list has a primary", () => {
+    expect(shouldSendNetworks({ net: 3, netRev: 3, usable: true, hasList: true })).toBe(false);
+    expect(shouldSendNetworks({ net: 2, netRev: 3, usable: true, hasList: true })).toBe(true);
+    expect(shouldSendNetworks({ net: 0, netRev: 3, usable: false, hasList: true })).toBe(false);
+    expect(shouldSendNetworks({ net: 0, netRev: 0, usable: true, hasList: true })).toBe(false);
+    expect(pollList(list)).toEqual([{ id: "u1", role: "primary", next: false, ssid: "Casa" }]);
+    expect(pollList([row({ id: "u2", role: "backup" })])).toBeNull();
+  });
+  it("a greater net moves the console's revision past it", () => {
+    expect(servedNetRev(9, 4)).toBe(10);
+    expect(servedNetRev(2, 4)).toBe(4);
+  });
+  it("sealed goes on items that still hold a blob; markSent sets the first revision once", () => {
+    const rows = [row({ id: "u1", role: "primary" }), row({ id: "c4", role: "primary", next: true, sealed: SEALED, deliveredAt: null })];
+    expect(pollList(rows)?.[1]).toEqual({ id: "c4", role: "primary", next: true, ssid: "Casa", sealed: SEALED });
+    const sent = markSent(rows, 5);
+    expect(sent.map((r) => r.sentRev)).toEqual([5, 5]);
+    expect(markSent(sent, 6).map((r) => r.sentRev)).toEqual([5, 5]);
+  });
+});
+
+describe("list replace with u and console ids", () => {
+  const base = [
+    row({ id: "c3", role: "primary" }),
+    row({ id: "c4", role: "primary", next: true, sealed: SEALED }),
+    row({ id: "u2", role: "backup", ssid: "Phone" }),
+  ];
+
+  it("a u id above the recorded counter replaces that role's current row, never the console next", () => {
+    const out = mergeWifiList(base, 2, [
+      { id: "u5", role: "primary", next: false, ssid: "New" },
+      { id: "u2", role: "backup", next: false, ssid: "Phone" },
+    ], T0);
+    expect(out.uHigh).toBe(5);
+    expect(out.rows.map((r) => r.id).sort()).toEqual(["c4", "u2", "u5"]);
+    expect(out.rows.find((r) => r.id === "c4")).toEqual(base[1]);
+  });
+
+  it("a u id at or below the recorded counter with no row is ignored (no resurrection)", () => {
+    const out = mergeWifiList(base, 7, [
+      { id: "u6", role: "primary", next: false, ssid: "Old" },
+      { id: "u2", role: "backup", next: false, ssid: "Phone" },
+    ], T0);
+    expect(out.rows.map((r) => r.id).sort()).toEqual(["c3", "c4", "u2"]);
+  });
+
+  it("a u row the list no longer carries is deleted; console rows are kept", () => {
+    const out = mergeWifiList(base, 2, [], T0);
+    expect(out.rows.map((r) => r.id).sort()).toEqual(["c3", "c4"]);
+  });
+});
+
+describe("net_error", () => {
+  const rows = [
+    row({ id: "u1", role: "primary" }),
+    row({ id: "c4", role: "primary", next: true, sealed: SEALED, deliveredAt: null, sentRev: 3 }),
+    row({ id: "c5", role: "backup", ssid: "Phone" }),
+  ];
+
+  it("open:<id> drops every undelivered item and marks it re-enter", () => {
+    const out = applyNetError(rows, { kind: "open", id: "c4" }, null, T0);
+    expect(out.find((r) => r.id === "c4")).toMatchObject({ reenter: true, sealed: null });
+    expect(pollList(out)?.map((i) => i.id)).toEqual(["u1", "c5"]);
+  });
+
+  it("missing:<id> also drops the named item, even without a blob", () => {
+    const out = applyNetError(rows, { kind: "missing", id: "c5" }, null, T0);
+    expect(out.filter((r) => r.reenter).map((r) => r.id).sort()).toEqual(["c4", "c5"]);
+  });
+
+  it("list rebuilds the u rows from the last wifi_list and drops unreported console rows", () => {
+    const out = applyNetError(rows, { kind: "list" }, [{ id: "u7", role: "primary", next: false, ssid: "Usb" }], T0);
+    expect(pollList(out)?.map((i) => i.id)).toEqual(["u7"]);
+    expect(out.find((r) => r.id === "c4")?.reenter).toBe(true);
+  });
+
+  it("an unknown value changes nothing", () => {
+    expect(applyNetError(rows, { kind: "unknown", text: "x" }, null, T0)).toEqual(rows);
+  });
+
+  it("dropping the only primary leaves no list to send", () => {
+    const only = [row({ id: "c9", role: "primary", sealed: SEALED, deliveredAt: null })];
+    expect(pollList(applyNetError(only, { kind: "open", id: "c9" }, null, T0))).toBeNull();
+  });
+});
+
+function home(): HomeSwitch[] {
+  return [
+    {
+      switchId: "s1",
+      mac: "aaaaaaaaaaa1",
+      netInUse: "u1",
+      rows: [row({ id: "u1", role: "primary" }), row({ id: "c4", role: "primary", next: true, sealed: SEALED, sentRev: 2, deliveredAt: AT })],
+    },
+    {
+      switchId: "s2",
+      mac: "aaaaaaaaaaa2",
+      netInUse: "u3",
+      rows: [row({ id: "u3", role: "primary" }), row({ id: "c4", role: "primary", next: true, sealed: SEALED2, deliveredAt: null })],
+    },
+  ];
+}
+
+describe("per-home promotion, cancel and finish", () => {
+  it("promotes only when every switch that received the change moved to it", () => {
+    const h = home();
+    expect(changeDone(h, "c4")).toBe(false);
+    h[0].rows = recordReport(h[0].rows, { net: 2, wifi: "c4", now: T0 });
+    expect(h[0].rows[1].movedAt).not.toBeNull();
+    // s2 never received it: it does not hold the promotion back.
+    expect(changeDone(h, "c4")).toBe(true);
+    const out = promote(h, "c4");
+    expect(out.get("s1")).toEqual([expect.objectContaining({ id: "c4", next: false, sealed: null })]);
+    // A switch that had not received it keeps its blob, now as current.
+    expect(out.get("s2")).toEqual([expect.objectContaining({ id: "c4", next: false, sealed: SEALED2 })]);
+    // ... until it reports wifi on it.
+    const s2 = recordReport(out.get("s2") ?? [], { net: 9, wifi: "c4", now: T0 });
+    expect(s2[0].sealed).toBeNull();
+  });
+
+  it("cancel only before any switch moved", () => {
+    const h = home();
+    const ok = cancelChange(h, "primary");
+    expect(ok.ok && [...ok.rows.values()].flat().some((r) => r.id === "c4")).toBe(false);
+    h[1].rows = recordReport(h[1].rows, { net: null, wifi: "c4", now: T0 });
+    expect(cancelChange(h, "primary")).toEqual({ ok: false, error: "change_in_use" });
+    expect(cancelChange(h, "secondary")).toEqual({ ok: false, error: "no_change" });
+  });
+
+  it("finish promotes now and names the stragglers", () => {
+    const h = home();
+    h[0].rows = recordReport(h[0].rows, { net: 2, wifi: "c4", now: T0 });
+    const out = finishChange(h, "primary");
+    expect(out.ok && out.promoted).toEqual(["aaaaaaaaaaa1", "aaaaaaaaaaa2"]);
+    expect(out.ok && out.notMoved).toEqual(["aaaaaaaaaaa2"]);
+  });
+
+  it("remove: never the primary, never a network a switch is on", () => {
+    const h = home();
+    expect(removeRole(h, "primary")).toEqual({ ok: false, error: "primary_required" });
+    h[0].rows.push(row({ id: "c8", role: "backup", ssid: "Phone" }));
+    h[0].netInUse = "c8";
+    expect(removeRole(h, "backup")).toEqual({ ok: false, error: "network_in_use", switches: ["aaaaaaaaaaa1"] });
+    h[0].netInUse = "u1";
+    const out = removeRole(h, "backup");
+    expect(out.ok && out.rows.get("s1")?.some((r) => r.role === "backup")).toBe(false);
+  });
+
+  it("create: a role without a network becomes current, a primary gets a change, one change at a time", () => {
+    const seals = new Map([["s1", SEALED]]);
+    const backup = addNetwork(home(), { mode: "create", id: "c9", role: "backup", ssid: "Phone", seals });
+    expect(backup.ok && backup.rows.get("s1")?.find((r) => r.id === "c9")?.next).toBe(false);
+    expect(backup.ok && backup.rows.get("s2")?.some((r) => r.id === "c9")).toBe(false);
+    expect(addNetwork(home(), { mode: "create", id: "c9", role: "primary", ssid: "X", seals })).toEqual({
+      ok: false,
+      error: "change_pending",
+    });
+    expect(addNetwork(home(), { mode: "replace", id: "c9", role: "primary", ssid: "X", seals })).toEqual({
+      ok: false,
+      error: "use_change",
+    });
+  });
+
+  it("seals: re-enter a dropped item; a u id cannot be sealed by the console", () => {
+    const h = home();
+    h[1].rows = applyNetError(h[1].rows, { kind: "open", id: "c4" }, null, T0);
+    const out = addSeals(h, "c4", new Map([["s1", SEALED], ["s2", SEALED2]]));
+    expect(out.ok && out.skipped).toEqual(["aaaaaaaaaaa1"]);
+    expect(out.ok && out.rows.get("s2")?.find((r) => r.id === "c4")).toMatchObject({ reenter: false, sealed: SEALED2 });
+    expect(addSeals(h, "u1", new Map([["s1", SEALED]]))).toEqual({ ok: false, error: "no_network" });
+  });
+});
+
+describe("home view", () => {
+  const pk = "lOA59w7_o7azx_RmYCZMbnZFfvrhYtovmzI0u4XEaXM";
+  const view = homeView(
+    "001788FFFE123456",
+    home().map((sw, i) => ({
+      switchId: sw.switchId,
+      mac: sw.mac,
+      label: null,
+      product: "simple",
+      firmware: i === 0 ? "0.9.0" : "0.8.0",
+      key: i === 0 ? { ...EMPTY_KEY_STATE, wifiPk: pk, status: "confirmed" } : { ...EMPTY_KEY_STATE, pendingPk: pk, status: "pending" },
+      netInUse: sw.netInUse,
+      netInUseSince: null,
+      rows: sw.rows.map(({ sealed, ...r }) => ({ ...r, hasSealed: sealed !== null })),
+    })),
+    T0,
+  );
+
+  it("never carries a blob", () => {
+    expect(JSON.stringify(view)).not.toContain(SEALED.slice(0, 40));
+    expect(JSON.stringify(view)).not.toContain("sealed\"");
+  });
+
+  it("gives wifi_pk only for a usable key, and fingerprints", () => {
+    expect(view.switches[0]).toMatchObject({ wifi_capable: true, key: "confirmed", wifi_pk: pk, fingerprint: "39a7 3127 de6e 947d" });
+    expect(view.switches[1]).toMatchObject({ wifi_capable: false, key: "pending", fingerprint: null, pending_fingerprint: "39a7 3127 de6e 947d" });
+    expect(view.switches[1]).not.toHaveProperty("wifi_pk");
+    expect(view.roles.primary.next).toMatchObject({ id: "c4", sealed_for: 2, received: 1, moved: 0, can_cancel: true });
+  });
+});
+
+describe("sealed format v1: the test vector in docs/device-api.md", () => {
+  const doc = readFileSync(new URL("../docs/device-api.md", import.meta.url), "utf8");
+  const field = (name: string) => {
+    const m = new RegExp("\\| " + name.replace(/[`()]/g, (c) => "\\" + c) + " \\| `([^`]+)`").exec(doc);
+    if (!m) throw new Error(`no ${name} in the vector`);
+    return m[1];
+  };
+
+  it("opens with the board key, and its fingerprint matches", () => {
+    const sk = Buffer.from(field("board `sk` (X25519 private, hex)"), "hex");
+    const wifiPk = field("`wifi_pk`");
+    const sealed = field("`sealed`");
+    expect(isWifiPk(wifiPk)).toBe(true);
+    expect(isSealed(sealed)).toBe(true);
+    expect(keyFingerprint(wifiPk)).toBe(/\| fingerprint \| ([0-9a-f ]+) \|/.exec(doc)?.[1]);
+
+    const priv = crypto.createPrivateKey({
+      key: Buffer.concat([Buffer.from("302e020100300506032b656e04220420", "hex"), sk]),
+      format: "der",
+      type: "pkcs8",
+    });
+    expect(Buffer.from(crypto.createPublicKey(priv).export({ format: "jwk" }).x as string, "base64url").toString("base64url")).toBe(wifiPk);
+    const blob = Buffer.from(sealed, "base64url");
+    const epk = blob.subarray(1, 33);
+    const shared = crypto.diffieHellman({
+      privateKey: priv,
+      publicKey: crypto.createPublicKey({ key: { kty: "OKP", crv: "X25519", x: epk.toString("base64url") }, format: "jwk" }),
+    });
+    const mac = "aabbccddeeff";
+    const info = Buffer.concat([Buffer.from("hue-wifi-v1"), Buffer.from(mac)]);
+    const key = Buffer.from(crypto.hkdfSync("sha256", shared, Buffer.concat([epk, Buffer.from(wifiPk, "base64url")]), info, 32));
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, blob.subarray(33, 45));
+    decipher.setAAD(Buffer.concat([Buffer.from(mac), Buffer.from([0]), Buffer.from("backup"), Buffer.from([0]), Buffer.from("Tomas’s iPhone")]));
+    decipher.setAuthTag(blob.subarray(110, 126));
+    const pt = Buffer.concat([decipher.update(blob.subarray(45, 110)), decipher.final()]);
+    expect(pt.length).toBe(65);
+    expect(pt[64]).toBe(8);
+    expect(pt.subarray(0, 8).toString()).toBe("hunter22");
+    expect(pt.subarray(8, 64).every((b) => b === 0)).toBe(true);
+  });
+});
