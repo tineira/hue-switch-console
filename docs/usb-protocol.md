@@ -6,7 +6,7 @@ Console code: `lib/web-setup/` (`improv.ts`, `huecmd.ts`, `hueset.ts`, `devices.
 
 ## Port and framing
 
-- USB CDC, 115200 baud. The product binary always opens the port (`Serial.begin`) and keeps USB logs off (`SERIAL_DEBUG` 0), so log lines never mix with Improv packets. A debug build may log; Setup skips lines it does not understand.
+- USB CDC, 115200 baud. The product binary always opens the port (`Serial.begin`) and keeps USB logs off (`SERIAL_DEBUG` 0), so log lines never mix with Improv packets. A debug build may log; Setup skips lines it does not understand. No build, debug included, logs a `HUENET` line, a `sealed` value or a password.
 - Two kinds of traffic share the port:
   - **Improv Serial** binary packets, starting with the bytes `IMPROV` ([improv-wifi.com/serial](https://www.improv-wifi.com/serial/)).
   - **ASCII command lines**: printable ASCII ending in `\n` (a trailing `\r` is ignored), at most **320 bytes** before the `\n` on Simple ≥ 0.9.0 and Round ≥ 0.11.0 (191 bytes on older firmware). A longer line is discarded up to its `\n` and answered `HUEERR long`. Every command starts with `HUE`; every answer is one line starting with `HUE`.
@@ -47,7 +47,7 @@ Any other line answers `HUEERR unknown`; that is how Setup tells older firmware 
 HUENET backup Tomas%E2%80%99s%20iPhone s3cret%21pw
 ```
 
-Fields after `HUENET` are separated by one space and percent-encoded as `HUESTA` values are (below): `role`, `ssid`, `password`. Missing trailing fields are empty.
+Fields after `HUENET` are separated by one space and percent-encoded as `HUESTA` values are (below): `role`, `ssid`, `password`. Missing trailing fields are empty. Decoding accepts upper- and lowercase hex in `%HH`. More than three fields answers `HUEERR encoding`.
 
 - `role` is `secondary` or `backup`. `primary` is refused: it stays on Improv, which tests the join.
 - `ssid` is 1–32 bytes after decoding. An **empty SSID removes that role** (`HUENET backup`): its current credential, and its `next` for `secondary`.
@@ -61,11 +61,11 @@ The longest valid line, `HUENET secondary` with a 32-byte SSID and a 64-byte pas
 | --- | --- |
 | `HUEOK net` | Stored (or removed) |
 | `HUEERR role` | Missing role, `primary`, or another word |
-| `HUEERR encoding` | A broken `%` sequence or a byte outside printable ASCII |
+| `HUEERR encoding` | A broken `%` sequence, a byte outside printable ASCII, or more than three fields |
 | `HUEERR ssid` | SSID over 32 bytes after decoding |
 | `HUEERR password` | Password over 64 bytes after decoding, or a password with an empty SSID |
 | `HUEERR key` | The key pair could not be created |
-| `HUEERR nvs` | NVS write failed; the previous credentials are kept |
+| `HUEERR nvs` | NVS write failed, or the `u` counter is past `u9999999`; the previous credentials are kept |
 | `HUEERR long` | Line over 320 bytes |
 
 ### `HUESTA`
@@ -106,10 +106,10 @@ Namespace `wifi` is the firmware's own (its layout can change between releases w
 | --- | --- | --- |
 | `sk` | blob, 32 bytes | X25519 private key. Never leaves the board |
 | `nrev` | u32 | The `networks` revision applied (`0` = none, and after any USB write), reported as `net` in the poll |
-| `last` | u32 | The `u` id counter: the last value used (ids `u1`, `u2`, …), never decremented; only `HUECLR` resets it |
-| `n_<id>` | blob | One credential per key: role, `next`, SSID, password |
+| `last` | u32 | The `u` id counter: the last value used (ids `u1`, `u2`, … `u9999999`), never decremented; only `HUECLR` resets it |
+| `n_<id>` | blob | One credential per key: role, `next`, SSID, password, and the "dropped" mark (`device-api.md`, § Home Wi‑Fi networks, "Applying `networks`"). Up to 7: 5 listed and 2 kept after being dropped |
 
-Firmware with this feature uses `WiFi.persistent(false)`: the Wi‑Fi driver no longer keeps a copy of the network. On its first boot it migrates the driver's stored network into `wifi` as the `primary` with a `u` id, then erases the driver's copy (`device-api.md`, § Home Wi‑Fi networks, "Migration").
+Firmware with this feature uses `WiFi.persistent(false)`: the Wi‑Fi driver no longer keeps a copy of the network. On its first boot it migrates the driver's stored network into `wifi` as a USB write of the `primary` (new `u` id, `primary` `next` erased, `nrev` = `0`), then erases the driver's copy (`device-api.md`, § Home Wi‑Fi networks, "Migration").
 
 The firmware owns every other namespace (`hue`, `recipes`, `pages`, `ota`); USB only reads `hue` through `HUEGET` and erases namespaces through `HUECLR`. Register and poll read the console URL and token from `console` only; nothing is compiled in (`config.h` holds only `SERIAL_DEBUG`).
 
@@ -133,7 +133,7 @@ Simple install: when the firmware answered at Detect, Setup sends `HUEBOOT` and,
 
 1. **Detect:** pick the port, Improv device info, then `HUEGET`, then `HUEPUB` (`HUEERR unknown` on older firmware). Older firmware that does not know `HUEGET` can still be flashed and given Wi‑Fi.
 2. **Install or Update** when needed (same flash; the label depends on the version). A mismatched chip or product gets no provisioning, only the firmware for the USB board.
-3. **Wi‑Fi** with Improv (the `primary`), then `HUENET` for the `secondary` and the `backup` on firmware that answered `HUEPUB`. Setup pins the `HUEPUB` key with `PUT /api/switches/{mac}/wifi-key` (`device-api.md`, § Home Wi‑Fi networks); that pin is also what unblocks a Blocked switch on Link to console.
+3. **Wi‑Fi** with Improv (the `primary`), then `HUENET` for the `secondary` and the `backup` on firmware that answered `HUEPUB`. Setup shows the `HUEPUB` key's fingerprint (`device-api.md`, § Home Wi‑Fi networks, "Fingerprint") and pins the key with `PUT /api/switches/{mac}/wifi-key` (`device-api.md`, § Home Wi‑Fi networks); that pin is also what unblocks a Blocked switch on Link to console.
 4. **Token**, only with `wifi=up`: Setup creates a new device key (`POST /api/keys`, the person never sees it), then sends `HUESET token`, then `HUESET url`, each waiting for its `HUEOK`. Always after Improv, never interleaved with Improv packets. The URL is the console's `DEVICE_CONSOLE_URL` (else `BETTER_AUTH_URL`, else the Setup page's origin); Setup asks before it moves a board whose stored `url` has another host. If `HUEOK url` does not come within 8 s, Setup sends `HUEGET` once: a `url` equal to the origin it wrote (same scheme, host and port, no path) with `token=1` counts as saved (the answer was late or lost). A missing `HUEOK token` is not checked this way, since `token=1` cannot tell the new key from an old one. If `HUESET` fails, the new key exists only in the console and can be revoked on API keys.
 5. **Pair** (`HUEPAIR`), optional, only with `wifi=up`: Setup re-reads `HUEGET` until `key=1` or the 90 s run out.
 

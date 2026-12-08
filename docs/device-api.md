@@ -155,9 +155,10 @@ Content-Type: application/json
 
 A register without `wifi_pk` and `wifi_list` behaves exactly as before these
 fields existed, except that a register without `wifi_pk` from a switch whose key
-the console already holds raises a key conflict (§ Home Wi‑Fi networks). A
-malformed `wifi_pk` or `wifi_list` is a `400` with a field message, such as
-`wifi_pk must be 43 base64url characters`.
+the console already holds raises a conflict (§ Home Wi‑Fi networks). A
+malformed `wifi_pk` is a `400` with a field message, `wifi_pk must be 43
+base64url characters`. A malformed `wifi_list` is ignored (§ Home Wi‑Fi
+networks, "Register: `wifi_list`").
 
 `push-from-bridge` may omit `mac` / `firmware` / `channels` and still replace
 the snapshot.
@@ -559,25 +560,29 @@ Each credential has:
 **Two sources of ids, which never collide:**
 
 - Ids that start with `u` are written by the board over USB, from a counter in
-  NVS `wifi` `last`: `u` followed by the counter in decimal (`u1`, `u2`, …).
-  Each USB write takes the next value; a value is never reused. Improv `0x01`
-  writes the `primary`; `HUENET` writes the `secondary` or the `backup`. A
-  USB write replaces that role's current credential and erases that role's
-  `next`, and **sets `nrev` to `0`**.
+  NVS `wifi` `last`: `u` followed by the counter in decimal (`u1`, `u2`, …,
+  at most `u9999999`; past it a USB write answers `HUEERR nvs`). Each USB
+  write takes the next value; a value is never reused. Improv `0x01` writes
+  the `primary`; `HUENET` writes the `secondary` or the `backup`. A USB write
+  replaces that role's current credential and erases that role's `next`, and
+  **sets `nrev` to `0`**.
 - The console's ids never start with `u`. It writes them only through
   `networks` in the poll.
 
 **Migration.** On the first boot of firmware with this feature (and on every
 boot while the Wi‑Fi driver still holds a stored network), the switch copies the
-driver's stored network into the list as the current `primary` with a new `u`
-id (`u1` on a board that never had one), sets `nrev` to `0`, and erases the
-driver's copy, except while a freshly installed OTA image waits for its
-confirmation (it erases it after `otaConfirm()`, so a rollback still finds its
-network). A board without a stored network has an empty list until Improv.
+driver's stored network into the list as the current `primary`. This is a USB
+write of the `primary`: it replaces the current `primary`, erases its `next`,
+takes a new `u` id (`u1` on a board that never had one) and sets `nrev` to `0`.
+Then it erases the driver's copy, except while a freshly installed OTA image
+waits for its confirmation (it erases it after `otaConfirm()`, so a rollback
+still finds its network). A board without a stored network has an empty list
+until Improv.
 
 `HUECLR` erases the namespace, counter included (`usb-protocol.md`): after it
-the board has a new key and an empty list, and the console treats it as a new
-key (§ "Switch Wi‑Fi key").
+the board has a new key and an empty list. The console sees a different key (a
+`"key"` conflict) until Setup pins the new one; that pin also resets the `u`
+counter the console recorded for the switch (§ "Register: `wifi_list`").
 
 ### Switch Wi‑Fi key
 
@@ -586,49 +591,70 @@ Each board has an X25519 key pair. The private key never leaves NVS `wifi`
 public key is `wifi_pk` in register and `HUEPUB` over USB: 32 bytes, base64url
 without padding, 43 characters.
 
-For each switch the console keeps one key and its status, scoped to the
-account and the MAC:
+For each switch the console keeps at most one key it can vouch for, and at
+most one key it cannot (pending), scoped to the account and the MAC. `key` is
+the key the console holds:
 
-| Status | Meaning | Sealing |
+| `key` | Meaning | Sealing |
 | --- | --- | --- |
 | `confirmed` | Setup read this key over USB (`HUEPUB`) and pinned it (`PUT /api/switches/{mac}/wifi-key`, signed in). Each pin is recorded in the account's audit log | Yes, unless in conflict |
 | `trusted` | Trust on first use, only for a switch that was already registered when the console first deployed this feature: its first `wifi_pk`, accepted only when it comes from the device key that switch used at that moment. One use: any later key needs Setup | Yes, unless in conflict |
-| `pending` | A key the console has seen but cannot vouch for: the first key of any other switch, or a key different from the one it holds (held aside together with the id of the device key that sent it) | No |
+| `pending` | The console holds no key, but has seen one it cannot vouch for: the first key of any other switch (a new switch, or a switch whose first key came from another device key). Setup confirms it | No |
 | `none` | No `wifi_pk` seen yet (older firmware, or not updated yet) | No |
 
-The browser gets a switch's `wifi_pk` for sealing only when its status is
-`confirmed` or `trusted` and there is no conflict. A pin works whether or not
-the switch has registered yet: a register whose `wifi_pk` equals the pin is
-`confirmed` at once.
+A different `wifi_pk` against a held key leaves `key` unchanged, sets
+`conflict: "key"` and stores the new key as pending, with the device key that
+sent it. A second different key while one is pending adds its device key to
+the recorded set, so Block revokes all of them. The unusual-key alert shows
+when `conflict` is not null or `key` is `pending`.
+
+The browser gets a switch's `wifi_pk` for sealing only when `key` is
+`confirmed` or `trusted`, there is no conflict and no pending key, and the
+switch is not Blocked. A pin works whether or not the switch has registered
+yet: a register whose `wifi_pk` equals the pin is `confirmed` at once.
+
+**Pinned device key.** The pinned device key is set when the key is accepted
+(`trusted`: the row's `api_key_id` at the schema change) or by the first
+register after a pin that carries the pinned `wifi_pk` (`confirmed`), and it is
+replaced only by a pin or by Link to console. Later registers never change it.
+A conflict clears by itself (exit 3 below) only on a register from this key.
+After a relink the pinned key is the new one.
+
+**Fingerprint.** Setup and the console show a key as its fingerprint: the first
+8 bytes of SHA-256 over the 32 raw `wifi_pk` bytes, lowercase hex, in 4 groups
+of 4 separated by spaces (`3f9a 0c21 77be 5d04`).
 
 **Conflicts.** Once the console holds a key for a MAC, any of these raises a
 conflict, and the console records the device key that sent it:
 
-- a register with a different `wifi_pk`, or without `wifi_pk`;
-- a register or poll that reports a `firmware` below the feature version above;
-- a poll without `net`.
+- a register with a different `wifi_pk` (`conflict: "key"`);
+- a register without `wifi_pk` (`conflict: "firmware"`);
+- a register or poll that reports a `firmware` below the feature version above
+  (`"firmware"`);
+- a poll without `net` (`"firmware"`).
 
-(The real board is still there with its key, so another board on the same MAC
-and account is a stolen device key or a rollback.) While a switch has a
-conflict or a `pending` key, the console sends it no `networks` (it gets no
-list changes, so no new sealed items), and its pages show an unusual-key
-alert. A conflict ends only in one of these ways:
+A `"key"` conflict stays `"key"` whatever follows. (The real board is still
+there with its key, so another board on the same MAC and account is a stolen
+device key or a rollback.) While a switch has a conflict or a pending key, the
+console sends it no `networks` (it gets no list changes, so no new sealed
+items). A conflict ends only in one of these ways:
 
 1. **Setup confirms** the board's key over USB (pin). The pinned key becomes
-   the switch's `confirmed` key.
+   the switch's `confirmed` key; the pending key and the conflict go.
 2. **Block** (signed in): revokes every device key that raised the conflict
-   (or that sent the pending key) and marks the switch Blocked. Every other
-   switch on those keys is named to the owner before and after; they lose
-   their key too.
-3. **By itself**, for a conflict raised only by firmware version or a missing
-   `net`: a later register from the switch's own device key (the one the key
-   was accepted from) with the same `wifi_pk` and a supported firmware clears
-   it. For a `confirmed` key at once; for a `trusted` key only once 2 hours
-   have passed with no further conflicting register or poll.
-4. **Dismiss** (signed in), for a `confirmed` key, clears a firmware-version
-   or missing-`net` conflict.
+   and every device key that sent a pending key, and marks the switch Blocked.
+   The response names every switch on the revoked keys; they lose their key
+   too.
+3. **By itself**, for a `"firmware"` conflict: a later register from the
+   pinned device key with the same `wifi_pk` and a supported firmware clears
+   it. For a `confirmed` key at once. For a `trusted` key only once 2 hours
+   have passed since the last conflicting register or poll: it is evaluated at
+   the first poll or read at least 2 hours after that signal, provided the
+   qualifying register already happened.
+4. **Dismiss** (signed in), for a `confirmed` key, clears a `"firmware"`
+   conflict.
 
-A different `wifi_pk` never clears without 1 or 2.
+A `"key"` conflict never clears without 1 or 2.
 
 **Blocked.** A Blocked switch keeps its recipes, pages, label and networks.
 Its device keys are revoked, so the board gets `401` (§ Auth) and keeps running
@@ -650,17 +676,30 @@ new device key).
 ```
 
 - At most 8 items, ids unique, fields as in "Credentials and ids". A dropped
-  credential the board keeps only until it may erase it (§ "Applying
-  `networks`") is **not** listed.
-- The console reads only the `u` ids from it. A `u` item creates or updates the
-  console's row for that id on that switch, and a new `u` id **replaces** the
-  console's current row of that role on that switch (a USB write wins). Items
-  with console ids are ignored: the console never edits its own ids from a
-  register.
+  credential the board keeps (§ "Applying `networks`") is **not** listed.
+- The console reads only the `u` ids from it, and keeps, per switch, the
+  highest `u` counter it has recorded (rows it dropped since included):
+  - A `u` item **creates** a row only when its counter is higher than that. A
+    new current `u` item replaces the console's current row of that role on
+    that switch (a USB write wins, design invariant 9). An item at or below the
+    recorded counter with no row is ignored, so a promotion or a removal is
+    never undone by a register.
+  - A `u` row that the latest `wifi_list` no longer lists is deleted (a USB
+    write removed or replaced it).
+  - Console-id rows are never edited or deleted by a register otherwise; in
+    particular a console `next` stays. After a USB write erased the board's
+    `next` of a role, the console delivers its prepared change again (with
+    `sealed`): the change is still the owner's.
+  - `HUECLR` followed by a Setup pin of the new key resets the recorded
+    counter for that switch.
 - When that changes the console's rows, it bumps the switch's list revision, so
   the next poll carries a list that includes the board's `u` ids.
 - The console keeps the last `wifi_list` of each switch (to rebuild after
   `net_error=list`, below).
+- A malformed `wifi_list` is ignored: the register succeeds as if it had no
+  `wifi_list`, answers `"wifi_list_error": "<field message>"` in its `200`
+  body, and the console records the error for the switch. A firmware bug
+  never takes a switch off the console.
 
 Firmware sends `wifi_list` on every register, and **registers again after any
 USB write** (Improv `0x01`, `HUENET`) before its next poll, so the console
@@ -723,31 +762,41 @@ Check the whole list first, then apply it, or apply none of it:
    list is rejected with `open:<id>`.
 3. **Write and update**: new ids with their passwords, then the new `next` flag
    of held ids.
-4. **Erase** the ids the list dropped, with one exception that keeps a switch
-   from being stranded: a dropped `primary` or `secondary` credential is erased
-   only once the switch has joined a credential of the **same role** that is in
-   the list (joining `backup` never counts). Until then it stays in NVS, is
-   tried as a last resort for its role, and is left out of `wifi_list`. A
-   dropped `backup` is erased at once unless the switch is on it, then as soon
-   as it leaves it.
+4. **Mark dropped** the ids the list no longer carries. A switch is never
+   stranded by the list (design invariant 5): a dropped credential is **kept**,
+   with a "dropped" mark stored in its NVS blob (it survives a reboot). It is
+   not reported in `wifi_list`, and it is tried only after every listed
+   credential of its role, never before a listed home credential. It is erased
+   only after the switch has joined a **listed** credential of the **same
+   role** that is a home role (`primary` or `secondary`); joining `backup`
+   never counts. Whether a dropped `backup`, or a credential of a role the
+   list no longer has at all, is ever erased is decided per firmware release.
 5. Write `nrev` = `rev` **last**, and report it as `net` from the next poll.
+
+A switch may hold up to **7** credentials: 5 listed (a current and a `next`
+for `primary` and `secondary`, and a `backup`) and 2 kept after being dropped.
 
 A power cut anywhere in 3–5 leaves either the old `nrev` (the next poll sends
 the list again; held ids are kept) or the new one. The join logic accepts a
 role that holds only a `next` credential.
 
 On a rejection the switch keeps its whole previous list and `nrev`, sends
-`net_error` once on its next poll (the first failing item when several fail),
-and does not try that same `rev` again; it applies the next list with a
-different `rev`.
+`net_error` on its next poll (the first failing item when several fail), and
+does not try that same `rev` again; it applies the next list with a different
+`rev`. It clears the pending `net_error` only after the poll that carried it
+got a `2xx`; until then every poll carries it.
 
 What the console does with `net_error`:
 
 - `open:<id>` or `missing:<id>`: it drops that switch's undelivered items
   (those with `sealed`), marks them "re-enter the password" for the owner, and
   bumps the revision, so one bad blob never blocks the switch.
-- `list`: the same, and it also rebuilds that switch's `u` rows from its last
-  `wifi_list` before it sends the list again.
+- `list`: the same, and it also rebuilds that switch's rows from its last
+  `wifi_list` before it sends the list again: its `u` rows are taken from it,
+  and a delivered console row it does not report is dropped.
+- If dropping failed items leaves a switch without a current `primary`, the
+  console sends it no list (it never sends one without a `primary`) and the
+  switch shows "re-enter the password" for the primary.
 
 ### Promotion (console)
 
@@ -764,8 +813,9 @@ home that it was sealed for. Each switch keeps both credentials, current and
 Promotion makes the `next` item current on every switch, drops each switch's
 old current credential of that role, drops the `sealed` blobs of switches that
 received it, and bumps each switch's revision. A switch that had not received it
-gets it as current, still with `sealed`, and the console drops that blob once
-the switch reports `wifi` on it, or the network is removed or replaced.
+gets it as current, still with `sealed` (still no readable password; this keeps
+a straggler from being stranded), and the console drops that blob once the
+switch reports `wifi` on it, or the network is removed or replaced.
 **Cancel** removes the change from every switch, and is refused once any switch
 has reported `wifi` on it.
 
@@ -793,6 +843,8 @@ The browser seals one password for one switch, with WebCrypto:
   blob has the same size whatever the password's length. The firmware rejects
   the blob when `len` > 64 or any pad byte is not `0x00`.
 - The first byte is the format version; the firmware rejects any other value.
+- base64url is RFC 4648 §5: `-` and `_` instead of `+` and `/`, no `=`
+  padding. `wifi_pk` and `sealed` use it.
 - The AAD binds the password to the switch, the role and the SSID: a blob
   moved to another switch, role or SSID fails to open.
 
@@ -801,6 +853,32 @@ Worked example: switch `aabbccddeeff`, role `primary`, SSID `Casa`, password
 `hunter22`, 56 bytes `0x00`, then `0x08`: 65 bytes. The ciphertext is 65 bytes,
 so the blob is 1 + 32 + 12 + 65 + 16 = 126 bytes, and `sealed` is 168
 base64url characters. A 64-byte password gives the same sizes.
+
+**Test vector.** The browser and both firmwares test these exact bytes. A real
+blob uses a fresh `esk` and a random nonce; here both are fixed. Generated by a
+script (not typed), which also opens the blob again:
+
+<!-- sealed-test-vector:start -->
+| Field | Value |
+| --- | --- |
+| board `sk` (X25519 private, hex) | `436c3f8ceecc416efefbbc15c07e2039831334ff4de955aecec2aab35fbef152` |
+| `wifi_pk` | `lOA59w7_o7azx_RmYCZMbnZFfvrhYtovmzI0u4XEaXM` |
+| fingerprint | 39a7 3127 de6e 947d |
+| `esk` (hex) | `80d9463026b76c9690d01b2e85314e953905c200a5a50162abc5dbdb2b102fbf` |
+| `epk` (hex) | `2165ab7dcf7fbafcdf78b532e840dad18a9a929779f94d14531095b66cd14114` |
+| nonce (hex) | `000102030405060708090a0b` |
+| `mac`, `role`, `ssid` | `aabbccddeeff`, `backup`, `Tomas’s iPhone` (U+2019, 3 bytes in UTF-8) |
+| password | `hunter22` (8 bytes) |
+| `shared` (hex) | `bc38aeb59599d8e8f70ee46dfb9b25ac82142c0166a4da0d835e5959ff6c2862` |
+| HKDF salt (hex) | `2165ab7dcf7fbafcdf78b532e840dad18a9a929779f94d14531095b66cd1411494e039f70effa3b6b3c7f46660264c6e76457efae162da2f9b3234bb85c46973` |
+| HKDF info (hex) | `6875652d776966692d7631616162626363646465656666` |
+| `key` (hex) | `3c26f74b01aba70a71d47de7815643d4f2d5a1b1194b2686a9e004e5158690be` |
+| AAD (hex, 36 bytes) | `616162626363646465656666006261636b757000546f6d6173e2809973206950686f6e65` |
+| plaintext (hex, 65 bytes) | `68756e7465723232000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008` |
+| ciphertext (hex) | `107aa634bdf090bd10e986059297271da3f4d84786ea3715f29e7b5b78c73d34787c3e6f288aa46c8802660ae637ec1730cfdf019099e6c468d6da038f7491c76c` |
+| tag (hex) | `16e452e59930d9a0cb28a8500decb144` |
+| `sealed` | `ASFlq33Pf7r833i1MuhA2tGKmpKXeflNFFMQlbZs0UEUAAECAwQFBgcICQoLEHqmNL3wkL0Q6YYFkpcnHaP02EeG6jcV8p57W3jHPTR4fD5vKIqkbIgCZgrmN-wXMM_fAZCZ5sRo1toDj3SRx2wW5FLlmTDZoMsoqFAN7LFE` |
+<!-- sealed-test-vector:end -->
 
 ### Human API for a Bridge's networks
 
@@ -819,7 +897,7 @@ Session cookie, scoped to the signed-in account and a Bridge it has (else
 | `DELETE` | `/api/bridges/{bridgeid}/networks/{role}` | Remove the `secondary` or `backup` (and its change, if any) from every switch. `409 primary_required`; `409 network_in_use` (with `switches`: macs on it now) |
 | `PUT` | `/api/switches/{mac}/wifi-key` | `{ "wifi_pk": "<43 chars>" }`, from Setup after `HUEPUB`: pin the board's key → `{ status: "confirmed" }`. Works without a switch row. Ends a conflict and unblocks the MAC. Recorded in the audit log |
 | `POST` | `/api/switches/{mac}/wifi-key/dismiss` | Clear a firmware-version or missing-`net` conflict on a `confirmed` key. `409 not_dismissable` otherwise |
-| `POST` | `/api/switches/{mac}/block` | Block the switch → `{ blocked: true, revoked_key_ids: […], switches: [{ mac, label }…] }` (every switch on those keys). `409 nothing_to_block` when it has no conflict and no pending key |
+| `POST` | `/api/switches/{mac}/block` | Block the switch → `{ blocked: true, revoked_key_ids: […], switches: [{ mac, label }…] }`: the response names every switch on the revoked keys. `409 nothing_to_block` when no device key is recorded (no conflict and no pending key) |
 
 `seals` maps each switch to its blob and the key it was sealed to:
 `{ "<mac>": { "wifi_pk": "…", "sealed": "…" } }`. Each `sealed` must be 168
@@ -851,6 +929,8 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
       "wifi_capable": true,
       "key": "confirmed",
       "wifi_pk": "…",
+      "fingerprint": "3f9a 0c21 77be 5d04",
+      "pending_fingerprint": null,
       "conflict": null,
       "blocked": false,
       "net_in_use": { "id": "u1", "role": "primary", "next": false, "ssid": "Casa" },
@@ -869,10 +949,19 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
 - `wifi_capable` is `false` for firmware below the feature version ("needs a
   newer firmware"). `key` is `none`, `pending`, `trusted` or `confirmed`.
   `wifi_pk` is present only when the key is `confirmed` or `trusted` and
-  `conflict` is `null`. `conflict` is `null`, `"key"` (a different or missing
-  `wifi_pk`) or `"firmware"` (firmware version or missing `net`).
+  `conflict` is `null`, there is no pending key and the switch is not Blocked.
+  `conflict` is `null`, `"key"` (a different `wifi_pk`) or `"firmware"`
+  (firmware version, a register without `wifi_pk`, or a poll without `net`).
+  `fingerprint` is the held key's fingerprint (§ "Switch Wi‑Fi key"), or
+  `null`; `pending_fingerprint` the pending key's, or `null`. Show the
+  unusual-key alert when `conflict` is not `null` or `key` is `pending`.
 - `reenter` lists items dropped after a `net_error` (`{ id, role, ssid }`).
+- The UI reads each switch's key, conflict and capability per Bridge from this
+  `GET`; `GET /api/switches` gains no field for them.
 - No response carries `sealed`: only the poll to its own switch does.
+- Every write in the table answers the same body as `GET` (after the change),
+  plus `skipped` (macs that got no blob) for create, replace and `seals`, and
+  `promoted` / `not_moved` for finish.
 
 ---
 
