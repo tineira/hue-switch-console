@@ -34,6 +34,9 @@ import {
   withSnapshotNames,
 } from "@/lib/simple-channels";
 import { normalizeMac } from "@/lib/tokens";
+import { firmwareSupportsWifi, parseNet, parseNetError, parseWifiParam } from "@/lib/wifi";
+import { getWifiSwitch, logWifiError, wifiDatabaseError } from "@/lib/wifi-db";
+import { wifiOnPoll } from "@/lib/wifi-flow";
 
 export const dynamic = "force-dynamic";
 
@@ -65,10 +68,17 @@ export async function GET(req: Request) {
   // Optional: the running firmware and the last OTA failure (docs/archive/specs/ota.md §2.1).
   const reportedFirmware = parseReportedFirmware(url.searchParams.get("firmware"));
   const otaError = parseOtaError(url.searchParams.get("ota_error"));
+  // Optional: the home Wi-Fi list (docs/device-api.md, § Home Wi-Fi networks, "Poll").
+  const net = parseNet(url.searchParams.get("net"));
+  const wifiInUse = parseWifiParam(url.searchParams.get("wifi"));
+  const netError = parseNetError(url.searchParams.get("net_error"));
 
   try {
     const stored = await getSwitchByMac(device.userId, mac);
     if (!stored) return jsonError(404, "not_found");
+    // A Blocked switch gets 401 from every key until Setup's Link to console.
+    const wifi = await getWifiSwitch(device.userId, mac);
+    if (wifi?.key.blockedAt) return jsonError(401, "unauthorized");
     // What the switch runs now decides what it can be served.
     const sw = reportedFirmware ? { ...stored, firmware: reportedFirmware } : stored;
 
@@ -166,13 +176,37 @@ export async function GET(req: Request) {
       otaDone,
     });
 
+    // Home Wi-Fi: nothing at all for a switch without a key that does not send `net`
+    // (older firmware: no `networks`, and no extra writes).
+    // A Wi-Fi failure never fails the poll (an OTA image confirms itself on a 200 or 204): the
+    // config is served without `networks`. The Blocked check above stays fail-closed.
+    let networks: Awaited<ReturnType<typeof wifiOnPoll>> = null;
+    if (wifi && (net !== null || wifi.key.wifiPk || wifi.key.pendingPk)) {
+      try {
+        networks = await wifiOnPoll(device.userId, mac, sw.bridgeid, {
+          apiKeyId: device.keyId,
+          net,
+          wifi: wifiInUse,
+          netError,
+          firmwareOk: firmwareSupportsWifi(sw.product, reportedFirmware),
+          now: Date.now(),
+        });
+      } catch (err) {
+        logWifiError(err);
+        networks = null;
+      }
+    }
+
     const headers = { "X-Poll-Sec": String(pollSec) };
-    // A pending offer needs a body even when the config is unchanged (§2.3).
-    if (reported === rev && !ota) {
+    // A pending offer or a new network list needs a body even when the config is unchanged (§2.3).
+    if (reported === rev && !ota && !networks) {
       return new Response(null, { status: 204, headers });
     }
-    return NextResponse.json({ ...body, ...(ota ? { ota } : {}), pollSec }, { headers });
+    return NextResponse.json(
+      { ...body, ...(ota ? { ota } : {}), ...(networks ? { networks } : {}), pollSec },
+      { headers },
+    );
   } catch (err) {
-    return databaseError(err);
+    return wifiDatabaseError(err);
   }
 }
