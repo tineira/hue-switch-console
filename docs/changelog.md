@@ -12,7 +12,7 @@ The console has no version number. Each heading is the day the change went live.
 
 ### 2026-12-07
 
-- **Choose Classic or Fill for each Round page.** In the page editor, next to the theme, a page can now use the **Fill** face: the whole screen is the switch, tap and double tap run its gestures, a drag up or down dims, and the light fills the screen up to its level. The previews show the face you pick. Pages change with a left or right swipe while any page is Fill, so **Up / down** is turned off with the reason shown. Fill needs Round firmware 0.8.0 or later; older switches show a Fill page as Classic.
+- **Choose Classic or Fill for each Round page.** Fill needs Round firmware 0.8.0 or later; a switch on an older version shows Fill pages as Classic until you update it. In the page editor, next to the theme, a page can now use the **Fill** face: on a switch with 0.8.0 the whole screen is the switch, tap and double tap run its gestures, a drag up or down dims, and the light fills the screen up to its level. The previews show the face you pick. Pages change with a left or right swipe while any page is Fill, so **Up / down** is turned off with the reason shown.
 
 ### 2026-12-03
 

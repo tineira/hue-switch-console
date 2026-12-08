@@ -13,7 +13,6 @@ import type {
   SimpleChannelConfig,
   SimpleFlip,
   SimpleGesture,
-  SwitchPage,
   SwitchProduct,
   TargetRtype,
 } from "@/lib/types";
