@@ -3,8 +3,10 @@ import {
   decideSwitchProduct,
   DEFAULT_SCREEN_TIMEOUT_SEC,
   dimsEqual,
+  effectivePageSwipeAxis,
   groupsEqual,
   inferPageGroup,
+  normalizePageFace,
   normalizePageName,
   recipeToC1,
   resolvePageGroup,
@@ -752,6 +754,7 @@ function mapPage(row: Record<string, unknown>): SwitchPage {
     name: String(row.name),
     sortOrder: Number(row.sort_order) || 0,
     theme: String(row.theme || "ember"),
+    face: normalizePageFace(row.face),
     group: asPageGroup(row),
     dim: asDim(row.dim),
   };
@@ -788,7 +791,7 @@ function mapRoundRecipe(row: Record<string, unknown>): RoundRecipe {
 
 export async function listPages(switchId: string): Promise<SwitchPage[]> {
   const rows = await sql()`
-    select id, name, sort_order, theme,
+    select id, name, sort_order, theme, face,
            group_rtype, group_rid, grouped_light_rid, dim
     from pages
     where switch_id = ${switchId}
@@ -1022,11 +1025,12 @@ export async function replaceRoundConfig(
   for (const page of withDim) {
     await sql()`
       insert into pages (
-        switch_id, id, name, sort_order, theme,
+        switch_id, id, name, sort_order, theme, face,
         group_rtype, group_rid, grouped_light_rid, dim
       )
       values (
         ${sw.id}, ${page.id}, ${page.name}, ${page.sortOrder}, ${page.theme},
+        ${normalizePageFace(page.face)},
         ${page.group?.rtype ?? null}, ${page.group?.rid ?? null},
         ${page.group?.groupedLightRid ?? null}, ${dimJson(page.dim)}::jsonb
       )
@@ -1037,7 +1041,7 @@ export async function replaceRoundConfig(
   }
   const rows = await sql()`
     update switches
-    set page_swipe_axis = ${input.pageSwipeAxis},
+    set page_swipe_axis = ${effectivePageSwipeAxis(input.pageSwipeAxis, withDim)},
         screen_timeout_sec = ${input.screenTimeoutSec},
         page_seq = ${seq},
         rev = rev + 1,

@@ -21,6 +21,7 @@ import {
   computeDim,
   findRoundRecipe,
   foldForCircle,
+  hasFillPage,
   isScreenTimeoutSec,
   normalizePageName,
   pageGroupFromRoom,
@@ -30,6 +31,7 @@ import {
 import { sortRoomsThenZones } from "@/lib/list-order";
 import { ROUND_THEMES, roundThemeById } from "@/lib/round-themes";
 import type {
+  PageFace,
   PageGroup,
   PageSwipeAxis,
   RecipeTarget,
@@ -60,6 +62,14 @@ const ROUND_OPTIONS: GestureOption[] = [
   { value: "off", label: "Turn off" },
   { value: "scenes", label: "Cycle scenes" },
 ];
+
+const FACES: { face: PageFace; label: string }[] = [
+  { face: "classic", label: "Classic" },
+  { face: "fill", label: "Fill" },
+];
+
+const FILL_AXIS_REASON =
+  "Fill pages use up and down to dim, so pages change with a left or right swipe.";
 
 const GESTURES: { event: RoundEvent; label: string }[] = [
   { event: "short", label: "Tap" },
@@ -165,6 +175,7 @@ export function RoundPagesEditor({
           name: pageNameFromGroup(pickedRoom.name),
           sortOrder: pages.length,
           theme: "ember",
+          face: "classic",
           group,
           dim: null,
         },
@@ -208,6 +219,22 @@ export function RoundPagesEditor({
     if (!page) return;
     setPages(pages.map((item) => (item.id === page.id ? { ...item, ...patch } : item)));
   }
+
+  function setFace(face: PageFace) {
+    if (!page || page.face === face) return;
+    const nextPages = pages.map((item) => (item.id === page.id ? { ...item, face } : item));
+    const forceHorizontal = face === "fill" && draft.pageSwipeAxis === "vertical";
+    onChange({
+      ...draft,
+      pages: nextPages.map((item, index) => ({ ...item, sortOrder: index })),
+      pageSwipeAxis: forceHorizontal ? "horizontal" : draft.pageSwipeAxis,
+    });
+    if (forceHorizontal) {
+      onNotice("Page swipe is now left / right: Fill pages use up and down to dim.");
+    }
+  }
+
+  const fillLocksAxis = hasFillPage(pages);
 
   function setRecipe(event: RoundEvent, next: RoundRecipe | null) {
     if (!page) return;
@@ -271,6 +298,7 @@ export function RoundPagesEditor({
                 pageCount={pages.length}
                 activeIndex={pageIndex}
                 on={previewOn}
+                face={page.face}
                 size={BIG_DIAL}
               />
               <button
@@ -320,6 +348,7 @@ export function RoundPagesEditor({
                         pageCount={0}
                         activeIndex={0}
                         on
+                        face={item.face}
                         size={STRIP_DIAL}
                       />
                     </span>
@@ -401,6 +430,24 @@ export function RoundPagesEditor({
 
           {page ? (
             <div className="flex w-full flex-col gap-2.5 border-t border-line pt-4">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-[0.12em] text-muted">
+                  Face
+                </span>
+                <div className="ml-auto flex gap-1.5" role="group" aria-label="Face">
+                  {FACES.map(({ face, label }) => (
+                    <button
+                      key={face}
+                      type="button"
+                      aria-pressed={page.face === face}
+                      onClick={() => setFace(face)}
+                      className={choiceClass(page.face === face)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setThemeOpen((open) => !open)}
@@ -435,6 +482,7 @@ export function RoundPagesEditor({
                           pageCount={pages.length}
                           activeIndex={pageIndex}
                           on={previewOn}
+                          face={page.face}
                           size={THEME_DIAL}
                         />
                         <span className="text-xs font-medium">{theme.name}</span>
@@ -582,17 +630,27 @@ export function RoundPagesEditor({
                     ["horizontal", "Left / right"],
                     ["vertical", "Up / down"],
                   ] as const
-                ).map(([axis, label]) => (
-                  <button
-                    key={axis}
-                    type="button"
-                    onClick={() => onChange({ ...draft, pageSwipeAxis: axis })}
-                    className={choiceClass(draft.pageSwipeAxis === axis)}
-                  >
-                    {label}
-                  </button>
-                ))}
+                ).map(([axis, label]) => {
+                  const locked = axis === "vertical" && fillLocksAxis;
+                  return (
+                    <button
+                      key={axis}
+                      type="button"
+                      disabled={locked}
+                      aria-describedby={locked ? "page-swipe-reason" : undefined}
+                      onClick={() => onChange({ ...draft, pageSwipeAxis: axis })}
+                      className={`${choiceClass(draft.pageSwipeAxis === axis)} disabled:opacity-35 disabled:hover:border-line`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
               </div>
+              {fillLocksAxis ? (
+                <p id="page-swipe-reason" className="max-w-[300px] text-xs text-muted">
+                  {FILL_AXIS_REASON}
+                </p>
+              ) : null}
             </div>
             <ScreenTimeoutField
               value={draft.screenTimeoutSec}

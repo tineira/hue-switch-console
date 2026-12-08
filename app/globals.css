@@ -424,6 +424,24 @@ option {
   background: var(--t-ink);
   box-shadow: none;
 }
+/* Fill face: no ring or inner disc; the light level rises from the bottom in fillOn over bg. */
+.round-dial-rise {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--level);
+  background: var(--t-level-fill);
+}
+.round-dial-fillface .round-dial-copy {
+  inset: calc(12px * var(--k));
+}
+.round-dial-fillface .round-dial-scene {
+  color: color-mix(in srgb, var(--t-ink) 80%, var(--t-level-fill));
+}
+.round-dial-fillface .round-dial-dots i {
+  background: color-mix(in srgb, var(--t-ink) 42%, var(--t-level-fill));
+}
 
 /* Simple switch status LED on /how-to. Timings mirror led.h in hue-simple-switch:
    pulse 100 ms, gap 200 ms, burst pause 1400 ms, fast 250/250 ms, heartbeat 80/2920 ms.

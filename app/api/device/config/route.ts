@@ -20,8 +20,7 @@ import { databaseError, jsonError } from "@/lib/http";
 import { otaCapable, parseOtaError, parseReportedFirmware } from "@/lib/ota";
 import {
   computeDim,
-  deviceRoundPage,
-  deviceRoundRecipe,
+  deviceRoundConfig,
   inferPageGroup,
   resolvePageGroup,
   withSceneNames,
@@ -102,16 +101,15 @@ export async function GET(req: Request) {
             page.group)
           : page.group;
         const dim = computeDim(pageRecipes, group?.groupedLightRid, snapshot);
-        return deviceRoundPage({ ...page, group, dim });
+        return { ...page, group, dim };
       });
-      body = {
+      body = deviceRoundConfig({
         rev,
-        product: "round",
         pageSwipeAxis: sw.page_swipe_axis,
         screenTimeoutSec: sw.screen_timeout_sec,
         pages: payloadPages,
-        recipes: recipes.map(deviceRoundRecipe),
-      };
+        recipes,
+      });
     } else if (!supportsChannelTypes(sw.firmware)) {
       // Firmware < 0.3.0 cannot run channel settings: it gets nothing to do
       // until it is reflashed (docs/archive/specs/simple-channel-types.md §3).

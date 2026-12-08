@@ -19,6 +19,7 @@ import type {
 } from "@/lib/types";
 import { normalizeMac } from "@/lib/mac";
 import {
+  isPageFace,
   isPageSwipeAxis,
   isRoundEvent,
   isScreenTimeoutSec,
@@ -255,6 +256,9 @@ export function parseRoundPages(raw: unknown): SwitchPage[] | null {
     const themeRaw = asString(row.theme) ?? "ember";
     const theme = isRoundThemeId(themeRaw) ? themeRaw : null;
     if (!theme) return null;
+    // Missing = classic; anything else but a known face is refused.
+    const face = row.face === undefined || row.face === null ? "classic" : row.face;
+    if (!isPageFace(face)) return null;
     const group = parsePageGroup(row.group);
     if (group === undefined) return null;
     pages.push({
@@ -262,6 +266,7 @@ export function parseRoundPages(raw: unknown): SwitchPage[] | null {
       name,
       sortOrder: index,
       theme: normalizeRoundTheme(theme),
+      face,
       group,
       dim: null,
     });

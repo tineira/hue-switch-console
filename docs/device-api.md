@@ -383,6 +383,7 @@ If the board is a Round Display (`product: "round"`), the payload is instead:
       "id": "p1",
       "name": "Living",
       "theme": "ember",
+      "face": "classic",
       "group": {
         "rtype": "room",
         "rid": "…",
@@ -409,6 +410,13 @@ If the board is a Round Display (`product: "round"`), the payload is instead:
   ]
 }
 ```
+
+`pages[].face` is `"classic"` or `"fill"` (`docs/round-pages.md`, Page face
+and §6.6). The console always sends it, `"classic"` when the page has none; a
+firmware treats a missing or unknown value as `"classic"`, and Round 0.7.0 or
+older ignores it. If any page is `"fill"`, `pageSwipeAxis` is `"horizontal"`:
+the console never saves `"vertical"` with a Fill page and sends `"horizontal"`
+in that case whatever is stored (`docs/round-pages.md` rule 26).
 
 `pages[].group` is the room or zone. `pages[].dim` is `null` (no ring),
 `{ "mode": "group", "rid" }` (the page's `grouped_light`), or

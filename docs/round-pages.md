@@ -7,7 +7,7 @@ Section numbers start at 4 and some are skipped, so references from code and the
 | Repo | Role |
 | --- | --- |
 | `hue-round-switch` | 240×240 circle. One active page at a time. Center gestures + brightness ring. Swipe changes page. |
-| `hue-switch-console` | Page CRUD (room/zone group, recipes, scene lists, axis, theme, name). Sends `group` + dimmer targets in the poll. |
+| `hue-switch-console` | Page CRUD (room/zone group, recipes, scene lists, axis, theme, face, name). Sends `group` + dimmer targets in the poll. |
 | `hue-simple-switch` | Not affected: GPIO + channels. The console UI branches by product. |
 
 The console never calls the Bridge. The Bridge never sees the console. A finger on the circle never waits for the web.
@@ -46,9 +46,11 @@ The touch chip (CHSC6X) does not deliver gestures: tap, double tap and swipe are
 
 **Scene list.** `recall_scene` recipe with 1–8 scenes from the **page's group**, in the order the user sets in the console. One item = a plain recall. Several = rotate. The Bridge does not rotate: each touch is a PUT to one `rid`; the device picks the next.
 
-**Page swipe.** Navigation gesture, not Hue. Axis `horizontal` (left/right) or `vertical` (up/down), **per device**, not per page. Configurable in the console.
+**Page swipe.** Navigation gesture, not Hue. Axis `horizontal` (left/right) or `vertical` (up/down), **per device**, not per page. Configurable in the console. Any Fill page makes it `horizontal` (rule 26).
 
 **Page theme.** RGB565 palette for the circle (background, ink, off, accent, ring). Not the web CSS theme (`ember`, `paper`, …). The console shows a round preview when choosing.
+
+**Page face.** How a page is drawn and touched: `classic` (default; centre disc for tap and double tap, dimmer ring around it) or `fill` (the whole glass is the switch, §6.6). Set per page in the console, next to the theme. A missing or unknown `face` is `classic`. Round firmware 0.7.0 and older ignores the field and draws every page classic.
 
 **Page name.** Main text **on the circle**. Edited by the user in the console. Can be "Living", "Patio", a nickname.
 
@@ -191,6 +193,19 @@ The page swipe does **not** live on the ring. The ring is not "configured" as a 
 - The XIAO's physical BOOT, 3 s hold → Hue re-pair. Not a screen gesture. Not a recipe.
 - Wi‑Fi / pairing / error states: the disc does not run recipes or change page.
 
+### 6.6 Fill face
+
+On a page with `face: "fill"` the whole glass is the switch. There is no ring and no inner disc; §6.1's start zones do not apply.
+
+| Gesture | What it does |
+| --- | --- |
+| Tap anywhere | `short` recipe (same rules as §6.2) |
+| Double tap anywhere | `double_click` recipe |
+| Vertical drag | Relative dim of the page's `dim` set (§8.2): up brighter, down dimmer. Sent once, on release. No `dim` → the drag does nothing |
+| Horizontal swipe | Page change (§6.3); the axis is always horizontal while a Fill page exists (rule 26) |
+
+Drawing: the light fills the circle from the bottom up to its level, in the theme's `fillOn` over `bg`; off = no fill. The page name and the active-scene line (§5.2) are drawn in the existing built-in font, and the page dots stay at the bottom (§5.1). No instruction copy, as in §5.2.
+
 ---
 
 ## 7. What is shown
@@ -299,7 +314,7 @@ When a Round Display is selected (not a Simple switch), the left column does **n
 
 ### 9.1 Display settings (once per device)
 
-- **Page swipe:** `Left / right` (default) or `Up / down`.
+- **Page swipe:** `Left / right` (default) or `Up / down`. `Up / down` is disabled while any page is Fill (rule 26).
 - **Screen timeout:** seconds until the disc sleeps (default **30**). **0** = always on. Range 0 or 10–600. Firmware design: `hue-round-switch/docs/archive/specs/idle-display.md`.
 - The switch label (`switches.label`) is still the device name in the console list. It is **not** painted on the circle. The circle shows the **page** name.
 
@@ -320,6 +335,7 @@ The device **register** may create `p1` without a group. The human **Save** (PUT
 
 - **Group** — room or zone, required. Changing the group **resets** tap and double tap to the new-page defaults (toggle / off on the new group) with a notice; nothing else survives a room change anyway. Gesture choices **only** show that group's lights and scenes.
 - **Name** — input, folded for the circle (`Niños` stays, `Ángel` → `Angel`), max 12 characters (warning if cut; the device truncates). It's what the circle shows.
+- **Face** — `Classic` or `Fill`, next to the theme. The previews draw the chosen face (Fill: the circle filled to a sample level). Picking Fill while the swipe is up / down switches it to left / right and says so; while any page is Fill, `Up / down` is disabled with the reason.
 - **Theme** — visual picker of **round dials**, the same dial as §10 (not the site's CSS dropdown). One palette per page: clicking a circle picks it (selection ring). On/Off in the preview to see lights on vs off. The name on the sample dial can be the page's. The user does not edit hex.
 - **Gestures** — always **Tap** and **Double tap**, each a card that opens in place: Nothing, Toggle, Turn on, Turn off (with a light chip: the whole group or one light) or Cycle scenes. Empty = no-op; if double is empty, the tap does not wait.
 - **Scene list** — clicking a scene chip of the group adds it (numbered in cycle order); clicking again removes it; reorder with ↑ ↓. Max 8. Off is not a list item.
@@ -400,19 +416,20 @@ No need to invent a `c1` / gpio `0` channel to satisfy the console. `channels` c
 
 ### 11.2 Config sent to the Round
 
-A Round's GET is **not** `{ rev, recipes[] }` with `channelId`. It sends `pages[]` with **group**, `dim`, names, themes, axis, timeout, and recipes with `pageId`. That **does** reach the device (the `switches.label` does not). Simple still receives `{ rev, recipes[] }` with `channelId`.
+A Round's GET is **not** `{ rev, recipes[] }` with `channelId`. It sends `pages[]` with **group**, `dim`, names, themes, faces, axis, timeout, and recipes with `pageId`. That **does** reach the device (the `switches.label` does not). Simple still receives `{ rev, recipes[] }` with `channelId`.
 
 ```text
 {
   rev: 12,
   product: "round",
-  pageSwipeAxis: "horizontal",          // or "vertical"
+  pageSwipeAxis: "horizontal",          // or "vertical"; always "horizontal" if a page is fill
   screenTimeoutSec: 30,                 // 0 = always on; default 30
   pages: [
     {
       id: "p1",
       name: "Living",
       theme: "ember",
+      face: "classic",                  // or "fill"; always sent
       group: { rtype: "room", rid: "living-room-…", groupedLightRid: "living-gl-…" },
       dim: { mode: "group", rid: "living-gl-…" }
     },
@@ -420,6 +437,7 @@ A Round's GET is **not** `{ rev, recipes[] }` with `channelId`. It sends `pages[
       id: "p3",
       name: "Lamps",
       theme: "night",
+      face: "classic",
       group: { rtype: "room", rid: "living-room-…", groupedLightRid: "living-gl-…" },
       dim: { mode: "lights", rids: ["bedside-1-…", "bedside-2-…"] }
     }
@@ -442,7 +460,7 @@ A Round's GET is **not** `{ rev, recipes[] }` with `channelId`. It sends `pages[
 }
 ```
 
-The order of `pages[]` **is** the swipe order. The order of `targets[]` in a `recall_scene` **is** the cycle order. Page `id` is stable (not reused after deletion). `rev` goes up when pages, recipes, group, theme, name or axis are saved.
+The order of `pages[]` **is** the swipe order. The order of `targets[]` in a `recall_scene` **is** the cycle order. Page `id` is stable (not reused after deletion). `rev` goes up when pages, recipes, group, theme, face, name or axis are saved.
 
 `recall_scene` uses `targets` (1–8 scenes from the page's `group`, with `name`). `on` / `off` / `toggle` use a `target` that is the page's `grouped_light` or a child light. The firmware does not accept a bare `target` on `recall_scene`.
 
@@ -468,7 +486,7 @@ The console stores (schema: `db/schema.sql`):
 
 - Product discriminator on `switches` (`product` text: `simple` | `round`).
 - Round settings on the switch: `page_swipe_axis`, `screen_timeout_sec` (default 30; 0 = always on).
-- A **pages** table per switch: `id`, `name`, `sort_order`, `theme`, `group` (room/zone + grouped_light rid), `dim` (`group` \| `lights` \| null).
+- A **pages** table per switch: `id`, `name`, `sort_order`, `theme`, `face` (`classic` \| `fill`, default `classic`), `group` (room/zone + grouped_light rid), `dim` (`group` \| `lights` \| null).
 - Round recipes tied to `page_id` + `event` (`short` | `double_click`).
 - `recall_scene` on Round stores **several** ordered `rid`s, not a single `target_rid`.
 - Simple switch recipes keep one `rid` per recipe (they don't rotate).
@@ -480,6 +498,7 @@ Limits the server validates:
 | Pages per Round | 1–6 | Dots + NVS + wall use |
 | Name | 1–12 characters | Disc width at size 2 |
 | Theme | id from the closed set | Predictable RGB565 |
+| Face | `classic` or `fill`; missing = `classic` | Two faces the firmware draws |
 | Gestures | tap and double always ready; recipe optional | Empty = no-op; no extra checkbox |
 | Recipes | ≤ 12 (6×2) | Fits NVS; firmware can keep `kMaxRecipes` at 16 or lower it |
 | Scenes per list | 1–8 | Usable cycle on the wall; JSON/NVS |
@@ -544,3 +563,4 @@ Numbered rules the console and the firmware rely on. Code and the Round repo cit
 23. **Touches while Hue answers:** the disc keeps accepting input. Optimistic ack (invert, fill, scene, ring). Last-wins. No `UI_BUSY` in Ready.
 24. **Tap = light A and double = light B** (two different `light`s): the disc fill is split (left = tap, right = double). The touch area and gestures do not change. Each side keeps the on state of its `rid`; the toggle does not use a single per-page bit. Any other layout: whole disc.
 25. **Screen sleep:** per-device timeout in the console (default 30 s, 0 = always on). Black disc; the first touch only wakes.
+26. **A Fill page forces a horizontal swipe.** On Fill a vertical drag dims, so if any page of a switch has `face: "fill"`, its `pageSwipeAxis` is `horizontal`. The console never stores `vertical` with a Fill page (a save that would do so stores `horizontal`) and sends `horizontal` in the poll whenever a page is Fill. A firmware that knows `face` also treats the axis as horizontal in that case, so an inconsistent config cannot make a page unreachable.

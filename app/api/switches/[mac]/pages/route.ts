@@ -21,6 +21,7 @@ import {
 } from "@/lib/parse";
 import {
   DEFAULT_SCREEN_TIMEOUT_SEC,
+  effectivePageSwipeAxis,
   validateRoundConfig,
   withSceneNames,
 } from "@/lib/pages";
@@ -95,7 +96,7 @@ export async function PUT(
     return jsonError(400, "invalid_payload");
   }
   const raw = body as Record<string, unknown>;
-  const pageSwipeAxis = parsePageSwipeAxis(raw.pageSwipeAxis) ?? "horizontal";
+  const requestedAxis = parsePageSwipeAxis(raw.pageSwipeAxis) ?? "horizontal";
   const parsedTimeout = parseScreenTimeoutSec(raw.screenTimeoutSec);
   if (parsedTimeout === null) {
     return jsonError(400, "screenTimeoutSec must be 0 or 10–600");
@@ -106,6 +107,8 @@ export async function PUT(
   if (!pages || !recipes) {
     return jsonError(400, "pages[] and recipes[] are required");
   }
+  // A Fill page dims with a vertical drag, so the switch swipes left and right.
+  const pageSwipeAxis = effectivePageSwipeAxis(requestedAxis, pages);
 
   try {
     const sw = await getSwitchByMac(user.id, mac);

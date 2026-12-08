@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   computeDim,
+  deviceRoundConfig,
+  effectivePageSwipeAxis,
   isScreenTimeoutSec,
   normalizePageName,
   validateRoundConfig,
@@ -42,6 +44,7 @@ function page(overrides: Partial<SwitchPage> = {}): SwitchPage {
     name: "Living",
     sortOrder: 0,
     theme: "ember",
+    face: "classic",
     group: livingGroup,
     dim: null,
     ...overrides,
@@ -142,8 +145,8 @@ describe("page names", () => {
       { id: "b", name: "Hall", theme: "night", group: null },
     ]);
     expect(pages).toEqual([
-      { id: "a", name: "Dormitório", sortOrder: 0, theme: "ember", group: livingGroup, dim: null },
-      { id: "b", name: "Hall", sortOrder: 1, theme: "night", group: null, dim: null },
+      { id: "a", name: "Dormitório", sortOrder: 0, theme: "ember", face: "classic", group: livingGroup, dim: null },
+      { id: "b", name: "Hall", sortOrder: 1, theme: "night", face: "classic", group: null, dim: null },
     ]);
   });
 
@@ -237,5 +240,73 @@ describe("validateRoundConfig", () => {
     expect(validateRoundConfig([page()], [tapLight("lamp"), tapLight("old")], snapshot)).toBe(
       "duplicate recipe for p1:short",
     );
+  });
+});
+
+describe("page face", () => {
+  it("parseRoundPages defaults a missing face to classic, keeps fill and refuses anything else", () => {
+    const pages = parseRoundPages([
+      { id: "a", name: "A", group: livingGroup },
+      { id: "b", name: "B", face: "fill", group: livingGroup },
+    ]);
+    expect(pages?.map((item) => item.face)).toEqual(["classic", "fill"]);
+    expect(parseRoundPages([{ id: "a", name: "A", face: "dial" }])).toBeNull();
+  });
+
+  it("validateRoundConfig refuses an unknown face", () => {
+    const bad = { ...page(), face: "dial" } as unknown as SwitchPage;
+    expect(validateRoundConfig([bad], [], snapshot)).toBe("unknown face dial");
+    expect(validateRoundConfig([page({ face: "fill" })], [], snapshot)).toBeNull();
+  });
+});
+
+describe("Round poll payload", () => {
+  const config = (pages: SwitchPage[], axis: "horizontal" | "vertical" = "horizontal") =>
+    deviceRoundConfig({
+      rev: 4,
+      pageSwipeAxis: axis,
+      screenTimeoutSec: 30,
+      pages,
+      recipes: [tapLight("lamp")],
+    }) as { pageSwipeAxis: string; pages: Record<string, unknown>[] };
+
+  it("sends face on every page, classic when unset", () => {
+    const unset = { ...page({ id: "p2", name: "Old" }), face: undefined } as unknown as SwitchPage;
+    const body = config([page(), page({ id: "p3", name: "Glass", face: "fill" }), unset]);
+    expect(body.pages.map((item) => item.face)).toEqual(["classic", "fill", "classic"]);
+    expect(body.pages[0]).toEqual({
+      id: "p1",
+      name: "Living",
+      theme: "ember",
+      face: "classic",
+      group: livingGroup,
+      dim: null,
+    });
+  });
+
+  it("keeps the stored axis while every page is classic", () => {
+    expect(config([page()], "vertical").pageSwipeAxis).toBe("vertical");
+    expect(config([page()], "horizontal").pageSwipeAxis).toBe("horizontal");
+  });
+
+  it("sends horizontal when any page is fill, whatever is stored", () => {
+    const pages = [page(), page({ id: "p2", face: "fill" })];
+    expect(config(pages, "vertical").pageSwipeAxis).toBe("horizontal");
+  });
+});
+
+describe("swipe axis rule on save", () => {
+  it("coerces a vertical axis to horizontal when a saved page is fill", () => {
+    const pages = parseRoundPages([
+      { id: "p1", name: "Living", group: livingGroup },
+      { id: "p2", name: "Glass", face: "fill", group: livingGroup },
+    ]);
+    expect(pages).not.toBeNull();
+    expect(effectivePageSwipeAxis("vertical", pages ?? [])).toBe("horizontal");
+  });
+
+  it("keeps vertical when no page is fill", () => {
+    const pages = parseRoundPages([{ id: "p1", name: "Living", group: livingGroup }]);
+    expect(effectivePageSwipeAxis("vertical", pages ?? [])).toBe("vertical");
   });
 });

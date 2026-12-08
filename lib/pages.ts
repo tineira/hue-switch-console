@@ -10,6 +10,7 @@ import {
 import { isTargetStale } from "@/lib/recipes";
 import type {
   DimSet,
+  PageFace,
   PageGroup,
   PageSwipeAxis,
   Recipe,
@@ -34,6 +35,33 @@ export {
 export const ROUND_EVENTS: RoundEvent[] = ["short", "double_click"];
 
 export const DEFAULT_SCREEN_TIMEOUT_SEC = 30;
+
+export const PAGE_FACES: PageFace[] = ["classic", "fill"];
+export const DEFAULT_PAGE_FACE: PageFace = "classic";
+
+export function isPageFace(value: unknown): value is PageFace {
+  return value === "classic" || value === "fill";
+}
+
+/** A missing or unknown face is classic, as on the board. */
+export function normalizePageFace(value: unknown): PageFace {
+  return value === "fill" ? "fill" : DEFAULT_PAGE_FACE;
+}
+
+export function hasFillPage(pages: Pick<SwitchPage, "face">[]): boolean {
+  return pages.some((page) => normalizePageFace(page.face) === "fill");
+}
+
+/**
+ * The swipe axis a switch runs with: a Fill page uses a vertical drag to dim, so any
+ * Fill page makes it horizontal, whatever was asked or stored (docs/round-pages.md, rule 26).
+ */
+export function effectivePageSwipeAxis(
+  axis: PageSwipeAxis,
+  pages: Pick<SwitchPage, "face">[],
+): PageSwipeAxis {
+  return hasFillPage(pages) ? "horizontal" : axis;
+}
 export const MIN_SCREEN_TIMEOUT_SEC = 10;
 export const MAX_SCREEN_TIMEOUT_SEC = 600;
 
@@ -366,6 +394,7 @@ export function pagesEqual(a: SwitchPage[], b: SwitchPage[]): boolean {
       page.id === other.id &&
       page.name === other.name &&
       page.theme === other.theme &&
+      normalizePageFace(page.face) === normalizePageFace(other.face) &&
       page.sortOrder === other.sortOrder &&
       groupsEqual(page.group, other.group)
     );
@@ -419,6 +448,9 @@ export function validateRoundConfig(
     }
     if (!isRoundThemeId(page.theme)) {
       return `unknown theme ${page.theme}`;
+    }
+    if (!isPageFace(page.face)) {
+      return `unknown face ${String(page.face)}`;
     }
     const resolved = resolvePageGroup(snapshot, page.group);
     if (!page.group) {
@@ -547,6 +579,7 @@ export function deviceRoundPage(page: SwitchPage): Record<string, unknown> {
     id: page.id,
     name: page.name,
     theme: normalizeRoundTheme(page.theme),
+    face: normalizePageFace(page.face),
     group: page.group
       ? {
           rtype: page.group.rtype,
@@ -555,6 +588,24 @@ export function deviceRoundPage(page: SwitchPage): Record<string, unknown> {
         }
       : null,
     dim: page.dim,
+  };
+}
+
+/** The Round poll body (docs/device-api.md, Round payload) without `ota` and `pollSec`. */
+export function deviceRoundConfig(input: {
+  rev: number;
+  pageSwipeAxis: PageSwipeAxis;
+  screenTimeoutSec: number;
+  pages: SwitchPage[];
+  recipes: RoundRecipe[];
+}): Record<string, unknown> {
+  return {
+    rev: input.rev,
+    product: "round",
+    pageSwipeAxis: effectivePageSwipeAxis(input.pageSwipeAxis, input.pages),
+    screenTimeoutSec: input.screenTimeoutSec,
+    pages: input.pages.map(deviceRoundPage),
+    recipes: input.recipes.map(deviceRoundRecipe),
   };
 }
 
@@ -569,6 +620,7 @@ export function defaultRoundPage(
     name,
     sortOrder,
     theme: DEFAULT_ROUND_THEME,
+    face: DEFAULT_PAGE_FACE,
     group,
     dim: null,
   };

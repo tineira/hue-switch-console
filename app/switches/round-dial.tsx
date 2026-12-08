@@ -1,4 +1,8 @@
 import { roundThemeById, type RoundTheme } from "@/lib/round-themes";
+import type { PageFace } from "@/lib/types";
+
+/** Sample light level the Fill preview rises to. */
+const FILL_SAMPLE_LEVEL = 60;
 
 export function RoundDial({
   theme,
@@ -7,6 +11,7 @@ export function RoundDial({
   pageCount,
   activeIndex,
   on,
+  face = "classic",
   size = 104,
 }: {
   theme: string | RoundTheme;
@@ -15,6 +20,7 @@ export function RoundDial({
   pageCount: number;
   activeIndex: number;
   on: boolean;
+  face?: PageFace;
   size?: number;
 }) {
   const palette = typeof theme === "string" ? roundThemeById(theme) : theme;
@@ -23,6 +29,39 @@ export function RoundDial({
   const accent = on ? palette.accent : palette.track;
   const showScene = Boolean(on && scene);
   const dots = pageCount > 1 ? pageCount : 0;
+  if (face === "fill") {
+    // The whole glass is the switch: the light fills it from the bottom to its level.
+    return (
+      <div
+        className="round-dial round-dial-fillface"
+        style={{
+          width: size,
+          height: size,
+          ["--t-bg" as string]: palette.bg,
+          ["--t-ink" as string]: ink,
+          ["--t-fill" as string]: palette.bg,
+          ["--t-level-fill" as string]: palette.fillOn,
+          ["--level" as string]: `${on ? FILL_SAMPLE_LEVEL : 0}%`,
+          ["--k" as string]: size / 104,
+        }}
+        aria-hidden="true"
+      >
+        <div className="round-dial-bg" />
+        <div className="round-dial-rise" />
+        <div className="round-dial-copy">
+          <div className="round-dial-name">{name || "Page"}</div>
+          {showScene ? <div className="round-dial-scene">{scene}</div> : null}
+        </div>
+        {dots > 0 ? (
+          <div className="round-dial-dots">
+            {Array.from({ length: dots }, (_, index) => (
+              <i key={index} className={index === activeIndex ? "on" : ""} />
+            ))}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <div
       className="round-dial"

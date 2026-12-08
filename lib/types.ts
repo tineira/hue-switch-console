@@ -85,6 +85,9 @@ export type SimpleRecipe = {
 
 export type SwitchProduct = "simple" | "round";
 export type PageSwipeAxis = "horizontal" | "vertical";
+
+/** How a Round page is drawn and touched (docs/round-pages.md, Page face). */
+export type PageFace = "classic" | "fill";
 export type RoundEvent = "short" | "double_click";
 
 export type PageGroup = {
@@ -108,6 +111,7 @@ export type SwitchPage = {
   name: string;
   sortOrder: number;
   theme: string;
+  face: PageFace;
   group: PageGroup | null;
   dim: DimSet | null;
 };

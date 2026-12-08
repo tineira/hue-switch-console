@@ -83,6 +83,7 @@ create table if not exists pages (
   name text not null check (char_length(name) between 1 and 12),
   sort_order integer not null,
   theme text not null default 'ember',
+  face text not null default 'classic' check (face in ('classic', 'fill')),
   group_rtype text,
   group_rid text,
   grouped_light_rid text,
@@ -94,6 +95,10 @@ alter table pages add column if not exists group_rtype text;
 alter table pages add column if not exists group_rid text;
 alter table pages add column if not exists grouped_light_rid text;
 alter table pages add column if not exists dim jsonb;
+-- Page face (docs/round-pages.md, Page face): classic or fill.
+alter table pages add column if not exists face text not null default 'classic';
+alter table pages drop constraint if exists pages_face_check;
+alter table pages add constraint pages_face_check check (face in ('classic', 'fill'));
 -- Leftover from the old dimTarget (the ring target lives in dim); never read.
 alter table pages drop column if exists dim_target_rtype;
 alter table pages drop column if exists dim_target_rid;

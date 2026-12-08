@@ -583,6 +583,7 @@ export function SwitchesWorkspace({
           id: page.id,
           name: page.name,
           theme: page.theme,
+          face: page.face,
           group: page.group,
         })),
         recipes: draft.recipes,
