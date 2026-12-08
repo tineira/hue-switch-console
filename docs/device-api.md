@@ -157,9 +157,11 @@ Content-Type: application/json
 A register without `wifi_pk` and `wifi_list` behaves exactly as before these
 fields existed, except that a register without `wifi_pk` from a switch whose key
 the console already holds raises a conflict (§ Home Wi‑Fi networks). A
-malformed `wifi_pk` is a `400` with a field message, `wifi_pk must be 43
-base64url characters`. A malformed `wifi_list` is ignored (§ Home Wi‑Fi
-networks, "Register: `wifi_list`").
+malformed `wifi_pk` (not 43 base64url characters, or a low-order X25519 key,
+§ "Switch Wi‑Fi key") is ignored: the register succeeds as without it and
+answers `"wifi_pk_error": "<field message>"` in its `200` body. A malformed
+`wifi_list` is ignored the same way (§ Home Wi‑Fi networks, "Register:
+`wifi_list`").
 
 `push-from-bridge` may omit `mac` / `firmware` / `channels` and still replace
 the snapshot.
@@ -582,8 +584,7 @@ until Improv.
 
 `HUECLR` erases the namespace, counter included (`usb-protocol.md`): after it
 the board has a new key and an empty list. The console sees a different key (a
-`"key"` conflict) until Setup pins the new one; that pin also resets the `u`
-counter the console recorded for the switch (§ "Register: `wifi_list`").
+`"key"` conflict) until Setup pins the new one (§ "Switch Wi‑Fi key", Pins).
 
 ### Switch Wi‑Fi key
 
@@ -625,6 +626,17 @@ After a relink the pinned key is the new one.
 8 bytes of SHA-256 over the 32 raw `wifi_pk` bytes, lowercase hex, in 4 groups
 of 4 separated by spaces (`3f9a 0c21 77be 5d04`).
 
+**Low-order keys.** A `wifi_pk` that is a low-order X25519 point (the list
+libsodium refuses: 0, 1, the two points of order 8, p − 1, p and p + 1, with or
+without bit 255 set) is never accepted, at register or at a pin.
+
+**Pins.** Setup's pin (`PUT /api/switches/{mac}/wifi-key`) is written together
+with its audit row. Every pin resets the `u` counter the console recorded for
+the switch (§ "Register: `wifi_list`"). A pin of a key different from the one
+held also drops every undelivered blob of that switch (sealed to the old key)
+and marks it "re-enter the password". A pin ends a conflict (exit 1 below), but
+it ends a Block only when Setup sends it from Link to console (`link: true`).
+
 **Conflicts.** Once the console holds a key for a MAC, any of these raises a
 conflict, and the console records the device key that sent it:
 
@@ -661,8 +673,10 @@ A `"key"` conflict never clears without 1 or 2.
 Its device keys are revoked, so the board gets `401` (§ Auth) and keeps running
 its NVS recipes with its buttons and the Bridge. A Blocked switch stays Blocked
 when another live key of the account registers or polls that MAC: those calls
-get `401` too. Only Setup's Link to console unblocks it (its pin, above, then a
-new device key).
+get `401` too. Only Setup's Link to console unblocks it (its pin with
+`link: true`, then a new device key). `DELETE /api/switches/{mac}` is refused
+while it is Blocked (`409 switch_blocked`), so removing it can't end the
+Block.
 
 ### Register: `wifi_list`
 
@@ -691,8 +705,12 @@ new device key).
     particular a console `next` stays. After a USB write erased the board's
     `next` of a role, the console delivers its prepared change again (with
     `sealed`): the change is still the owner's.
-  - `HUECLR` followed by a Setup pin of the new key resets the recorded
-    counter for that switch.
+  - Every Setup pin resets the recorded counter for that switch (after
+    `HUECLR` the board counts from `u1` again).
+- Only the switch's **pinned device key** (§ "Switch Wi‑Fi key") changes its
+  rows, and only while its key is usable (`confirmed` or `trusted`, no conflict,
+  no pending key, not Blocked). A `wifi_list` from any other device key of the
+  account is ignored; the key's conflict signals still apply.
 - When that changes the console's rows, it bumps the switch's list revision, so
   the next poll carries a list that includes the board's `u` ids.
 - The console keeps the last `wifi_list` of each switch (to rebuild after
@@ -716,6 +734,11 @@ Query parameters, added to `GET /api/device/config`:
 | `wifi` | The `id` of the credential the switch is on now. The console records it, and when it changed (`net_in_use_since`) |
 | `net_error` | Sent on the first poll after a list failed to apply, then dropped (like `ota_error`): `open:<id>`, `missing:<id>` or `list` (below). Unknown values are stored for display, never a `400` |
 
+`net`, `wifi` and `net_error` count only on a poll from the switch's pinned
+device key while its key is usable; from any other device key of the account
+they are ignored (its conflict signals, such as a missing `net`, still apply),
+and that poll never gets `networks`.
+
 Response field `networks`, present only when **all** of these hold:
 
 - the poll carries `net`;
@@ -723,10 +746,14 @@ Response field `networks`, present only when **all** of these hold:
   (either way: a `net` greater than the console's, after a database restore,
   makes the console move its revision past it);
 - the switch has a `confirmed` or `trusted` key, no conflict, and is not
-  Blocked.
+  Blocked;
+- the poll comes from the switch's pinned device key.
 
 Then a poll that would be a `204` is a `200` (as with `ota`). The rest of the
-body follows the usual `rev` rule.
+body follows the usual `rev` rule. A failure of the Wi‑Fi part (a busy or
+failed store) never fails the poll: the console answers the config without
+`networks`, so an OTA image still gets the `200` or `204` it confirms itself
+on. (A Blocked switch still gets `401`.)
 
 ```json
 "networks": {
@@ -789,12 +816,16 @@ got a `2xx`; until then every poll carries it.
 
 What the console does with `net_error`:
 
-- `open:<id>` or `missing:<id>`: it drops that switch's undelivered items
-  (those with `sealed`), marks them "re-enter the password" for the owner, and
-  bumps the revision, so one bad blob never blocks the switch.
-- `list`: the same, and it also rebuilds that switch's rows from its last
-  `wifi_list` before it sends the list again: its `u` rows are taken from it,
-  and a delivered console row it does not report is dropped.
+- `open:<id>` or `missing:<id>`: it drops the named item from that switch's
+  list, marks it "re-enter the password" for the owner, and bumps the
+  revision, so one bad blob never blocks the switch. Other items, and their
+  blobs, are kept.
+- `list`: it drops that switch's undelivered items (those with `sealed` that
+  the switch has not applied yet) the same way, and rebuilds the switch's `u`
+  rows from its last `wifi_list` before it sends the list again: one row per
+  id, and a `u` id the console already dropped (at or below the recorded
+  counter) is not added back. Delivered items, blobs included, and console
+  rows are kept.
 - If dropping failed items leaves a switch without a current `primary`, the
   console sends it no list (it never sends one without a `primary`) and the
   switch shows "re-enter the password" for the primary.
@@ -896,7 +927,7 @@ Session cookie, scoped to the signed-in account and a Bridge it has (else
 | `DELETE` | `/api/bridges/{bridgeid}/networks/{role}/next` | Cancel the prepared change. `409 change_in_use` once any switch reported `wifi` on it; `409 no_change` |
 | `POST` | `/api/bridges/{bridgeid}/networks/{role}/finish` | Promote now → `{ promoted: [mac…], not_moved: [mac…] }`. `409 no_change` |
 | `DELETE` | `/api/bridges/{bridgeid}/networks/{role}` | Remove the `secondary` or `backup` (and its change, if any) from every switch. `409 primary_required`; `409 network_in_use` (with `switches`: macs on it now) |
-| `PUT` | `/api/switches/{mac}/wifi-key` | `{ "wifi_pk": "<43 chars>" }`, from Setup after `HUEPUB`: pin the board's key → `{ status: "confirmed" }`. Works without a switch row. Ends a conflict and unblocks the MAC. Recorded in the audit log |
+| `PUT` | `/api/switches/{mac}/wifi-key` | `{ "wifi_pk": "<43 chars>", "link"?: true }`, from Setup after `HUEPUB`: pin the board's key → `{ status: "confirmed" }`. Works without a switch row. Ends a conflict; ends a Block only with `"link": true` (Setup's Link to console sends it). `400` for a malformed or low-order key. Recorded in the audit log in the same transaction |
 | `POST` | `/api/switches/{mac}/wifi-key/dismiss` | Clear a firmware-version or missing-`net` conflict on a `confirmed` key. `409 not_dismissable` otherwise |
 | `POST` | `/api/switches/{mac}/block` | Block the switch → `{ blocked: true, revoked_key_ids: […], switches: [{ mac, label }…] }`: the response names every switch on the revoked keys. `409 nothing_to_block` when no device key is recorded (no conflict and no pending key) |
 
@@ -988,7 +1019,7 @@ Used by the console UI. Firmware does not call these.
 | `POST` | `/api/bridges/{bridgeid}/ota` | offer the current release to every switch on that Bridge that can update over Wi-Fi and is behind (never a downgrade); returns `{ offered: [mac…] }` |
 | `POST` | `/api/switches/{mac}/replace-config` | switch `ahead`: moves `rev` past the switch's so its next poll takes the console's config. `409 not_ahead` otherwise |
 | `PATCH` | `/api/switches/{mac}` | `{ "label": "Kitchen" }` or `{ "label": null }` — console display name |
-| `DELETE` | `/api/switches/{mac}` | remove the switch (its recipes, pages and Simple channels go with it) and revoke its key unless another switch of the account uses it → `{ removed: true, key_revoked }`; `404 not_found`. The board then gets `401` (§ Auth) and keeps its NVS recipes; Setup's Link to console adds it back |
+| `DELETE` | `/api/switches/{mac}` | remove the switch (its recipes, pages and Simple channels go with it) and revoke its key unless another switch of the account uses it → `{ removed: true, key_revoked }`; `404 not_found`; `409 switch_blocked` while the switch is Blocked (§ Home Wi‑Fi networks). The board then gets `401` (§ Auth) and keeps its NVS recipes; Setup's Link to console adds it back |
 | `GET` | `/api/switches/{mac}/channels` | Simple channel settings (`channelSettings[]`). Round Display: `400 round_switch_uses_pages` |
 | `PUT` | `/api/switches/{mac}/channels` | replace Simple channel settings; increments `rev`. Round: `400 round_switch_uses_pages` |
 | `GET` | `/api/switches/{mac}/pages` | round pages + recipes |
