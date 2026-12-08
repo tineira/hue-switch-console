@@ -10,6 +10,11 @@ What changed in the console, the Round switch, and the Simple switch. Newest fir
 
 The console has no version number. Each heading is the day the change went live.
 
+### 2026-12-08
+
+- **A Fill page that controls two lights shows the split face.** When a page's tap and double tap each control a different light, Round firmware 0.9.0 and later draws the classic split face for it (left half for tap, right half for double tap), even with **Fill** chosen. The page stays Fill: change its gestures to anything else and the switch draws Fill again. The page editor's previews show the split face for these pages, and a note next to the face selector says why.
+- **The how-to describes the Round's new press feedback.** A slow Bridge shows a comet on the rim, and a failed press puts the page back and turns the rim red for about 4 seconds; the next tap tries again.
+
 ### 2026-12-07
 
 - **Choose Classic or Fill for each Round page.** Fill needs Round firmware 0.8.0 or later; a switch on an older version shows Fill pages as Classic until you update it. In the page editor, next to the theme, a page can now use the **Fill** face: on a switch with 0.8.0 the whole screen is the switch, tap and double tap run its gestures, a drag up or down dims, and the light fills the screen up to its level. The previews show the face you pick. Pages change with a left or right swipe while any page is Fill, so **Up / down** is turned off with the reason shown.

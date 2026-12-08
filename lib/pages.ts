@@ -89,6 +89,55 @@ export function findRoundRecipe(
   );
 }
 
+/** A recipe that drives one child light: a `light` target with toggle, on or off. */
+function isChildLightRecipe(recipe: RoundRecipe | undefined): recipe is RoundRecipe & {
+  target: RecipeTarget;
+} {
+  return Boolean(
+    recipe?.target?.rid &&
+      recipe.target.rtype === "light" &&
+      (recipe.action === "toggle" || recipe.action === "on" || recipe.action === "off"),
+  );
+}
+
+/**
+ * Tap and double tap drive two different child lights, so the switch draws the split face
+ * (docs/round-pages.md, rule 24). Same test as the Round firmware's `recipesTwoChildLights`
+ * (recipes.h): both slots must exist, each a `light` target with toggle / on / off and a
+ * rid, and the rids must differ (exact, case-sensitive compare). A missing double tap is
+ * not split. The first recipe per event counts, as on the board.
+ */
+export function pageHasTwoLights(recipes: RoundRecipe[], pageId: string): boolean {
+  const tap = findRoundRecipe(recipes, pageId, "short");
+  const dbl = findRoundRecipe(recipes, pageId, "double_click");
+  return isChildLightRecipe(tap) && isChildLightRecipe(dbl) && tap.target.rid !== dbl.target.rid;
+}
+
+/**
+ * The face a Round draws for this page: a Fill page whose tap and double tap are two
+ * different lights falls back to the classic split face (firmware 0.9.0 and later). The
+ * stored and polled `face` stays `fill`; once the layout changes the page draws Fill again.
+ */
+export function drawnPageFace(
+  page: Pick<SwitchPage, "id" | "face">,
+  recipes: RoundRecipe[],
+): PageFace {
+  const face = normalizePageFace(page.face);
+  return face === "fill" && pageHasTwoLights(recipes, page.id) ? "classic" : face;
+}
+
+/** Shown next to the face selector when `showsSplitFaceNote` holds. Names the version: 0.8.0 boards still draw Fill. */
+export const SPLIT_FACE_NOTE =
+  "This page controls two lights, so the switch shows the classic split face (Round 0.9.0 and later).";
+
+/** The editor's "two lights, so classic split face" note: only a Fill page with that layout. */
+export function showsSplitFaceNote(
+  page: Pick<SwitchPage, "id" | "face">,
+  recipes: RoundRecipe[],
+): boolean {
+  return normalizePageFace(page.face) === "fill" && pageHasTwoLights(recipes, page.id);
+}
+
 export function sceneGroupRid(
   snapshot: TopologySnapshot,
   sceneRid: string,

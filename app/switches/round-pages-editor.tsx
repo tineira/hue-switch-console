@@ -19,14 +19,18 @@ import {
   MIN_SCREEN_TIMEOUT_SEC,
   PAGE_NAME_MAX,
   computeDim,
+  drawnPageFace,
   findRoundRecipe,
   foldForCircle,
   hasFillPage,
   isScreenTimeoutSec,
   normalizePageName,
   pageGroupFromRoom,
+  pageHasTwoLights,
   pageNameFromGroup,
   pickableGroups,
+  SPLIT_FACE_NOTE,
+  showsSplitFaceNote,
 } from "@/lib/pages";
 import { sortRoomsThenZones } from "@/lib/list-order";
 import { ROUND_THEMES, roundThemeById } from "@/lib/round-themes";
@@ -280,6 +284,8 @@ export function RoundPagesEditor({
     setRecipe(event, { pageId: page.id, event, action: "recall_scene", targets });
   }
 
+  const pageSplit = page ? pageHasTwoLights(recipes, page.id) : false;
+  const pageFace = page ? drawnPageFace(page, recipes) : "classic";
   const dim = page ? computeDim(pageRecipes, page.group?.groupedLightRid, snapshot) : null;
   const ringText =
     dim?.mode === "group"
@@ -301,7 +307,8 @@ export function RoundPagesEditor({
                 pageCount={pages.length}
                 activeIndex={pageIndex}
                 on={previewOn}
-                face={page.face}
+                face={pageFace}
+                split={pageSplit}
                 size={BIG_DIAL}
               />
               <button
@@ -351,7 +358,8 @@ export function RoundPagesEditor({
                         pageCount={0}
                         activeIndex={0}
                         on
-                        face={item.face}
+                        face={drawnPageFace(item, recipes)}
+                        split={pageHasTwoLights(recipes, item.id)}
                         size={STRIP_DIAL}
                       />
                     </span>
@@ -455,6 +463,9 @@ export function RoundPagesEditor({
                 <p className="text-xs text-pretty text-muted">
                   {FILL_FIRMWARE_NOTE}{" "}
                   {dim ? "Up and down dims the page's dimmer." : "This page has no dimmer, so up and down does nothing."}
+                  {showsSplitFaceNote(page, recipes)
+                    ? ` ${SPLIT_FACE_NOTE}${dim ? " On the split face the ring dims instead." : ""}`
+                    : null}
                 </p>
               ) : null}
               <button
@@ -491,7 +502,8 @@ export function RoundPagesEditor({
                           pageCount={pages.length}
                           activeIndex={pageIndex}
                           on={previewOn}
-                          face={page.face}
+                          face={pageFace}
+                          split={pageSplit}
                           size={THEME_DIAL}
                         />
                         <span className="text-xs font-medium">{theme.name}</span>

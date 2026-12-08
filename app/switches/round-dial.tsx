@@ -15,6 +15,7 @@ export function RoundDial({
   activeIndex,
   on,
   face = "classic",
+  split = false,
   size = 104,
 }: {
   theme: string | RoundTheme;
@@ -24,6 +25,8 @@ export function RoundDial({
   activeIndex: number;
   on: boolean;
   face?: PageFace;
+  /** Classic face only: tap and double tap are two lights, so the disc is split in halves. */
+  split?: boolean;
   size?: number;
 }) {
   const palette = typeof theme === "string" ? roundThemeById(theme) : theme;
@@ -68,7 +71,7 @@ export function RoundDial({
   }
   return (
     <div
-      className="round-dial"
+      className={split ? "round-dial round-dial-split" : "round-dial"}
       style={{
         width: size,
         height: size,

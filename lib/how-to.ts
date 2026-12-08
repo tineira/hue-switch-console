@@ -280,7 +280,7 @@ const ROUND_STATUS: Status[] = [
     state: "Ready",
     see: "Page name, scene, brightness ring, page dots",
     means:
-      "Tap or double tap runs the page, swipe changes page, the ring dims. The disc shows … while a press is sent. After the screen timeout it goes dark, and the first touch only wakes it.",
+      "Tap or double tap runs the page, swipe changes page, the ring dims. If the Bridge takes a moment to answer, a comet circles the rim, and a thin ring confirms when it's done. After the screen timeout it goes dark, and the first touch only wakes it.",
   },
   {
     key: "nowifi",
@@ -309,9 +309,9 @@ const ROUND_STATUS: Status[] = [
     group: "bad",
     visual: { face: "flash" },
     state: "Command failed",
-    see: "Ring flashes red for about 0.7 s",
+    see: "Rim turns red for about 4 s",
     means:
-      "A press didn't reach the Bridge. The screen stays on the page and shows what the Bridge reports a moment later, so you can tap again right away.",
+      "A press didn't reach the Bridge. The page goes back to how it was before the press, and the next tap tries again.",
     fix: "If it keeps happening, check that the Bridge is on and on the same network.",
   },
   {

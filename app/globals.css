@@ -424,6 +424,17 @@ option {
   background: var(--t-ink);
   box-shadow: none;
 }
+/* Split classic face (docs/round-pages.md, rule 24): tap on the left half, double tap on the right. */
+.round-dial-split .round-dial-fill::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: max(1px, calc(2px * var(--k)));
+  transform: translateX(-50%);
+  background: var(--t-ring);
+}
 /* Fill face: no ring or inner disc; the light level rises from the bottom in fillOn over bg. */
 .round-dial-rise {
   position: absolute;
@@ -630,8 +641,8 @@ option {
   border-radius: 50%;
   background: var(--rf-error);
 }
-/* Failed command: the ring flashes the error colour for 700 ms. */
-.round-face-flash { animation: round-face-flash 1400ms step-end infinite; }
+/* Failed command (Round 0.8.0 and later): the rim turns the error colour for about 4 s, then the page is back. */
+.round-face-flash { animation: round-face-flash 5000ms step-end infinite; }
 
 @keyframes round-face-loading {
   0% { box-shadow: 0 0 0 2px #7a4a10, 0 6px 14px rgb(0 0 0 / 35%); }
@@ -644,7 +655,7 @@ option {
 
 @keyframes round-face-flash {
   0% { box-shadow: 0 0 0 2px var(--rf-error), 0 6px 14px rgb(0 0 0 / 35%); }
-  50% { box-shadow: 0 6px 14px rgb(0 0 0 / 35%); }
+  80% { box-shadow: 0 6px 14px rgb(0 0 0 / 35%); }
 }
 
 @media (prefers-reduced-motion: reduce) {
