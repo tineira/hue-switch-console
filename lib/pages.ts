@@ -591,6 +591,89 @@ export function deviceRoundPage(page: SwitchPage): Record<string, unknown> {
   };
 }
 
+/** A page as the pages PUT parsed it: `face` is left out when the request did not send one. */
+export type ParsedRoundPage = Omit<SwitchPage, "face"> & { face?: PageFace };
+
+/**
+ * What the pages PUT saves: a page without `face` keeps its stored face (matched by id;
+ * a new page is classic), and any Fill page makes the axis horizontal (rule 26).
+ */
+export function prepareRoundSave(input: {
+  requestedAxis: PageSwipeAxis;
+  pages: ParsedRoundPage[];
+  existingPages: Pick<SwitchPage, "id" | "face">[];
+}): { pageSwipeAxis: PageSwipeAxis; pages: SwitchPage[] } {
+  const stored = new Map(input.existingPages.map((page) => [page.id, page.face]));
+  const pages: SwitchPage[] = input.pages.map((page) => ({
+    ...page,
+    face: page.face ?? normalizePageFace(stored.get(page.id)),
+  }));
+  return { pageSwipeAxis: effectivePageSwipeAxis(input.requestedAxis, pages), pages };
+}
+
+function nextPageSeqFromIds(ids: string[], current: number): number {
+  let maxN = current - 1;
+  for (const id of ids) {
+    const match = /^p([1-9][0-9]*)$/.exec(id);
+    if (!match) continue;
+    const n = Number(match[1]);
+    if (n > maxN) maxN = n;
+  }
+  return maxN + 1;
+}
+
+/**
+ * What replaceRoundConfig writes before group and dim are filled in: new pages get the
+ * next `pN` id (their recipes follow), order and names are normalised, faces are known
+ * values, and the axis is horizontal when any page is Fill (rule 26).
+ */
+export function planRoundWrite(input: {
+  existingIds: Iterable<string>;
+  pageSeq: number;
+  pageSwipeAxis: PageSwipeAxis;
+  pages: SwitchPage[];
+  recipes: RoundRecipe[];
+}): {
+  pages: SwitchPage[];
+  recipes: RoundRecipe[];
+  pageSeq: number;
+  pageSwipeAxis: PageSwipeAxis;
+} {
+  const existingIds = new Set(input.existingIds);
+  let seq = nextPageSeqFromIds(
+    [...existingIds, ...input.pages.map((page) => page.id)],
+    input.pageSeq,
+  );
+  const idMap = new Map<string, string>();
+  const pages: SwitchPage[] = [];
+  for (const [index, page] of input.pages.entries()) {
+    let id = page.id;
+    if (!id || !existingIds.has(id)) {
+      id = `p${seq}`;
+      seq += 1;
+      if (page.id) idMap.set(page.id, id);
+    }
+    idMap.set(id, id);
+    pages.push({
+      ...page,
+      id,
+      sortOrder: index,
+      name: normalizePageName(page.name),
+      face: normalizePageFace(page.face),
+    });
+  }
+  const recipes = input.recipes.map((recipe) => ({
+    ...recipe,
+    pageId: idMap.get(recipe.pageId) ?? recipe.pageId,
+  }));
+  return {
+    pages,
+    recipes,
+    pageSeq: seq,
+    pageSwipeAxis: effectivePageSwipeAxis(input.pageSwipeAxis, pages),
+  };
+}
+
 /** The Round poll body (docs/device-api.md, Round payload) without `ota` and `pollSec`. */
 export function deviceRoundConfig(input: {
   rev: number;

@@ -436,8 +436,9 @@ option {
 .round-dial-fillface .round-dial-copy {
   inset: calc(12px * var(--k));
 }
+/* At the sample level the name (ink) and the scene (mute) are over bg; the dots are over the fill. */
 .round-dial-fillface .round-dial-scene {
-  color: color-mix(in srgb, var(--t-ink) 80%, var(--t-level-fill));
+  color: var(--t-scene);
 }
 .round-dial-fillface .round-dial-dots i {
   background: color-mix(in srgb, var(--t-ink) 42%, var(--t-level-fill));

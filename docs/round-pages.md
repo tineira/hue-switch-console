@@ -498,7 +498,7 @@ Limits the server validates:
 | Pages per Round | 1–6 | Dots + NVS + wall use |
 | Name | 1–12 characters | Disc width at size 2 |
 | Theme | id from the closed set | Predictable RGB565 |
-| Face | `classic` or `fill`; missing = `classic` | Two faces the firmware draws |
+| Face | `classic` or `fill` (anything else: 400); a save without it keeps the page's face, a new page is `classic` | Two faces the firmware draws |
 | Gestures | tap and double always ready; recipe optional | Empty = no-op; no extra checkbox |
 | Recipes | ≤ 12 (6×2) | Fits NVS; firmware can keep `kMaxRecipes` at 16 or lower it |
 | Scenes per list | 1–8 | Usable cycle on the wall; JSON/NVS |

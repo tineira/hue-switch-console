@@ -3,11 +3,10 @@ import {
   decideSwitchProduct,
   DEFAULT_SCREEN_TIMEOUT_SEC,
   dimsEqual,
-  effectivePageSwipeAxis,
   groupsEqual,
   inferPageGroup,
   normalizePageFace,
-  normalizePageName,
+  planRoundWrite,
   recipeToC1,
   resolvePageGroup,
   withSceneNames,
@@ -965,17 +964,6 @@ async function insertRoundRecipe(switchId: string, recipe: RoundRecipe) {
   `;
 }
 
-function nextPageSeqFromIds(ids: string[], current: number): number {
-  let maxN = current - 1;
-  for (const id of ids) {
-    const match = /^p([1-9][0-9]*)$/.exec(id);
-    if (!match) continue;
-    const n = Number(match[1]);
-    if (n > maxN) maxN = n;
-  }
-  return maxN + 1;
-}
-
 export async function replaceRoundConfig(
   sw: SwitchRow,
   input: {
@@ -987,33 +975,16 @@ export async function replaceRoundConfig(
   },
 ) {
   const existing = await listPages(sw.id);
-  const existingIds = new Set(existing.map((page) => page.id));
-  let seq = nextPageSeqFromIds(
-    [...existingIds, ...input.pages.map((page) => page.id)],
-    sw.page_seq,
-  );
-  const idMap = new Map<string, string>();
-  const finalPages: SwitchPage[] = [];
-  for (const [index, page] of input.pages.entries()) {
-    let id = page.id;
-    if (!id || !existingIds.has(id)) {
-      id = `p${seq}`;
-      seq += 1;
-      if (page.id) idMap.set(page.id, id);
-    }
-    idMap.set(id, id);
-    finalPages.push({
-      ...page,
-      id,
-      sortOrder: index,
-      name: normalizePageName(page.name),
-    });
-  }
-
-  const finalRecipes: RoundRecipe[] = input.recipes.map((recipe) => ({
-    ...recipe,
-    pageId: idMap.get(recipe.pageId) ?? recipe.pageId,
-  }));
+  const plan = planRoundWrite({
+    existingIds: existing.map((page) => page.id),
+    pageSeq: sw.page_seq,
+    pageSwipeAxis: input.pageSwipeAxis,
+    pages: input.pages,
+    recipes: input.recipes,
+  });
+  const finalPages = plan.pages;
+  const finalRecipes = plan.recipes;
+  const seq = plan.pageSeq;
 
   const named = withSceneNames(finalRecipes, input.snapshot);
   const withDim = finalPages.map((page) =>
@@ -1030,7 +1001,7 @@ export async function replaceRoundConfig(
       )
       values (
         ${sw.id}, ${page.id}, ${page.name}, ${page.sortOrder}, ${page.theme},
-        ${normalizePageFace(page.face)},
+        ${page.face},
         ${page.group?.rtype ?? null}, ${page.group?.rid ?? null},
         ${page.group?.groupedLightRid ?? null}, ${dimJson(page.dim)}::jsonb
       )
@@ -1041,7 +1012,7 @@ export async function replaceRoundConfig(
   }
   const rows = await sql()`
     update switches
-    set page_swipe_axis = ${effectivePageSwipeAxis(input.pageSwipeAxis, withDim)},
+    set page_swipe_axis = ${plan.pageSwipeAxis},
         screen_timeout_sec = ${input.screenTimeoutSec},
         page_seq = ${seq},
         rev = rev + 1,

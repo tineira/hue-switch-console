@@ -1,8 +1,11 @@
 import { roundThemeById, type RoundTheme } from "@/lib/round-themes";
 import type { PageFace } from "@/lib/types";
 
-/** Sample light level the Fill preview rises to. */
-const FILL_SAMPLE_LEVEL = 60;
+/**
+ * Sample light level the Fill preview rises to: low enough that the name and scene
+ * line sit clearly over the background, with the dots over the fill.
+ */
+const FILL_SAMPLE_LEVEL = 40;
 
 export function RoundDial({
   theme,
@@ -41,6 +44,7 @@ export function RoundDial({
           ["--t-ink" as string]: ink,
           ["--t-fill" as string]: palette.bg,
           ["--t-level-fill" as string]: palette.fillOn,
+          ["--t-scene" as string]: palette.mute,
           ["--level" as string]: `${on ? FILL_SAMPLE_LEVEL : 0}%`,
           ["--k" as string]: size / 104,
         }}

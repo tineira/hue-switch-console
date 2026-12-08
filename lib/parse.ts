@@ -24,6 +24,7 @@ import {
   isRoundEvent,
   isScreenTimeoutSec,
   normalizePageName,
+  type ParsedRoundPage,
 } from "@/lib/pages";
 import { isRoundThemeId, normalizeRoundTheme } from "@/lib/round-themes";
 
@@ -243,9 +244,22 @@ function parsePageGroup(raw: unknown): PageGroup | null | undefined {
   return { rtype, rid, groupedLightRid };
 }
 
-export function parseRoundPages(raw: unknown): SwitchPage[] | null {
+/** The pages PUT's error for a `face` that is neither classic nor fill, or null. */
+export function roundPageFaceError(raw: unknown): string | null {
   if (!Array.isArray(raw)) return null;
-  const pages: SwitchPage[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const face = (item as Record<string, unknown>).face;
+    if (face === undefined || face === null || isPageFace(face)) continue;
+    return `face must be "classic" or "fill"`;
+  }
+  return null;
+}
+
+/** Pages from a PUT. A page without `face` leaves it out (prepareRoundSave keeps the stored one). */
+export function parseRoundPages(raw: unknown): ParsedRoundPage[] | null {
+  if (!Array.isArray(raw)) return null;
+  const pages: ParsedRoundPage[] = [];
   for (const [index, item] of raw.entries()) {
     if (!item || typeof item !== "object") return null;
     const row = item as Record<string, unknown>;
@@ -256,9 +270,9 @@ export function parseRoundPages(raw: unknown): SwitchPage[] | null {
     const themeRaw = asString(row.theme) ?? "ember";
     const theme = isRoundThemeId(themeRaw) ? themeRaw : null;
     if (!theme) return null;
-    // Missing = classic; anything else but a known face is refused.
-    const face = row.face === undefined || row.face === null ? "classic" : row.face;
-    if (!isPageFace(face)) return null;
+    // Missing = keep the stored face; anything else but a known face is refused.
+    const face = row.face === undefined || row.face === null ? undefined : row.face;
+    if (face !== undefined && !isPageFace(face)) return null;
     const group = parsePageGroup(row.group);
     if (group === undefined) return null;
     pages.push({
@@ -266,7 +280,7 @@ export function parseRoundPages(raw: unknown): SwitchPage[] | null {
       name,
       sortOrder: index,
       theme: normalizeRoundTheme(theme),
-      face,
+      ...(face ? { face } : {}),
       group,
       dim: null,
     });

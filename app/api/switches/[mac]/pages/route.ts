@@ -18,10 +18,11 @@ import {
   parseRoundPages,
   parseRoundRecipes,
   parseScreenTimeoutSec,
+  roundPageFaceError,
 } from "@/lib/parse";
 import {
   DEFAULT_SCREEN_TIMEOUT_SEC,
-  effectivePageSwipeAxis,
+  prepareRoundSave,
   validateRoundConfig,
   withSceneNames,
 } from "@/lib/pages";
@@ -102,13 +103,13 @@ export async function PUT(
     return jsonError(400, "screenTimeoutSec must be 0 or 10–600");
   }
   const screenTimeoutSec = parsedTimeout ?? DEFAULT_SCREEN_TIMEOUT_SEC;
-  const pages = parseRoundPages(raw.pages);
+  const faceError = roundPageFaceError(raw.pages);
+  if (faceError) return jsonError(400, "validation_error", { details: faceError });
+  const parsedPages = parseRoundPages(raw.pages);
   const recipes = parseRoundRecipes(raw.recipes);
-  if (!pages || !recipes) {
+  if (!parsedPages || !recipes) {
     return jsonError(400, "pages[] and recipes[] are required");
   }
-  // A Fill page dims with a vertical drag, so the switch swipes left and right.
-  const pageSwipeAxis = effectivePageSwipeAxis(requestedAxis, pages);
 
   try {
     const sw = await getSwitchByMac(user.id, mac);
@@ -121,6 +122,12 @@ export async function PUT(
     if (!snapshot) {
       return jsonError(400, "no topology snapshot for this bridge");
     }
+    // A page without face keeps its stored one; a Fill page makes the swipe horizontal.
+    const { pages, pageSwipeAxis } = prepareRoundSave({
+      requestedAxis,
+      pages: parsedPages,
+      existingPages: await listPages(sw.id),
+    });
     const invalid = validateRoundConfig(pages, recipes, snapshot);
     if (invalid) return jsonError(400, "validation_error", { details: invalid });
 

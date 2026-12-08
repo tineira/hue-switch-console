@@ -68,6 +68,9 @@ const FACES: { face: PageFace; label: string }[] = [
   { face: "fill", label: "Fill" },
 ];
 
+const FILL_FIRMWARE_NOTE =
+  "Fill needs firmware 0.8.0 or later; older switches show this page as Classic.";
+
 const FILL_AXIS_REASON =
   "Fill pages use up and down to dim, so pages change with a left or right swipe.";
 
@@ -448,6 +451,12 @@ export function RoundPagesEditor({
                   ))}
                 </div>
               </div>
+              {page.face === "fill" ? (
+                <p className="text-xs text-pretty text-muted">
+                  {FILL_FIRMWARE_NOTE}{" "}
+                  {dim ? "Up and down dims the page's dimmer." : "This page has no dimmer, so up and down does nothing."}
+                </p>
+              ) : null}
               <button
                 type="button"
                 onClick={() => setThemeOpen((open) => !open)}

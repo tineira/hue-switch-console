@@ -96,9 +96,8 @@ alter table pages add column if not exists group_rid text;
 alter table pages add column if not exists grouped_light_rid text;
 alter table pages add column if not exists dim jsonb;
 -- Page face (docs/round-pages.md, Page face): classic or fill.
-alter table pages add column if not exists face text not null default 'classic';
-alter table pages drop constraint if exists pages_face_check;
-alter table pages add constraint pages_face_check check (face in ('classic', 'fill'));
+-- The check is created once, with the column (no drop and re-add on each start).
+alter table pages add column if not exists face text not null default 'classic' check (face in ('classic', 'fill'));
 -- Leftover from the old dimTarget (the ring target lives in dim); never read.
 alter table pages drop column if exists dim_target_rtype;
 alter table pages drop column if exists dim_target_rid;
