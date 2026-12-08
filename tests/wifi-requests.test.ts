@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { referenceOpen, subtle, switchKeys } from "./wifi-reference-opener";
-import { submitNetwork, submitReenter } from "@/lib/wifi-actions";
+import { CANT_SEAL, submitNetwork, submitReenter } from "@/lib/wifi-actions";
 import {
   blockSwitch,
   cancelChange,
@@ -81,6 +81,10 @@ function homeSwitch(mac: string, extra: Partial<HomeSwitch>): HomeSwitch {
 
 let switches: HomeSwitch[] = [];
 
+function home(list: HomeSwitch[] = switches, bridgeid = BRIDGE) {
+  return { bridgeid, switches: list };
+}
+
 beforeEach(async () => {
   sent = [];
   keys = { aabbccddee01: await switchKeys(), aabbccddee02: await switchKeys() };
@@ -135,7 +139,7 @@ async function checkAll(expectations: { role: string; ssid: string }) {
 
 describe("Wi-Fi requests carry the password only inside sealed", () => {
   it("adds a network: seals for usable keys only, SSID sent as sealed", async () => {
-    const outcome = await submitNetwork(BRIDGE, { kind: "add", role: "secondary" }, "Casa-Arriba", PASSWORD, switches, undefined, subtle);
+    const outcome = await submitNetwork(BRIDGE, { kind: "add", role: "secondary" }, "Casa-Arriba", PASSWORD, home(), undefined, subtle);
     expect(outcome.ok).toBe(true);
     expect(sent).toHaveLength(1);
     expect(sent[0].method).toBe("POST");
@@ -150,14 +154,14 @@ describe("Wi-Fi requests carry the password only inside sealed", () => {
 
   it("prepares a change with a new curly-apostrophe SSID", async () => {
     const ssid = "Tomas’s Casa";
-    const outcome = await submitNetwork(BRIDGE, { kind: "change", role: "primary" }, ssid, PASSWORD, switches, undefined, subtle);
+    const outcome = await submitNetwork(BRIDGE, { kind: "change", role: "primary" }, ssid, PASSWORD, home(), undefined, subtle);
     expect(outcome.ok).toBe(true);
     expect(JSON.parse(sent[0].body!).ssid).toBe(ssid);
     await checkAll({ role: "primary", ssid });
   });
 
   it("replaces the backup", async () => {
-    const outcome = await submitNetwork(BRIDGE, { kind: "replace", role: "backup" }, "Phone", PASSWORD, switches, undefined, subtle);
+    const outcome = await submitNetwork(BRIDGE, { kind: "replace", role: "backup" }, "Phone", PASSWORD, home(), undefined, subtle);
     expect(outcome.ok).toBe(true);
     expect(sent[0].method).toBe("PUT");
     expect(sent[0].url).toBe(`/api/bridges/${BRIDGE}/networks/backup`);
@@ -165,7 +169,7 @@ describe("Wi-Fi requests carry the password only inside sealed", () => {
   });
 
   it("re-enters a password for one item, with that item's role and SSID", async () => {
-    const outcome = await submitReenter(BRIDGE, { id: "c7", role: "backup", ssid: "Tomas’s iPhone" }, PASSWORD, switches.slice(1, 2), undefined, subtle);
+    const outcome = await submitReenter(BRIDGE, { id: "c7", role: "backup", ssid: "Tomas’s iPhone" }, PASSWORD, home(), ["aabbccddee02"], undefined, subtle);
     expect(outcome.ok).toBe(true);
     expect(sent[0].url).toBe(`/api/bridges/${BRIDGE}/networks/c7/seals`);
     expect(Object.keys(JSON.parse(sent[0].body!).seals)).toEqual(["aabbccddee02"]);
@@ -173,21 +177,77 @@ describe("Wi-Fi requests carry the password only inside sealed", () => {
   });
 
   it("sends nothing for a bad password or when no switch can take it", async () => {
-    expect((await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", "x".repeat(65), switches, undefined, subtle)).ok).toBe(false);
-    expect((await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", "short", switches, undefined, subtle)).ok).toBe(false);
-    expect((await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "", PASSWORD, switches, undefined, subtle)).ok).toBe(false);
-    expect((await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, switches.slice(2), undefined, subtle)).ok).toBe(false);
+    expect((await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", "x".repeat(65), home(), undefined, subtle)).ok).toBe(false);
+    expect((await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", "short", home(), undefined, subtle)).ok).toBe(false);
+    expect((await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "", PASSWORD, home(), undefined, subtle)).ok).toBe(false);
+    expect((await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, home(switches.slice(2)), undefined, subtle)).ok).toBe(false);
     expect(sent).toHaveLength(0);
   });
 
   it("sends nothing when the form changed while sealing", async () => {
     let epoch = 0;
     const started = epoch;
-    const pending = submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, switches, () => epoch === started, subtle);
+    const pending = submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, home(), () => epoch === started, subtle);
     epoch++; // the person edits the form, or leaves the page, while the seal runs
     expect(await pending).toEqual({ ok: false, stale: true });
-    const reenter = submitReenter(BRIDGE, { id: "c7", role: "backup", ssid: "Phone" }, PASSWORD, switches, () => false, subtle);
+    const reenter = submitReenter(BRIDGE, { id: "c7", role: "backup", ssid: "Phone" }, PASSWORD, home(), ["aabbccddee02"], () => false, subtle);
     expect(await reenter).toEqual({ ok: false, stale: true });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("leaves out a switch whose key can't be sealed to, names it, and still sends the others", async () => {
+    // 32 zero bytes: a low-order X25519 point, whose shared secret is all zero.
+    const lowOrder = homeSwitch("aabbccddee07", { label: "Hall", wifi_pk: "A".repeat(43) });
+    const outcome = await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, home([...switches, lowOrder]), undefined, subtle);
+    expect(outcome).toMatchObject({ ok: true, sealedFor: 2, unusable: ["Hall"] });
+    expect(Object.keys(JSON.parse(sent[0].body!).seals).sort()).toEqual(["aabbccddee01", "aabbccddee02"]);
+    await checkAll({ role: "backup", ssid: "Phone" });
+  });
+
+  it("sends nothing when every key is unusable", async () => {
+    const lowOrder = homeSwitch("aabbccddee07", { wifi_pk: "A".repeat(43) });
+    const outcome = await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, home([lowOrder]), undefined, subtle);
+    expect(outcome.ok).toBe(false);
+    expect("problem" in outcome && outcome.problem).toContain("can't be used");
+    expect(sent).toHaveLength(0);
+  });
+
+  it("says the browser can't seal when there is no crypto.subtle (plain http), and sends nothing", async () => {
+    vi.stubGlobal("crypto", { getRandomValues: (a: Uint8Array) => a });
+    const outcome = await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, home());
+    expect(outcome).toEqual({ ok: false, problem: CANT_SEAL });
+    const reenter = await submitReenter(BRIDGE, { id: "c7", role: "backup", ssid: "Phone" }, PASSWORD, home(), ["aabbccddee02"]);
+    expect(reenter).toEqual({ ok: false, problem: CANT_SEAL });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("says the browser can't seal without X25519, and sends nothing", async () => {
+    const noX25519 = { ...subtle, generateKey: async () => { throw new Error("NotSupportedError"); } } as unknown as SubtleCrypto;
+    const outcome = await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, home(), undefined, noX25519);
+    expect(outcome).toEqual({ ok: false, problem: CANT_SEAL });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("turns any other sealing failure into a message, and sends nothing", async () => {
+    let calls = 0;
+    const flaky = new Proxy(subtle, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop) as unknown;
+        if (prop === "encrypt") return async () => { throw new Error("boom"); };
+        if (prop === "generateKey") calls++;
+        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const outcome = await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, home(), undefined, flaky);
+    expect(outcome.ok).toBe(false);
+    expect("problem" in outcome && outcome.problem).toContain("Nothing was sent");
+    expect(calls).toBeGreaterThan(0);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("refuses data that belongs to another Bridge", async () => {
+    const outcome = await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, home(switches, "0017880000000000"), undefined, subtle);
+    expect(outcome.ok).toBe(false);
     expect(sent).toHaveLength(0);
   });
 

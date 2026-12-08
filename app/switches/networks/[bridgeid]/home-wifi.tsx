@@ -10,6 +10,7 @@ import { submitNetwork, submitReenter, type NetworkForm, type SubmitOutcome } fr
 import {
   cancelChange,
   finishChange,
+  getHomeNetworks,
   removeNetwork,
   syncHomeNetworks,
   wifiErrorText,
@@ -38,7 +39,8 @@ import {
 } from "@/lib/wifi-home";
 
 type Panel =
-  | { kind: "form"; form: NetworkForm }
+  /** `ssids`: the role's current SSIDs when the form opened; the SSID stays fixed while it is open. */
+  | { kind: "form"; form: NetworkForm; ssids: string[] }
   | { kind: "reenter"; id: string; role: WifiRole; ssid: string; macs: string[] }
   | { kind: "progress"; role: WifiRole }
   | { kind: "remove"; role: WifiRole }
@@ -72,10 +74,13 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
   // so a slow poll never paints over the result of a change.
   const loadSeq = useRef(0);
   const alive = useRef(true);
+  // Fast polling (`sync`, a write) only once a switch on this Bridge can use home networks:
+  // for a home of old firmware, opening the page only reads.
+  const fastPoll = useRef(false);
 
   async function load(): Promise<void> {
     const seq = ++loadSeq.current;
-    const result = await syncHomeNetworks(bridgeid);
+    const result = fastPoll.current ? await syncHomeNetworks(bridgeid) : await getHomeNetworks(bridgeid);
     if (!alive.current || seq !== loadSeq.current) return;
     if (!result.ok) {
       setLoadError(wifiErrorText(result, "Couldn't load this home's Wi-Fi networks"));
@@ -83,6 +88,10 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
     }
     setLoadError(null);
     setHome(result.data);
+    const capable = result.data.switches.some((item) => item.wifi_capable);
+    const startFast = capable && !fastPoll.current;
+    fastPoll.current = capable;
+    if (startFast) void load();
     setLastNext((known) => {
       const merged = { ...known };
       for (const role of ROLES) {
@@ -120,7 +129,7 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
     setPanel(next);
   }
 
-  async function simple(action: () => Promise<WifiResult<unknown>>, failed: string, done: string, after?: () => void) {
+  async function simple<T>(action: () => Promise<WifiResult<T>>, failed: string, done: string, after?: (data: T) => void) {
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -141,7 +150,7 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
       return;
     }
     setNotice(done);
-    after?.();
+    after?.(result.data);
     await load();
   }
 
@@ -155,12 +164,14 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
 
   async function sendForm(form: NetworkForm, ssid: string, password: string, isCurrent: () => boolean) {
     if (!home) return "This page hasn't loaded yet.";
-    const outcome = await submitNetwork(bridgeid, form, ssid, password, home.switches, isCurrent);
+    const outcome = await submitNetwork(bridgeid, form, ssid, password, home, isCurrent);
     const problem = outcomeError(outcome);
     if (problem || !outcome.ok || !alive.current) return problem;
     const what =
       form.kind === "change" ? `The new password for ${ssid}` : form.kind === "replace" ? `The backup network ${ssid}` : `${ssid}`;
-    setNotice(`${what} was sealed for ${outcome.sealedFor} ${outcome.sealedFor === 1 ? "switch" : "switches"} and is on its way.`);
+    setNotice(
+      `${what} was sealed for ${plural(outcome.sealedFor, "switch", "switches")} and is on its way.${unusableNote(outcome.unusable)}`,
+    );
     if (form.kind === "change") {
       setRouterChanged((known) => ({ ...known, [form.role]: undefined }));
       setPanel({ kind: "progress", role: form.role });
@@ -173,11 +184,10 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
 
   async function sendReenter(item: { id: string; role: WifiRole; ssid: string }, macs: string[], password: string, isCurrent: () => boolean) {
     if (!home) return "This page hasn't loaded yet.";
-    const switches = home.switches.filter((sw) => macs.includes(sw.mac));
-    const outcome = await submitReenter(bridgeid, item, password, switches, isCurrent);
+    const outcome = await submitReenter(bridgeid, item, password, home, macs, isCurrent);
     const problem = outcomeError(outcome);
     if (problem || !outcome.ok || !alive.current) return problem;
-    setNotice(`The password for ${item.ssid} was sealed again for ${outcome.sealedFor} ${outcome.sealedFor === 1 ? "switch" : "switches"}.`);
+    setNotice(`The password for ${item.ssid} was sealed again for ${plural(outcome.sealedFor, "switch", "switches")}.${unusableNote(outcome.unusable)}`);
     setPanel(null);
     void load();
     return null;
@@ -281,14 +291,16 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
 
   let body: ReactNode;
   if (panel?.kind === "form") {
-    const { form } = panel;
-    const current = home.roles[form.role].current[0]?.ssid ?? "";
+    const { form, ssids } = panel;
+    const current = ssids[0] ?? "";
     body = (
       <section className="max-w-2xl rounded-xl border border-line bg-cream p-5">
         <WifiNetworkForm
           heading={
             form.kind === "change"
-              ? `Change the password of ${current}`
+              ? ssids.length > 1
+                ? `Change the ${ROLE_LABEL[form.role].toLowerCase()} network's password`
+                : `Change the password of ${current}`
               : form.kind === "replace"
                 ? "Replace the backup network"
                 : `Add a ${ROLE_LABEL[form.role].toLowerCase()} network`
@@ -309,7 +321,8 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
               <p>{ROLE_HELP[form.role]}</p>
             )
           }
-          ssid={form.kind === "change" ? current : (home.roles[form.role].current[0]?.ssid ?? "")}
+          ssid={current}
+          ssidChoices={form.kind === "change" && ssids.length > 1 ? ssids : undefined}
           ssidEditable={form.kind !== "change"}
           newSsidOption={form.kind === "change"}
           submitLabel={`Send to ${plural(targets.length, "switch", "switches")}`}
@@ -337,6 +350,7 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
           ssid={panel.ssid}
           ssidEditable={false}
           newSsidOption={false}
+          confirmPassword
           submitLabel={`Send to ${plural(usable, "switch", "switches")}`}
           canSubmit={usable > 0 && !busy}
           onSubmit={(_ssid, password, isCurrent) => sendReenter(item, panel.macs, password, isCurrent)}
@@ -360,7 +374,20 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
           setLastNext((known) => ({ ...known, [role]: undefined }));
           setPanel(null);
         })}
-        onFinish={() => simple(() => finishChange(bridgeid, role), "Couldn't finish the change", "Finished: the new password is now the current one.")}
+        onFinish={() =>
+          simple(() => finishChange(bridgeid, role), "Couldn't finish the change", "Finished: the new password is now the current one.", (data) => {
+            const stragglers = (data.not_moved ?? []).map((mac) => {
+              const item = home.switches.find((sw) => sw.mac === mac);
+              return item ? switchName(item) : mac;
+            });
+            if (stragglers.length > 0) {
+              setNotice(
+                `Finished: the new password is now the current one. ${stragglers.join(", ")} ${stragglers.length === 1 ? "hasn't" : "haven't"} moved yet: ${stragglers.length === 1 ? "it keeps" : "they keep"} the old password until ${stragglers.length === 1 ? "it joins" : "they join"} the new one.`,
+              );
+            }
+          })
+        }
+        onReenter={(group) => open({ kind: "reenter", id: group.id, role: group.role, ssid: group.ssid, macs: group.switches.map((sw) => sw.mac) })}
         onSendLate={() => {
           if (!next) return;
           open({ kind: "reenter", id: next.id, role, ssid: next.ssid, macs: lateForChange(home, next).map((sw) => sw.mac) });
@@ -375,6 +402,7 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
         latest={latest}
         busy={busy}
         removing={panel?.kind === "remove" ? panel.role : null}
+        routerChanged={routerChanged}
         onOpen={open}
         onRemove={(role) =>
           simple(() => removeNetwork(bridgeid, role), `Couldn't remove the ${role} network`, `The ${role} network was removed from every switch.`, () => setPanel(null))
@@ -404,6 +432,7 @@ function Overview({
   latest,
   busy,
   removing,
+  routerChanged,
   onOpen,
   onRemove,
   onCancelChange,
@@ -412,6 +441,7 @@ function Overview({
   latest: { round: string; simple: string };
   busy: boolean;
   removing: WifiRole | null;
+  routerChanged: Partial<Record<WifiRole, string>>;
   onOpen: (panel: Panel) => void;
   onRemove: (role: WifiRole) => void;
   onCancelChange: (role: WifiRole) => void;
@@ -494,6 +524,7 @@ function Overview({
             canSend={targets.length > 0}
             busy={busy}
             removing={removing === role}
+            routerChanged={routerChanged[role]}
             onOpen={onOpen}
             onRemove={() => onRemove(role)}
             onCancelChange={() => onCancelChange(role)}
@@ -514,6 +545,7 @@ function NetworkCard({
   canSend,
   busy,
   removing,
+  routerChanged,
   onOpen,
   onRemove,
   onCancelChange,
@@ -523,6 +555,8 @@ function NetworkCard({
   canSend: boolean;
   busy: boolean;
   removing: boolean;
+  /** The prepared change's id once the owner said they changed the router: no Cancel then. */
+  routerChanged: string | undefined;
   onOpen: (panel: Panel) => void;
   onRemove: () => void;
   onCancelChange: () => void;
@@ -601,7 +635,7 @@ function NetworkCard({
               <button type="button" className={PRIMARY_BUTTON} onClick={() => onOpen({ kind: "progress", role })}>
                 View progress
               </button>
-              {next.can_cancel ? (
+              {next.can_cancel && routerChanged !== next.id ? (
                 <button type="button" disabled={busy} className={SECONDARY_BUTTON} onClick={onCancelChange}>
                   Cancel the change
                 </button>
@@ -615,7 +649,11 @@ function NetworkCard({
                 title={noRelease ?? undefined}
                 className={PRIMARY_BUTTON}
                 onClick={() =>
-                  onOpen({ kind: "form", form: role === "backup" ? { kind: "replace", role } : { kind: "change", role } })
+                  onOpen({
+                    kind: "form",
+                    form: role === "backup" ? { kind: "replace", role } : { kind: "change", role },
+                    ssids: current.map((group) => group.ssid),
+                  })
                 }
               >
                 {role === "backup" ? "Replace" : "Prepare a password change"}
@@ -632,7 +670,7 @@ function NetworkCard({
               disabled={!canSend}
               title={noRelease ?? undefined}
               className={PRIMARY_BUTTON}
-              onClick={() => onOpen({ kind: "form", form: { kind: "add", role } })}
+              onClick={() => onOpen({ kind: "form", form: { kind: "add", role }, ssids: [] })}
             >
               {role === "backup" ? "Add a backup network" : "Add a secondary network"}
             </button>
@@ -678,8 +716,8 @@ function SwitchesTable({ home, latest }: { home: HomeNetworks; latest: { round: 
                   <OnNowChip item={item} />
                 </td>
                 <td className={`px-3 py-2 ${item.wifi_capable ? "" : "text-warn"}`}>{networksCell(home, item, nexts, latest)}</td>
-                <td className={`px-4 py-2 ${keyAlert(item) && keyAlert(item) !== "unconfirmed" ? "text-danger" : "text-muted"}`}>
-                  {keyAlert(item) === "unusual" || keyAlert(item) === "firmware" ? (
+                <td className={`px-4 py-2 ${keyAlert(item) ? "text-danger" : "text-muted"}`}>
+                  {keyAlert(item) && keyAlert(item) !== "blocked" ? (
                     <Link href={`/switches/${item.mac}`} className="underline underline-offset-2">
                       {keyText(item)}
                     </Link>
@@ -738,12 +776,17 @@ function alertLine(item: HomeSwitch): string {
     case "firmware":
       return "it checked in with older firmware than before. It gets no Wi-Fi changes until this clears.";
     case "unconfirmed":
-      return "its Wi-Fi key isn't confirmed yet, so nothing is sealed for it.";
+      return "it reported a Wi-Fi key the console hasn't confirmed. It gets no Wi-Fi changes until you choose.";
     case "blocked":
       return "blocked. It gets no Wi-Fi changes until it is set up again over USB.";
     default:
       return "";
   }
+}
+
+function unusableNote(names: string[]): string {
+  if (names.length === 0) return "";
+  return ` ${names.join(", ")} got nothing: ${names.length === 1 ? "its Wi-Fi key can't" : "their Wi-Fi keys can't"} be used. Confirm ${names.length === 1 ? "it" : "them"} with Setup over USB.`;
 }
 
 function plural(count: number, one: string, many: string): string {

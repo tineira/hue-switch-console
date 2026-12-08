@@ -3,7 +3,17 @@
 import { useState } from "react";
 import { DANGER_BUTTON, PRIMARY_BUTTON, SECONDARY_BUTTON } from "@/app/switches/wifi-network-form";
 import type { HomeNetworks, RoleNext, WifiRole } from "@/lib/wifi-api";
-import { ROLE_LABEL, changeStage, changeStateOf, lateForChange, switchName } from "@/lib/wifi-home";
+import {
+  ROLE_LABEL,
+  SKIP_TEXT,
+  changeStage,
+  changeStateOf,
+  lateForChange,
+  reenterGroups,
+  sealTargets,
+  switchName,
+  wasPromoted,
+} from "@/lib/wifi-home";
 
 const STEPS = ["New password", "Send to switches", "Change your router", "Switches move"];
 
@@ -26,6 +36,7 @@ export function ChangeProgress({
   onCancel,
   onFinish,
   onSendLate,
+  onReenter,
   onBack,
 }: {
   home: HomeNetworks;
@@ -40,6 +51,7 @@ export function ChangeProgress({
   onCancel: () => void;
   onFinish: () => void;
   onSendLate: () => void;
+  onReenter: (group: ReturnType<typeof reenterGroups>[number]) => void;
   onBack: () => void;
 }) {
   const [askFinish, setAskFinish] = useState(false);
@@ -50,16 +62,21 @@ export function ChangeProgress({
   };
 
   if (!next) {
+    const promoted = lastKnown !== null && wasPromoted(home, lastKnown.id);
     return (
       <section className="flex flex-col gap-3 rounded-xl border border-line bg-cream p-5">
-        <h2 className="flex items-center gap-2 text-lg font-medium text-ok">
-          <CheckIcon />
-          {lastKnown ? `Done: ${lastKnown.ssid} is now the ${ROLE_LABEL[role].toLowerCase()} network` : "No change is prepared"}
-        </h2>
+        {promoted && lastKnown ? (
+          <h2 className="flex items-center gap-2 text-lg font-medium text-ok">
+            <CheckIcon />
+            Done: the new password of {lastKnown.ssid} is now the current one
+          </h2>
+        ) : (
+          <h2 className="text-lg font-medium">This change is no longer prepared</h2>
+        )}
         <p className="text-sm text-muted">
-          {lastKnown
+          {promoted
             ? "Each switch erases the old password once it has joined the new one. Switches that join this home later get the new one in Setup."
-            : `There is no prepared change for the ${ROLE_LABEL[role].toLowerCase()} network.`}
+            : `There is no prepared change for the ${ROLE_LABEL[role].toLowerCase()} network now: it was cancelled or finished. The networks page shows what each switch has.`}
         </p>
         <div>
           <button type="button" className={PRIMARY_BUTTON} onClick={onBack}>
@@ -70,7 +87,10 @@ export function ChangeProgress({
     );
   }
 
-  const stage = changeStage(next, routerChanged);
+  const failed = reenterGroups(home).filter((group) => group.role === role);
+  const stage = changeStage(next, routerChanged, failed.length > 0);
+  const left = sealTargets(home.switches).left;
+  const canCancel = next.can_cancel && !routerChanged;
   const at = stage === "sending" ? 1 : stage === "ready" ? 2 : 3;
   const sealed = home.switches.filter((item) => changeStateOf(item, next) !== "none");
   const late = lateForChange(home, next);
@@ -110,14 +130,32 @@ export function ChangeProgress({
         <div className="flex flex-col gap-3">
           <p className="flex items-center gap-2 font-semibold text-ok">
             <CheckIcon />
-            All {next.sealed_for} switches have the new password
+            All {next.sealed_for} switches report they have the new password
           </p>
+          {left.length > 0 ? (
+            <div className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm">
+              <p className="font-medium">
+                {left.length === 1 ? "This switch won't get it" : `These ${left.length} switches won't get it`} and{" "}
+                {left.length === 1 ? "goes" : "go"} offline when the router changes:
+              </p>
+              <ul className="mt-1 flex flex-col gap-0.5">
+                {left.map(({ item, reason }) => (
+                  <li key={item.mac}>
+                    {switchName(item)}: {SKIP_TEXT[reason]}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           <h2 className="text-lg font-medium">Now change it on your router</h2>
           <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm">
             <li>Open your router&apos;s settings and set the new password{next.ssid ? ` for ${next.ssid}` : ""}.</li>
             <li>Come back here. The switches move to the new password by themselves, usually within a minute or two.</li>
           </ol>
-          <p className="text-sm text-muted">No rush: until the router changes, the switches keep using the current password.</p>
+          <p className="text-sm text-muted">
+            No rush: until the router changes, the switches keep using the current password. If a switch still
+            can&apos;t join afterwards, turn on the backup hotspot: it comes back to the console through it.
+          </p>
         </div>
       ) : (
         <div className="flex flex-col gap-3">
@@ -143,6 +181,18 @@ export function ChangeProgress({
           );
         })}
       </ul>
+
+      {failed.map((group) => (
+        <div key={group.id} role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm">
+          <p className="min-w-0 flex-[1_1_280px]">
+            <strong className="font-semibold">{group.switches.map(switchName).join(", ")}</strong>{" "}
+            couldn&apos;t open the password of {group.ssid}. Re-enter it before you change the router.
+          </p>
+          <button type="button" className={SECONDARY_BUTTON} onClick={() => onReenter(group)}>
+            Re-enter the password
+          </button>
+        </div>
+      ))}
 
       {late.length > 0 ? (
         <p className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm">
@@ -177,7 +227,7 @@ export function ChangeProgress({
             </button>
           </div>
         </div>
-      ) : askCancel ? (
+      ) : askCancel && canCancel ? (
         <div role="alertdialog" aria-label="Cancel the change" className="flex flex-col gap-2 rounded-lg border border-danger/30 bg-danger-soft px-3 py-3 text-sm">
           <p>
             <strong className="font-semibold">Cancel the change?</strong> Every switch drops the new
@@ -204,7 +254,7 @@ export function ChangeProgress({
               Finish
             </button>
           ) : null}
-          {next.can_cancel ? (
+          {canCancel ? (
             <button type="button" className={SECONDARY_BUTTON} onClick={() => setAskCancel(true)}>
               Cancel the change
             </button>

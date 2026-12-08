@@ -69,10 +69,17 @@ export function changeStateOf(item: HomeSwitch, next: RoleNext): ChangeState {
 /** The four steps of a prepared change: 1 typed, 2 sending, 3 change the router, 4 moving. */
 export type ChangeStage = "sending" | "ready" | "moving";
 
-export function changeStage(next: RoleNext, routerChanged: boolean): ChangeStage {
+export function changeStage(next: RoleNext, routerChanged: boolean, reenterPending = false): ChangeStage {
   if (next.moved > 0 || routerChanged) return "moving";
+  // A switch that couldn't open its copy holds the "change your router" step.
+  if (reenterPending) return "sending";
   if (next.sealed_for > 0 && next.received >= next.sealed_for) return "ready";
   return "sending";
+}
+
+/** Whether a change that is no longer prepared was promoted: its id is now a current item. */
+export function wasPromoted(home: HomeNetworks, id: string): boolean {
+  return home.switches.some((item) => item.networks.some((network) => network.id === id && !network.next));
 }
 
 /** Switches on the backup network now. */
@@ -83,9 +90,10 @@ export function onBackup(home: HomeNetworks): HomeSwitch[] {
 export type KeyAlert = "blocked" | "unusual" | "firmware" | "unconfirmed" | null;
 
 /**
- * The alert a switch shows. `unusual`: a different or missing key (Block, or confirm with Setup).
- * `firmware`: it checked in with older firmware or without its list after it had a key.
- * `unconfirmed`: its first key arrived without Setup, so nothing is sealed to it yet.
+ * The alert a switch shows. `unusual`: a different key. `firmware`: it checked in with older
+ * firmware, without its key or without its list after it had a key. `unconfirmed`: a pending
+ * key with no conflict. Each but `blocked` is the unusual-key alert with Block and confirm with
+ * Setup (docs: show it when `conflict` is not null or `key` is `pending`).
  */
 export function keyAlert(item: HomeSwitch): KeyAlert {
   if (item.blocked) return "blocked";
@@ -105,7 +113,7 @@ export function keyText(item: HomeSwitch): string {
     case "trusted":
       return "Trusted on first use";
     case "pending":
-      return "Not confirmed";
+      return "Unconfirmed key · review";
     default:
       return "None yet";
   }

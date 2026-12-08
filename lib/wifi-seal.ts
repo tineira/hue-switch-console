@@ -67,9 +67,9 @@ export function wifiPublicKeyBytes(wifiPk: string): Uint8Array<ArrayBuffer> | nu
  * The key fingerprint Setup and the console both show: the first 8 bytes of SHA-256 over the
  * 32 raw key bytes, lowercase hex, four groups of four (`3f9a 0c21 77be 5d04`).
  */
-export async function wifiKeyFingerprint(wifiPk: string, subtle: SubtleCrypto = crypto.subtle): Promise<string | null> {
+export async function wifiKeyFingerprint(wifiPk: string, subtle: SubtleCrypto | null = browserSubtle()): Promise<string | null> {
   const raw = wifiPublicKeyBytes(wifiPk);
-  if (!raw) return null;
+  if (!raw || !subtle) return null;
   const digest = new Uint8Array(await subtle.digest("SHA-256", raw));
   const hex = Array.from(digest.slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
   return hex.match(/.{4}/g)!.join(" ");
@@ -126,11 +126,27 @@ export type SealInput = {
  * Seals one password for one switch: a fresh ephemeral key and nonce every call. Throws
  * `SealError` for bad input (a password over 64 bytes is refused before any crypto).
  */
-export async function sealPassword(input: SealInput, subtle: SubtleCrypto = crypto.subtle): Promise<string> {
+export async function sealPassword(input: SealInput, subtle: SubtleCrypto): Promise<string> {
   return sealWith(input, subtle, async () => ({
-    ephemeral: (await subtle.generateKey({ name: "X25519" }, true, ["deriveBits"])) as CryptoKeyPair,
+    // The private half can't be exported; the public half (epk) always can.
+    ephemeral: (await subtle.generateKey({ name: "X25519" }, false, ["deriveBits"])) as CryptoKeyPair,
     nonce: crypto.getRandomValues(new Uint8Array(NONCE_BYTES)),
   }));
+}
+
+/** The page's WebCrypto, or null: a console served over plain http has no `crypto.subtle`. */
+export function browserSubtle(): SubtleCrypto | null {
+  return globalThis.crypto?.subtle ?? null;
+}
+
+/** Whether this WebCrypto can seal: X25519 key generation is the part older browsers lack. */
+export async function canSeal(subtle: SubtleCrypto): Promise<boolean> {
+  try {
+    await subtle.generateKey({ name: "X25519" }, false, ["deriveBits"]);
+    return typeof globalThis.crypto?.getRandomValues === "function";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -141,7 +157,7 @@ export async function sealPasswordForTestVector(
   input: SealInput,
   ephemeral: CryptoKeyPair,
   nonce: Uint8Array<ArrayBuffer>,
-  subtle: SubtleCrypto = crypto.subtle,
+  subtle: SubtleCrypto,
 ): Promise<string> {
   return sealWith(input, subtle, async () => ({ ephemeral, nonce }));
 }

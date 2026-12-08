@@ -22,11 +22,16 @@ export function wifiNetworksHref(bridgeid: string): string {
 
 /**
  * Each Bridge's Wi-Fi state for the Switches page (`GET …/networks`, which doesn't make the
- * switches poll fast: `/api/switches/sync` already does). A Bridge whose request fails is left
- * out, so the page shows nothing Wi-Fi for it rather than something wrong.
+ * switches poll fast: `/api/switches/sync` already does). When a refresh fails, the Bridge keeps
+ * its last good data (key alerts must not vanish) and is listed in `stale`.
  */
-export function useHomeWifi(bridgeids: string[]): { homes: Record<string, HomeNetworks>; reload: () => void } {
+export function useHomeWifi(bridgeids: string[]): {
+  homes: Record<string, HomeNetworks>;
+  stale: Record<string, boolean>;
+  reload: () => void;
+} {
   const [homes, setHomes] = useState<Record<string, HomeNetworks>>({});
+  const [stale, setStale] = useState<Record<string, boolean>>({});
   const [tick, setTick] = useState(0);
   const key = bridgeids.join(",");
   const seq = useRef(0);
@@ -40,11 +45,20 @@ export function useHomeWifi(bridgeids: string[]): { homes: Record<string, HomeNe
       const results = await Promise.all(ids.map((id) => getHomeNetworks(id)));
       // A newer refresh (or a Bridge list change) won: drop this one.
       if (!alive || mine !== seq.current) return;
-      const next: Record<string, HomeNetworks> = {};
-      results.forEach((result, i) => {
-        if (result.ok && result.data && Array.isArray(result.data.switches)) next[ids[i]] = result.data;
+      const failed: Record<string, boolean> = {};
+      setHomes((previous) => {
+        const next: Record<string, HomeNetworks> = {};
+        results.forEach((result, i) => {
+          const id = ids[i];
+          if (result.ok && result.data && Array.isArray(result.data.switches)) next[id] = result.data;
+          else if (previous[id]) next[id] = previous[id];
+        });
+        return next;
       });
-      setHomes(next);
+      results.forEach((result, i) => {
+        if (!(result.ok && result.data && Array.isArray(result.data.switches))) failed[ids[i]] = true;
+      });
+      setStale(failed);
     }
     void refresh();
     const timer = window.setInterval(refresh, SYNC_REFRESH_MS);
@@ -56,7 +70,7 @@ export function useHomeWifi(bridgeids: string[]): { homes: Record<string, HomeNe
     };
   }, [key, tick]);
 
-  return { homes, reload: () => setTick((value) => value + 1) };
+  return { homes, stale, reload: () => setTick((value) => value + 1) };
 }
 
 export function WifiIcon({ size = 18 }: { size?: number }) {
@@ -117,7 +131,7 @@ export function wifiBadge(item: HomeSwitch | undefined): { text: string; tone: s
   if (!item) return null;
   const alert = keyAlert(item);
   if (alert === "blocked") return { text: "Blocked", tone: "bg-danger-soft text-danger" };
-  if (alert === "unusual" || alert === "firmware") return { text: "New key", tone: "bg-danger-soft text-danger" };
+  if (alert === "unusual" || alert === "firmware" || alert === "unconfirmed") return { text: "New key", tone: "bg-danger-soft text-danger" };
   if (item.net_in_use?.role === "backup") return { text: "Backup", tone: "bg-warn-soft text-warn" };
   if (item.reenter.length > 0) return { text: "Wi-Fi", tone: "bg-warn-soft text-warn" };
   return null;
@@ -148,6 +162,7 @@ export function SwitchWifiPanel({
   bridgeid,
   latest,
   nowMs,
+  stale = false,
   onChanged,
 }: {
   item: HomeSwitch;
@@ -155,6 +170,8 @@ export function SwitchWifiPanel({
   bridgeid: string;
   latest: { round: string; simple: string };
   nowMs: number;
+  /** The last refresh failed: this is the last good data. */
+  stale?: boolean;
   onChanged: () => void;
 }) {
   const alert = keyAlert(item);
@@ -169,6 +186,7 @@ export function SwitchWifiPanel({
   if (shownMac !== item.mac) {
     setShownMac(item.mac);
     setAsk(false);
+    setBusy(false);
     setError(null);
     setBlocked(null);
   }
@@ -231,6 +249,7 @@ export function SwitchWifiPanel({
 
   return (
     <div className="flex flex-col gap-3">
+      {stale ? <p className="text-xs text-warn">Couldn&apos;t refresh the Wi-Fi state: showing what loaded last.</p> : null}
       {blocked ? (
         <p role="status" className="rounded-lg border border-ok/40 bg-ok-soft px-3 py-2 text-sm">
           {blocked}
@@ -296,23 +315,29 @@ export function SwitchWifiPanel({
           )}
         </div>
       ) : alert === "unconfirmed" ? (
-        <div role="status" className="flex flex-col gap-2.5 rounded-lg border border-warn/40 bg-warn-soft px-4 py-3.5 text-sm">
-          <strong className="font-semibold">Wi-Fi key not confirmed</strong>
+        <div role="alert" className="flex flex-col gap-2.5 rounded-lg border border-danger/40 bg-danger-soft px-4 py-3.5 text-sm">
+          <strong className="font-semibold">Unusual: this switch reported a Wi-Fi key the console hasn&apos;t confirmed</strong>
           <p>
-            This switch reported its Wi-Fi key after it was set up, so the console can&apos;t vouch for it and seals no
-            password for it. Plug it into USB and Setup confirms the key.
+            A switch set up with Setup confirms its key by itself. Unless you set this one up some other way, treat it
+            as someone using this switch&apos;s device key, and block it. Until you choose, this switch gets no Wi-Fi
+            changes.
           </p>
-          <KeyPrints current={null} pending={item.pending_fingerprint ?? item.fingerprint} />
+          <KeyPrints current={item.pending_fingerprint ? item.fingerprint : null} pending={item.pending_fingerprint ?? item.fingerprint} />
           {blockConfirm ?? (
             <div className="flex flex-wrap gap-2">
-              <Link href={setupHref} className={SECONDARY_BUTTON}>
-                Confirm with Setup
-              </Link>
-              <button type="button" className="text-sm text-danger underline underline-offset-2" onClick={() => setAsk(true)}>
-                Not my switch: block it
+              <button type="button" className={DANGER_BUTTON} onClick={() => setAsk(true)}>
+                Block this switch
               </button>
+              <Link href={setupHref} className={SECONDARY_BUTTON}>
+                It was me: confirm with Setup
+              </Link>
             </div>
           )}
+          <p className="text-xs text-muted">
+            Block revokes its device key: the switch keeps working with its buttons and the Bridge, but stops syncing
+            with the console until you set it up again over USB. Its settings stay. Confirm with Setup: plug it into
+            USB; Setup reads the key from the board and accepts it only if it matches.
+          </p>
         </div>
       ) : alert === "blocked" ? (
         <div role="status" className="flex flex-col gap-2 rounded-lg border border-danger/40 bg-danger-soft px-4 py-3.5 text-sm">

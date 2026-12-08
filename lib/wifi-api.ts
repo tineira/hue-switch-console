@@ -3,7 +3,7 @@
 // no password leaves the browser outside `sealed`. The types are this client's own reading of the
 // docs; once the console core (TIN-1525) is merged, switch to its exported types where they exist.
 
-import { sealPassword, type WifiRole } from "@/lib/wifi-seal";
+import { SealError, sealPassword, type WifiRole } from "@/lib/wifi-seal";
 
 export type { WifiRole } from "@/lib/wifi-seal";
 
@@ -190,20 +190,28 @@ export type SealTarget = { mac: string; wifi_pk: string };
 /**
  * One sealed copy per switch. Every copy is sealed with this exact role and SSID (the AAD), and
  * the request must carry the same SSID string. The password is only read here, never stored.
+ * A switch whose key can't be sealed to (`SealError`: a malformed or low-order key) is left out
+ * and listed in `unusable`; any other failure throws.
  */
 export async function sealForSwitches(
   targets: SealTarget[],
   role: WifiRole,
   ssid: string,
   password: string,
-  subtle?: SubtleCrypto,
-): Promise<Seals> {
+  subtle: SubtleCrypto,
+): Promise<{ seals: Seals; unusable: string[] }> {
   const seals: Seals = {};
+  const unusable: string[] = [];
   for (const target of targets) {
-    seals[target.mac] = {
-      wifi_pk: target.wifi_pk,
-      sealed: await sealPassword({ wifiPk: target.wifi_pk, mac: target.mac, role, ssid, password }, subtle),
-    };
+    try {
+      seals[target.mac] = {
+        wifi_pk: target.wifi_pk,
+        sealed: await sealPassword({ wifiPk: target.wifi_pk, mac: target.mac, role, ssid, password }, subtle),
+      };
+    } catch (err) {
+      if (!(err instanceof SealError)) throw err;
+      unusable.push(target.mac);
+    }
   }
-  return seals;
+  return { seals, unusable };
 }

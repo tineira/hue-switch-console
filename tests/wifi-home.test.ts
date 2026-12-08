@@ -12,6 +12,7 @@ import {
   reenterGroups,
   sealTargets,
   skipReason,
+  wasPromoted,
 } from "@/lib/wifi-home";
 
 function sw(mac: string, extra: Partial<HomeSwitch> = {}): HomeSwitch {
@@ -81,6 +82,24 @@ describe("a prepared change", () => {
     expect(changeStage({ ...NEXT, received: 3 }, true)).toBe("moving");
     expect(changeStage({ ...NEXT, received: 3, moved: 1, can_cancel: false }, false)).toBe("moving");
     expect(changeStage({ ...NEXT, sealed_for: 0, received: 0 }, false)).toBe("sending");
+  });
+
+  it("holds the router step while a switch couldn't open its copy", () => {
+    const all = { ...NEXT, received: 3 };
+    expect(changeStage(all, false, true)).toBe("sending");
+    expect(changeStage(all, false, false)).toBe("ready");
+    // Once the router changed (or a switch moved), the hold no longer applies.
+    expect(changeStage(all, true, true)).toBe("moving");
+  });
+
+  it("says Done only when the prepared id became a current item", () => {
+    const promoted = sw("000000000001", { networks: [{ id: "c4", role: "primary", next: false, ssid: "Casa", delivered: true }] });
+    const cancelled = sw("000000000002");
+    expect(wasPromoted(home([promoted, cancelled]), "c4")).toBe(true);
+    expect(wasPromoted(home([cancelled]), "c4")).toBe(false);
+    // Still a `next` item: not promoted.
+    const pending = sw("000000000003", { networks: [{ id: "c4", role: "primary", next: true, ssid: "Casa", delivered: true }] });
+    expect(wasPromoted(home([pending]), "c4")).toBe(false);
   });
 
   it("tells each switch's state, and who can still take it", () => {

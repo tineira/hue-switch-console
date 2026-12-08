@@ -332,7 +332,7 @@ export function SwitchesWorkspace({
   );
   const [replacing, setReplacing] = useState(false);
   // Each Bridge's home Wi-Fi state (networks, keys, alerts); empty until it loads or if it fails.
-  const { homes: wifiHomes, reload: reloadWifi } = useHomeWifi(bridges.map((bridge) => bridge.bridgeid));
+  const { homes: wifiHomes, stale: wifiStale, reload: reloadWifi } = useHomeWifi(bridges.map((bridge) => bridge.bridgeid));
   // The switch mac or Bridge id an OTA request is running for.
   const [otaBusy, setOtaBusy] = useState<string | null>(null);
   // The update panel (what changes) and the details row, for the selected switch.
@@ -1205,6 +1205,7 @@ export function SwitchesWorkspace({
                   bridgeid={selected.bridgeid}
                   latest={latestFirmware}
                   nowMs={now}
+                  stale={wifiStale[selected.bridgeid] ?? false}
                   onChanged={reloadWifi}
                 />
               ) : null;
