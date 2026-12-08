@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodeHueValue } from "@/lib/web-setup/devices";
-import { rxLogLine } from "@/lib/web-setup/huecmd";
 import {
   buildHuenetLine,
   decodeWifiPk,
@@ -12,8 +11,11 @@ import {
   hueNet,
   huePub,
   huenetErrorText,
+  huenetRemovalLine,
   parseHuepubAnswer,
+  planNetworkSends,
   wifiKeyFingerprint,
+  type NetForm,
 } from "@/lib/web-setup/huenet";
 import type { BytePort } from "@/lib/web-setup/serial";
 
@@ -49,7 +51,6 @@ describe("buildHuenetLine", () => {
     expect(built).toEqual({
       ok: true,
       line: "HUENET backup Tomas%E2%80%99s%20iPhone s3cret%21pw",
-      removes: false,
     });
   });
 
@@ -77,22 +78,27 @@ describe("buildHuenetLine", () => {
     expect(built.line.length).toBe(306);
   });
 
-  it("leaves out an empty password (open network) and removes the role on an empty SSID", () => {
-    expect(buildHuenetLine("secondary", "Casa", "")).toEqual({
+  it("never makes an open network or a removal by itself", () => {
+    // An empty password is refused unless the person ticked Open network.
+    const empty = buildHuenetLine("secondary", "Casa", "");
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) expect(empty.field).toBe("password");
+    expect(buildHuenetLine("secondary", "Casa", "", { open: true })).toEqual({
       ok: true,
       line: "HUENET secondary Casa",
-      removes: false,
     });
-    expect(buildHuenetLine("backup", "", "")).toEqual({ ok: true, line: "HUENET backup", removes: true });
-  });
-
-  it("refuses a password without a network name", () => {
-    const built = buildHuenetLine("backup", "", "secret12");
-    expect(built.ok).toBe(false);
-    if (!built.ok) {
-      expect(built.field).toBe("password");
-      expect(built.message).not.toContain("secret12");
+    // Open network with a password typed is a contradiction, not a guess.
+    expect(buildHuenetLine("secondary", "Casa", "pw123456", { open: true }).ok).toBe(false);
+    // An empty SSID is refused, whatever the password; removal is its own line.
+    for (const password of ["", "secret12"]) {
+      const built = buildHuenetLine("backup", "", password, { open: password === "" });
+      expect(built.ok).toBe(false);
+      if (!built.ok) {
+        expect(built.field).toBe("ssid");
+        expect(built.message).not.toContain("secret12");
+      }
     }
+    expect(huenetRemovalLine("backup")).toBe("HUENET backup");
   });
 
   it("names the SSID when it is over 32 bytes, counting UTF-8 bytes", () => {
@@ -101,8 +107,8 @@ describe("buildHuenetLine", () => {
     const built = buildHuenetLine("backup", ssid, "pw123456");
     expect(built.ok).toBe(false);
     if (!built.ok) expect(built.field).toBe("ssid");
-    expect(buildHuenetLine("backup", "x".repeat(32), "").ok).toBe(true);
-    expect(buildHuenetLine("backup", "x".repeat(33), "").ok).toBe(false);
+    expect(buildHuenetLine("backup", "x".repeat(32), "", { open: true }).ok).toBe(true);
+    expect(buildHuenetLine("backup", "x".repeat(33), "", { open: true }).ok).toBe(false);
   });
 
   it("names the password when it is over 64 bytes, without showing it", () => {
@@ -118,16 +124,82 @@ describe("buildHuenetLine", () => {
 
   it("checks the encoded line length per field before anything is sent", () => {
     // A smaller buffer stands in for 320: the field whose encoding is longer is named.
-    const longPassword = buildHuenetLine("backup", "Casa", "!".repeat(20), 40);
+    const longPassword = buildHuenetLine("backup", "Casa", "!".repeat(20), { max: 40 });
     expect(longPassword.ok).toBe(false);
     if (!longPassword.ok) {
       expect(longPassword.field).toBe("password");
       expect(longPassword.message).toContain("too long to send");
     }
-    const longSsid = buildHuenetLine("backup", "é".repeat(10), "pw", 40);
+    const longSsid = buildHuenetLine("backup", "é".repeat(10), "pw", { max: 40 });
     expect(longSsid.ok).toBe(false);
     if (!longSsid.ok) expect(longSsid.field).toBe("ssid");
-    expect(buildHuenetLine("backup", "Casa", "pw", 40).ok).toBe(true);
+    expect(buildHuenetLine("backup", "Casa", "pw", { max: 40 }).ok).toBe(true);
+  });
+});
+
+// The Wi-Fi step's send decision (app/setup/more-networks.tsx sends exactly this plan).
+describe("planNetworkSends: what Save to the switch sends", () => {
+  const untouched = (ssid: string): NetForm => ({ skipped: false, ssid, password: "", open: false });
+
+  it("sends nothing for untouched roles, even with the home's names filled in", () => {
+    expect(planNetworkSends({ secondary: untouched("Casa-Arriba"), backup: untouched("Tomas iPhone") })).toEqual({
+      sends: [],
+      errors: {},
+    });
+  });
+
+  it("never sends a prefilled name with an empty password (it would overwrite a stored network)", () => {
+    const plan = planNetworkSends({
+      secondary: untouched("Casa-Arriba"),
+      backup: { skipped: false, ssid: "Tomas iPhone", password: "hotspot1", open: false },
+    });
+    expect(plan.sends.map((s) => s.role)).toEqual(["backup"]);
+    expect(plan.sends[0]).toEqual({ role: "backup", line: "HUENET backup Tomas%20iPhone hotspot1", removes: false });
+  });
+
+  it("sends the open line only when Open network is ticked", () => {
+    const plan = planNetworkSends({
+      secondary: { skipped: false, ssid: "Guest", password: "", open: true },
+      backup: untouched(""),
+    });
+    expect(plan).toEqual({
+      sends: [{ role: "secondary", line: "HUENET secondary Guest", removes: false }],
+      errors: {},
+    });
+  });
+
+  it("sends nothing for a skipped role, even with a password typed", () => {
+    const plan = planNetworkSends({
+      secondary: { skipped: true, ssid: "Casa-Arriba", password: "typed123", open: false },
+      backup: untouched("Tomas iPhone"),
+    });
+    expect(plan.sends).toEqual([]);
+  });
+
+  it("never plans a removal: a cleared name with a password is an error, without one it is untouched", () => {
+    const withPassword = planNetworkSends({
+      secondary: untouched(""),
+      backup: { skipped: false, ssid: "", password: "hotspot1", open: false },
+    });
+    expect(withPassword.sends).toEqual([]);
+    expect(withPassword.errors["backup-ssid"]).toBeDefined();
+    const cleared = planNetworkSends({ secondary: untouched(""), backup: untouched("") });
+    expect(cleared.sends).toEqual([]);
+    expect(cleared.errors).toEqual({});
+  });
+
+  it("checks every role before sending any", () => {
+    const plan = planNetworkSends({
+      secondary: { skipped: false, ssid: "x".repeat(33), password: "pw123456", open: false },
+      backup: { skipped: false, ssid: "Tomas iPhone", password: "hotspot1", open: false },
+    });
+    expect(plan.errors["secondary-ssid"]).toBeDefined();
+    // The form sends nothing while any error stands (more-networks.tsx save()).
+    expect(plan.sends.map((s) => s.role)).toEqual(["backup"]);
+  });
+
+  it("removal is its own explicit line", () => {
+    expect(huenetRemovalLine("secondary")).toBe("HUENET secondary");
   });
 });
 
@@ -160,6 +232,28 @@ describe("the switch's Wi-Fi key", () => {
     expect(parseHuepubAnswer("HUEERR key")?.kind).toBe("failed");
     expect(parseHuepubAnswer("HUEPUB short")?.kind).toBe("failed");
     expect(parseHuepubAnswer("HUEOK url")).toBeNull();
+  });
+
+  it("matches the docs vector pair (device-api.md, sealed-test-vector)", async () => {
+    // Copied from the doc by a script (diff check R10), not typed, and not recomputed here.
+    const fixture = JSON.parse(
+      readFileSync(fileURLToPath(new URL("./fixtures/wifi-key-vector.json", import.meta.url)), "utf8"),
+    ) as { wifi_pk: string; fingerprint: string };
+    expect(await wifiKeyFingerprint(fixture.wifi_pk)).toBe(fixture.fingerprint);
+    // Once TIN-1525's doc is in this tree, the fixture must still equal it.
+    const doc = readFileSync(fileURLToPath(new URL("../docs/device-api.md", import.meta.url)), "utf8");
+    const block = doc.split("<!-- sealed-test-vector:start -->")[1]?.split("<!-- sealed-test-vector:end -->")[0];
+    if (block) {
+      const row = (name: string) =>
+        block
+          .split("\n")
+          .find((l) => l.startsWith(`| ${name} |`))
+          ?.split("|")[2]
+          .trim()
+          .replace(/^`|`$/g, "");
+      expect(row("`wifi_pk`")).toBe(fixture.wifi_pk);
+      expect(row("fingerprint")).toBe(fixture.fingerprint);
+    }
   });
 
   it("fingerprints the raw key: first 8 bytes of SHA-256, 4 groups of 4 lowercase hex", async () => {
@@ -223,6 +317,19 @@ describe("over the port", () => {
     expect(text).not.toContain(PW63);
     expect(text).not.toContain(encodeHueValue(PW63));
     expect(text).toContain("RX HUEOK net");
+    expect(log.some((l) => l.startsWith("RX HUENET"))).toBe(false);
+  });
+
+  it("logs only the reason word of a HUEERR, nothing the board wrote after it", async () => {
+    const built = buildHuenetLine("backup", "Casa", "hunter22");
+    if (!built.ok) throw new Error(built.message);
+    const port = new FakePort((line) => (line.startsWith("HUENET") ? ["HUEERR long hunter22"] : []));
+    const log: string[] = [];
+    const done = hueNet(port as unknown as BytePort, "backup", built.line, (l) => log.push(l)).catch(() => null);
+    await vi.advanceTimersByTimeAsync(500);
+    await done;
+    expect(log).toContain("RX HUEERR long");
+    expect(log.join("\n")).not.toContain("hunter22");
   });
 
   it("throws the firmware's reason, never the line", async () => {
@@ -252,10 +359,6 @@ describe("over the port", () => {
     expect(await got).toEqual({ kind: "key", wifiPk: KEY });
   });
 
-  it("keeps an echoed HUENET line out of the RX log", () => {
-    expect(rxLogLine("HUENET backup Casa secret")).toBe("RX HUENET (not logged)");
-    expect(rxLogLine("HUEOK net")).toBe("RX HUEOK net");
-  });
 });
 
 // Inspects what the Setup code logs and shows: no call that writes the USB log, a status line,
@@ -291,7 +394,12 @@ describe("Setup never logs or shows a HUENET line or a password", () => {
       const calls = sinkCalls(source);
       expect(calls.length).toBeGreaterThan(0);
       for (const args of calls) {
-        expect(args, `${file}: ${args}`).not.toMatch(/\bline\b(?!\s*not logged)|\bpassword\b|built\.line/);
+        // Copy text may say "password"; what matters is which values reach the sink. Plain string
+        // literals are dropped; template literals keep only their ${…} expressions.
+        const code = args
+          .replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""')
+          .replace(/`(?:[^`\\]|\\.)*`/g, (tpl) => (tpl.match(/\$\{[^}]*\}/g) ?? []).join(" "));
+        expect(code, `${file}: ${args}`).not.toMatch(/\bline\b|\bpassword\b|built\.line/);
       }
     });
   }

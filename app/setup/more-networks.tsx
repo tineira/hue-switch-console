@@ -1,24 +1,32 @@
 "use client";
 
 import { useState } from "react";
-import { buildHuenetLine, type HuenetField, type NetRole } from "@/lib/web-setup/huenet";
+import {
+  huenetRemovalLine,
+  planNetworkSends,
+  type NetPlan,
+  type NetRole,
+  type NetSend,
+} from "@/lib/web-setup/huenet";
 
 const INPUT =
-  "w-full rounded-md border border-line bg-background px-3 py-2 text-sm outline-none focus:border-filament";
+  "w-full rounded-md border border-line bg-background px-3 py-2 text-sm outline-none focus:border-filament disabled:opacity-60";
 const PRIMARY =
   "w-fit rounded-md bg-filament px-3 py-2 text-sm font-medium text-filament-ink disabled:opacity-60";
 const LINK =
   "w-fit text-sm text-muted underline underline-offset-2 hover:text-foreground disabled:opacity-60";
 
-const ROLES: NetRole[] = ["secondary", "backup"];
+const NAME: Record<NetRole, string> = { secondary: "secondary", backup: "backup" };
 
-type FieldErrors = Partial<Record<`${NetRole}-${HuenetField}`, string>>;
+/** What the panel did with the lines: sent (some may have failed, the panel says so) or not at all. */
+export type SendOutcome = { sent: true } | { sent: false; reason: "busy" | "no-board" };
 
 /**
  * The secondary (optional) and backup (recommended) networks, sent with `HUENET` after the
  * primary went over Improv. Names start from the home's networks; the person types passwords.
- * The passwords live only in this form: `onSend` gets the built line, which goes to the board
- * and nowhere else, and each password field is cleared once its line was sent.
+ * What is sent is `planNetworkSends`: a role goes to the board only when the person typed its
+ * password in this round or ticked Open network. Removing a role is its own button and confirm.
+ * The passwords live only in this form and are cleared once the lines were sent.
  */
 export function MoreNetworks({
   homeSecondary,
@@ -30,102 +38,152 @@ export function MoreNetworks({
   homeBackup: string | null;
   busy: boolean;
   /** Writes the lines to the board in order, stopping at the first failure. */
-  onSend: (items: { role: NetRole; line: string; removes: boolean }[]) => Promise<NetRole[]>;
+  onSend: (items: NetSend[]) => Promise<SendOutcome>;
 }) {
   // null: follow the home's name (it may arrive after the form opens).
   const [ssid, setSsid] = useState<Record<NetRole, string | null>>({ secondary: null, backup: null });
   const [password, setPassword] = useState<Record<NetRole, string>>({ secondary: "", backup: "" });
+  const [open, setOpen] = useState<Record<NetRole, boolean>>({ secondary: false, backup: false });
   // null: the default (secondary skipped unless the home has one; backup offered).
   const [skip, setSkip] = useState<Record<NetRole, boolean | null>>({ secondary: null, backup: null });
-  const [errors, setErrors] = useState<FieldErrors>({});
+  const [errors, setErrors] = useState<NetPlan["errors"]>({});
   const [note, setNote] = useState<string | null>(null);
 
   const home: Record<NetRole, string | null> = { secondary: homeSecondary, backup: homeBackup };
   const shownSsid = (role: NetRole) => ssid[role] ?? home[role] ?? "";
   const skipped = (role: NetRole) => skip[role] ?? (role === "secondary" ? !homeSecondary : false);
 
-  function edit(role: NetRole, field: HuenetField, value: string) {
-    if (field === "ssid") setSsid((prev) => ({ ...prev, [role]: value }));
-    else setPassword((prev) => ({ ...prev, [role]: value }));
-    setErrors((prev) => ({ ...prev, [`${role}-${field}`]: undefined }));
+  function clearSecrets() {
+    setPassword({ secondary: "", backup: "" });
+    setOpen({ secondary: false, backup: false });
+  }
+
+  function touched() {
+    setErrors({});
     setNote(null);
   }
 
   function setSkipped(role: NetRole, value: boolean) {
     setSkip((prev) => ({ ...prev, [role]: value }));
-    setErrors({});
-    setNote(null);
-    if (value) setPassword((prev) => ({ ...prev, [role]: "" }));
+    if (value) {
+      setPassword((prev) => ({ ...prev, [role]: "" }));
+      setOpen((prev) => ({ ...prev, [role]: false }));
+    }
+    touched();
+  }
+
+  async function send(items: NetSend[]) {
+    const outcome = await onSend(items);
+    if (!outcome.sent) {
+      // Nothing reached the board: keep what the person typed so they can try again.
+      if (outcome.reason === "busy") setNote("Setup is busy, try again.");
+      return;
+    }
+    clearSecrets();
   }
 
   async function save() {
-    setNote(null);
-    const roles = ROLES.filter((role) => !skipped(role));
-    if (roles.length === 0) {
-      setNote("Both are skipped: nothing to save.");
+    touched();
+    const plan = planNetworkSends({
+      secondary: { skipped: skipped("secondary"), ssid: shownSsid("secondary"), password: password.secondary, open: open.secondary },
+      backup: { skipped: skipped("backup"), ssid: shownSsid("backup"), password: password.backup, open: open.backup },
+    });
+    if (Object.keys(plan.errors).length > 0) {
+      setErrors(plan.errors);
       return;
     }
-    // Check every field before anything goes to the board.
-    const found: FieldErrors = {};
-    const lines: { role: NetRole; line: string; removes: boolean }[] = [];
-    for (const role of roles) {
-      const built = buildHuenetLine(role, shownSsid(role), password[role]);
-      if (!built.ok) found[`${role}-${built.field}`] = built.message;
-      else lines.push({ role, line: built.line, removes: built.removes });
+    if (plan.sends.length === 0) {
+      setNote(
+        "Nothing to save: type the password of the network you want on the switch, or tick Open network.",
+      );
+      return;
     }
-    setErrors(found);
-    if (Object.keys(found).length > 0) return;
-    const removals = lines.filter((l) => l.removes).map((l) => l.role);
+    await send(plan.sends);
+  }
+
+  async function remove(role: NetRole) {
+    touched();
     if (
-      removals.length > 0 &&
       !window.confirm(
-        `The ${removals.join(" and ")} network name is empty. Remove the ${removals.join(" and ")} network from this switch?`,
+        `Remove the ${NAME[role]} network from this switch? It keeps its other networks; you can add this one again later.`,
       )
     ) {
       return;
     }
-    try {
-      await onSend(lines);
-    } finally {
-      // Sent or not, the passwords are not kept: the person types them again to retry.
-      setPassword({ secondary: "", backup: "" });
-    }
+    await send([{ role, line: huenetRemovalLine(role), removes: true }]);
   }
 
   function roleFields(role: NetRole, nameLabel: string, passwordLabel: string) {
     const name = shownSsid(role);
     return (
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="flex flex-col gap-1">
-          <span className="text-sm text-muted">{nameLabel}</span>
+      <>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="flex flex-col gap-1">
+            <span className="text-sm text-muted">{nameLabel}</span>
+            <input
+              value={name}
+              onChange={(event) => {
+                const value = event.target.value;
+                setSsid((prev) => ({ ...prev, [role]: value }));
+                touched();
+              }}
+              autoComplete="off"
+              className={INPUT}
+            />
+            {errors[`${role}-ssid`] ? (
+              <span className="text-sm text-danger" role="alert">
+                {errors[`${role}-ssid`]}
+              </span>
+            ) : null}
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-sm text-muted">{passwordLabel}</span>
+            <input
+              type="password"
+              value={password[role]}
+              disabled={open[role]}
+              onChange={(event) => {
+                const value = event.target.value;
+                setPassword((prev) => ({ ...prev, [role]: value }));
+                touched();
+              }}
+              placeholder={open[role] ? "No password" : name ? `Password of ${name}` : undefined}
+              autoComplete="off"
+              className={INPUT}
+            />
+            {errors[`${role}-password`] ? (
+              <span className="text-sm text-danger" role="alert">
+                {errors[`${role}-password`]}
+              </span>
+            ) : null}
+          </label>
+        </div>
+        <label className="flex w-fit items-center gap-2 text-sm text-muted">
           <input
-            value={name}
-            onChange={(event) => edit(role, "ssid", event.target.value)}
-            autoComplete="off"
-            className={INPUT}
+            type="checkbox"
+            checked={open[role]}
+            onChange={(event) => {
+              const value = event.target.checked;
+              setOpen((prev) => ({ ...prev, [role]: value }));
+              if (value) setPassword((prev) => ({ ...prev, [role]: "" }));
+              touched();
+            }}
           />
-          {errors[`${role}-ssid`] ? (
-            <span className="text-sm text-danger" role="alert">
-              {errors[`${role}-ssid`]}
-            </span>
-          ) : null}
+          Open network (no password)
         </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-sm text-muted">{passwordLabel}</span>
-          <input
-            type="password"
-            value={password[role]}
-            onChange={(event) => edit(role, "password", event.target.value)}
-            placeholder={name ? `Password of ${name}` : undefined}
-            autoComplete="off"
-            className={INPUT}
-          />
-          {errors[`${role}-password`] ? (
-            <span className="text-sm text-danger" role="alert">
-              {errors[`${role}-password`]}
-            </span>
-          ) : null}
-        </label>
+      </>
+    );
+  }
+
+  function roleActions(role: NetRole) {
+    return (
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
+        <button type="button" disabled={busy} onClick={() => setSkipped(role, true)} className={LINK}>
+          Skip the {NAME[role]}
+        </button>
+        <button type="button" disabled={busy} onClick={() => void remove(role)} className={LINK}>
+          Remove this network from the switch
+        </button>
       </div>
     );
   }
@@ -150,9 +208,7 @@ export function MoreNetworks({
           <>
             <p className="text-sm text-muted">For a home that needs a second network to reach every room.</p>
             {roleFields("secondary", "Network", "Password")}
-            <button type="button" disabled={busy} onClick={() => setSkipped("secondary", true)} className={LINK}>
-              Skip the secondary
-            </button>
+            {roleActions("secondary")}
           </>
         )}
       </fieldset>
@@ -178,9 +234,7 @@ export function MoreNetworks({
               The hotspot can stay off: the switch only uses it when the home network fails. On iPhone,
               turn on Maximize Compatibility in Personal Hotspot; switches use 2.4 GHz only.
             </p>
-            <button type="button" disabled={busy} onClick={() => setSkipped("backup", true)} className={LINK}>
-              Skip the backup
-            </button>
+            {roleActions("backup")}
           </>
         )}
       </fieldset>
@@ -189,9 +243,16 @@ export function MoreNetworks({
         <button type="submit" disabled={busy} className={PRIMARY}>
           Save to the switch
         </button>
-        <span className="text-sm text-muted">These are only stored: the switch joins them when it needs to.</span>
+        <span className="text-sm text-muted">
+          Only networks whose password you typed are sent. They are stored: the switch joins them when it
+          needs to.
+        </span>
       </div>
-      {note ? <p className="text-sm text-muted">{note}</p> : null}
+      {note ? (
+        <p className="text-sm text-muted" role="status">
+          {note}
+        </p>
+      ) : null}
     </form>
   );
 }

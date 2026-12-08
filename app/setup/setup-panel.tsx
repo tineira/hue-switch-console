@@ -37,7 +37,7 @@ import {
   mintUsbDeviceToken,
   writeConsoleNvs,
 } from "@/lib/web-setup/hueset";
-import { hueNet, huePub, wifiKeyFingerprint, type NetRole } from "@/lib/web-setup/huenet";
+import { hueNet, huePub, wifiKeyFingerprint, type NetSend } from "@/lib/web-setup/huenet";
 import {
   homeNetworksHref,
   loadHomeNetworks,
@@ -103,7 +103,7 @@ import {
   StepRow,
   type StepState,
 } from "@/app/setup/guide-parts";
-import { MoreNetworks } from "@/app/setup/more-networks";
+import { MoreNetworks, type SendOutcome } from "@/app/setup/more-networks";
 import {
   type ReactNode,
   useEffect,
@@ -770,6 +770,8 @@ export function SetupPanel({
     session: BytePort,
     mac: string,
     isCurrent: () => boolean,
+    // Only Link to console may unblock a Blocked switch (design invariant 3).
+    link = false,
   ): Promise<WifiKey | null> {
     let next: WifiKey;
     try {
@@ -786,7 +788,7 @@ export function SetupPanel({
         const fingerprint = await wifiKeyFingerprint(answer.wifiPk);
         if (!isCurrent()) return null;
         setWifiKey({ kind: "key", mac, fingerprint, pin: "pinning" });
-        const pinned = await pinWifiKey(mac, answer.wifiPk);
+        const pinned = await pinWifiKey(mac, answer.wifiPk, { link });
         if (!isCurrent()) return null;
         next = {
           kind: "key",
@@ -813,38 +815,38 @@ export function SetupPanel({
   }
 
   // The Wi-Fi step's `HUENET` lines, in one busy section on one session: a board connected
-  // meanwhile never gets a line meant for the previous one. The lines go to the port and nowhere
-  // else. Resolves with the roles the board stored.
-  async function runSaveNetworks(
-    items: { role: NetRole; line: string; removes: boolean }[],
-  ): Promise<NetRole[]> {
+  // meanwhile never gets a line meant for the previous one, and an answer that arrives after the
+  // person moved on changes nothing on the page. The lines go to the port and nowhere else.
+  async function runSaveNetworks(items: NetSend[]): Promise<SendOutcome> {
     const session = sessionRef.current;
-    if (busyRef.current) return [];
+    if (busyRef.current) return { sent: false, reason: "busy" };
     if (!session || session.dead) {
       setError("Connect the board again.");
-      return [];
+      return { sent: false, reason: "no-board" };
     }
+    const current = () => sessionRef.current === session && !session.dead;
     setBusy(true);
     setError(null);
-    const stored: NetRole[] = [];
     const done: string[] = [];
     try {
       for (const { role, line, removes } of items) {
-        if (sessionRef.current !== session || session.dead) throw new Error(PORT_LOST);
+        if (!current()) throw new Error(PORT_LOST);
         setStatus(removes ? `Removing the ${role} network…` : `Saving the ${role} network…`);
         await hueNet(session, role, line, appendUsbLog);
-        stored.push(role);
+        if (!current()) return { sent: true };
         done.push(removes ? `The ${role} network was removed.` : `The ${role} network is stored.`);
         if (role === "backup") setBackupSaved(!removes);
       }
       setStatus(done.join(" "));
     } catch (err) {
-      setError(errorMessage(err));
-      setStatus(done.length ? done.join(" ") : null);
+      if (sessionRef.current === session) {
+        setError(errorMessage(err));
+        setStatus(done.length ? done.join(" ") : null);
+      }
     } finally {
       setBusy(false);
     }
-    return stored;
+    return { sent: true };
   }
 
   async function reread(session: BytePort) {
@@ -1102,20 +1104,26 @@ export function SetupPanel({
     setError(null);
     setStatus("Saving device token…");
     try {
-      // Pin the board's key again before the new device key: the pin is what unblocks a Blocked
-      // switch (design invariant 3), and HUECLR may have made a new key since Detect.
-      const mac = detected?.huesta?.mac;
-      if (mac && wifiKey?.kind !== "unsupported") {
-        const key = await confirmWifiKey(session, mac, () => sessionRef.current === session);
-        if (key?.kind === "key" && typeof key.pin === "object") {
+      // Pin the board's key again, with `link`, before the new device key: Link to console is the
+      // one step that may unblock a Blocked switch (design invariant 3), and HUECLR may have made
+      // a new key since Detect. The MAC is read fresh from the board, so the pin names this board.
+      let mac = detected?.huesta?.mac;
+      if (wifiKey?.kind !== "unsupported") {
+        const fresh = await hueGet(session, 6000, appendUsbLog);
+        if (!fresh?.mac) throw new Error("Could not read the board again. Check the cable and try again.");
+        mac = fresh.mac;
+        const key = await confirmWifiKey(session, mac, () => sessionRef.current === session, true);
+        // Firmware that answered HUEPUB at Detect must be confirmed now, or the link stops here.
+        const confirmed = key?.kind === "key" && (key.pin === "pinned" || key.pin === "unavailable");
+        if (wifiKey?.kind === "key" && !confirmed) {
           throw new Error(
-            `${key.pin.failed} Linking needs it: a switch the console blocked stays blocked without it. Try again.`,
+            key?.kind === "key" && typeof key.pin === "object"
+              ? `${key.pin.failed} Linking needs it: a switch the console blocked stays blocked without it. Try again.`
+              : "The board did not give its Wi-Fi key again, so it was not linked. Try again.",
           );
         }
       }
-      const token = await mintUsbDeviceToken(
-        usbKeyName({ mac: detected?.huesta?.mac, productId }),
-      );
+      const token = await mintUsbDeviceToken(usbKeyName({ mac, productId }));
       // HUEOK url never came, but HUEGET shows the board saved the link anyway.
       let confirmedLate = false;
       try {

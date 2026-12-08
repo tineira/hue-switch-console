@@ -51,29 +51,49 @@ export function encodeHueValue(value: string): string {
 export type HuenetField = "ssid" | "password";
 
 export type HuenetLine =
-  | { ok: true; line: string; removes: boolean }
+  | { ok: true; line: string }
   | { ok: false; field: HuenetField; message: string };
 
 /**
  * Builds `HUENET <role> <ssid> <password>` with percent-encoded values, or says which field
- * cannot be sent. An empty SSID (and no password) removes that role from the switch; an empty
- * password is an open network. Trailing empty fields are left out, as the firmware reads them
- * as empty. `max` is the firmware's line buffer; tests pass a smaller one.
+ * cannot be sent. Nothing is implicit: an empty password is refused unless `open` says the
+ * person chose an open network, and an empty SSID is refused (removing a role is
+ * `huenetRemovalLine`, its own explicit action). `max` is the firmware's line buffer; tests pass
+ * a smaller one.
  */
 export function buildHuenetLine(
   role: NetRole,
   ssid: string,
   password: string,
-  max = HUE_LINE_MAX,
+  options: { open?: boolean; max?: number } = {},
 ): HuenetLine {
+  const open = options.open === true;
+  const max = options.max ?? HUE_LINE_MAX;
   const name = ROLE_NAME[role];
   const ssidBytes = utf8(ssid).length;
   const passwordBytes = utf8(password).length;
+  if (ssidBytes === 0) {
+    return { ok: false, field: "ssid", message: `Type the ${name} network's name.` };
+  }
   if (ssidBytes > SSID_MAX_BYTES) {
     return {
       ok: false,
       field: "ssid",
       message: `The ${name} network name is too long: ${ssidBytes} bytes, at most ${SSID_MAX_BYTES}. Letters with accents and emoji take more than one byte.`,
+    };
+  }
+  if (open && passwordBytes > 0) {
+    return {
+      ok: false,
+      field: "password",
+      message: `An open network has no password: clear the ${name} password or untick Open network.`,
+    };
+  }
+  if (!open && passwordBytes === 0) {
+    return {
+      ok: false,
+      field: "password",
+      message: `Type the ${name} password, or tick Open network if it has none.`,
     };
   }
   if (passwordBytes > PASSWORD_MAX_BYTES) {
@@ -83,19 +103,10 @@ export function buildHuenetLine(
       message: `The ${name} password is too long: ${passwordBytes} bytes, at most ${PASSWORD_MAX_BYTES}.`,
     };
   }
-  if (ssidBytes === 0 && passwordBytes > 0) {
-    return {
-      ok: false,
-      field: "password",
-      message: `Type the ${name} network's name, or clear its password to remove the ${name} network.`,
-    };
-  }
   const encSsid = encodeHueValue(ssid);
   const encPassword = encodeHueValue(password);
-  const fields = ["HUENET", role];
-  if (encSsid) fields.push(encSsid);
-  if (encPassword) fields.push(encPassword);
-  const line = fields.join(" ");
+  // An open network leaves out the password field; the firmware reads it as empty.
+  const line = ["HUENET", role, encSsid, ...(encPassword ? [encPassword] : [])].join(" ");
   // The line is ASCII after encoding, so its length is its byte count.
   if (line.length > max) {
     const field: HuenetField = encPassword.length > encSsid.length ? "password" : "ssid";
@@ -108,7 +119,42 @@ export function buildHuenetLine(
           : `The ${name} network name is too long to send over USB.`,
     };
   }
-  return { ok: true, line, removes: ssidBytes === 0 };
+  return { ok: true, line };
+}
+
+/** `HUENET <role>`: removes that role from the switch. Only for an explicit Remove. */
+export function huenetRemovalLine(role: NetRole): string {
+  return `HUENET ${role}`;
+}
+
+/** One line for the board, from the Wi-Fi step's form. */
+export type NetSend = { role: NetRole; line: string; removes: boolean };
+
+/** What the person left in one role's fields when they clicked Save to the switch. */
+export type NetForm = { skipped: boolean; ssid: string; password: string; open: boolean };
+
+export type NetPlan = {
+  sends: NetSend[];
+  errors: Partial<Record<`${NetRole}-${HuenetField}`, string>>;
+};
+
+/**
+ * The form's send decision. A role is sent only when the person typed a password for it in this
+ * round or ticked Open network; any other role (skipped, untouched, a prefilled name with an
+ * empty password) sends nothing, so a stored network is never overwritten by accident. Removal
+ * is not decided here: it is `huenetRemovalLine` behind its own button.
+ */
+export function planNetworkSends(forms: Record<NetRole, NetForm>): NetPlan {
+  const plan: NetPlan = { sends: [], errors: {} };
+  for (const role of ["secondary", "backup"] as const) {
+    const form = forms[role];
+    if (form.skipped) continue;
+    if (!form.open && form.password === "") continue;
+    const built = buildHuenetLine(role, form.ssid, form.password, { open: form.open });
+    if (built.ok) plan.sends.push({ role, line: built.line, removes: false });
+    else plan.errors[`${role}-${built.field}`] = built.message;
+  }
+  return plan;
 }
 
 const HUEERR_TEXT: Record<string, (role: string) => string> = {
@@ -122,9 +168,15 @@ const HUEERR_TEXT: Record<string, (role: string) => string> = {
   unknown: () => "This firmware stores one network only. Update it to add a secondary or a backup network.",
 };
 
+/** The first word after `HUEERR`, kept only if it is one of the firmware's reason words. */
+function hueerrWord(answer: string): string {
+  const word = answer.replace(/^HUEERR\s*/, "").trim().split(/\s+/)[0] ?? "";
+  return Object.hasOwn(HUEERR_TEXT, word) ? word : "other";
+}
+
 /** What to show for `HUEERR <word>` after a `HUENET` line. Never contains the line. */
 export function huenetErrorText(answer: string, role: NetRole): string {
-  const word = answer.replace(/^HUEERR\s*/, "").trim().split(/\s+/)[0] ?? "";
+  const word = hueerrWord(answer);
   const text = HUEERR_TEXT[word];
   return text ? text(ROLE_NAME[role]) : `The switch did not store the ${ROLE_NAME[role]} network.`;
 }
@@ -234,10 +286,17 @@ export async function hueNet(
   await port.writeLine(line);
   const deadline = Date.now() + HUENET_MS;
   while (Date.now() < deadline) {
-    const answer = await nextHueLine(port, deadline - Date.now(), onLog);
+    // No logger here: only the answer's fixed words reach the log, never a line read back.
+    const answer = await nextHueLine(port, deadline - Date.now());
     if (answer == null) break;
-    if (answer === "HUEOK net") return;
-    if (answer.startsWith("HUEERR")) throw new Error(huenetErrorText(answer, role));
+    if (answer === "HUEOK net") {
+      onLog?.("RX HUEOK net");
+      return;
+    }
+    if (answer.startsWith("HUEERR")) {
+      onLog?.(`RX HUEERR ${hueerrWord(answer)}`);
+      throw new Error(huenetErrorText(answer, role));
+    }
   }
   if (port.dead) throw new Error(PORT_LOST);
   throw new Error(`The switch did not answer about the ${ROLE_NAME[role]} network. It may not have stored it.`);

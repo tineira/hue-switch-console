@@ -21,17 +21,32 @@ export type PinResult =
 
 /**
  * `PUT /api/switches/{mac}/wifi-key` with the key the board gave over USB (`HUEPUB`). Works
- * before the switch row exists; ends a conflict and unblocks a Blocked switch.
+ * before the switch row exists. `link: true` is sent only by Link to console, the one Setup step
+ * that may unblock a Blocked switch (design invariant 3); Detect and Erase settings pin without it.
+ * Pinned only when the console answers `{ status: "confirmed" }`.
  */
-export async function pinWifiKey(mac: string, wifiPk: string): Promise<PinResult> {
+export async function pinWifiKey(
+  mac: string,
+  wifiPk: string,
+  options: { link?: boolean } = {},
+): Promise<PinResult> {
   try {
     const res = await fetch(`/api/switches/${encodeURIComponent(mac)}/wifi-key`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ wifi_pk: wifiPk }),
+      body: JSON.stringify(options.link ? { wifi_pk: wifiPk, link: true } : { wifi_pk: wifiPk }),
       cache: "no-store",
     });
-    if (res.ok) return { kind: "pinned" };
+    if (res.ok) {
+      let status: unknown = null;
+      try {
+        status = ((await res.json()) as { status?: unknown }).status;
+      } catch {
+        status = null;
+      }
+      if (status === "confirmed") return { kind: "pinned" };
+      return { kind: "failed", message: "The console did not confirm this switch's Wi-Fi key." };
+    }
     if (res.status === 404 || res.status === 405) return { kind: "unavailable" };
     let code: string | null = null;
     try {
@@ -93,14 +108,12 @@ export function homeFromBody(body: unknown): HomeNetworks | null {
 
 /**
  * Which of the account's Bridges is this board's home: the one the board is paired with
- * (`HUESTA bid`, compared without case), else the only Bridge of the account. Null otherwise.
+ * (`HUESTA bid`, compared without case). Only a board paired with no Bridge yet falls back to the
+ * account's only Bridge. Null otherwise (a board paired with a Bridge the account doesn't have).
  */
 export function pickHomeBridge(bridgeids: string[], bid: string): string | null {
   const wanted = bid.trim().toLowerCase();
-  if (wanted) {
-    const match = bridgeids.find((id) => id.toLowerCase() === wanted);
-    if (match) return match;
-  }
+  if (wanted) return bridgeids.find((id) => id.toLowerCase() === wanted) ?? null;
   return bridgeids.length === 1 ? bridgeids[0] : null;
 }
 
