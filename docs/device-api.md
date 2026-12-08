@@ -58,6 +58,7 @@ Errors are JSON: `{ "error": "<code>", "details"?: "…" }`.
 | 413 | `payload_too_large` (`register` only): body over the account's snapshot limit (512 KB by default) |
 | 429 | `rate_limited`: too many requests from one IP (Vercel Firewall rule on `/api/device/*`). `Retry-After` in seconds. |
 | 500 | `database_error`: a database query failed. No `details`; the cause is only in the server log. Retry later. |
+| 503 | `busy`: the switch's Wi‑Fi state changed under the request several times in a row (`register`, `config`, and the home Wi‑Fi routes). Retry later; it never means revoked or Blocked. |
 | 503 | `database_not_configured` |
 
 Field messages on `400` are plain sentences in `error`, such as
@@ -902,8 +903,10 @@ Session cookie, scoped to the signed-in account and a Bridge it has (else
 `seals` maps each switch to its blob and the key it was sealed to:
 `{ "<mac>": { "wifi_pk": "…", "sealed": "…" } }`. Each `sealed` must be 168
 base64url characters whose first byte is `0x01` (`400 invalid_sealed`). A mac
-whose key is no longer usable, or no longer that `wifi_pk`, is refused with
-`409 key_changed` (the page reloads and seals again). Switches on the Bridge
+that is not a switch of the account on that Bridge is `404 not_found` (with
+`switches`). A mac whose key is no longer usable, or no longer that `wifi_pk`,
+is refused with `409 key_changed`, with `switches` (the page reloads and seals
+again). Switches on the Bridge
 without a usable key get nothing and are listed in the result's `skipped`. The
 SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
 
