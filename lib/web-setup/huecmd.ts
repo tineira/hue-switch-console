@@ -28,8 +28,17 @@ export async function drainLines(port: BytePort): Promise<void> {
   }
 }
 
+/**
+ * What the USB debug log shows for a received HUE line. A `HUENET` line carries a Wi-Fi password:
+ * firmware never echoes one, but if a build ever did, the log keeps only that it happened.
+ */
+export function rxLogLine(line: string): string {
+  if (line.startsWith("HUENET")) return "RX HUENET (not logged)";
+  return `RX ${line.slice(0, 300)}`;
+}
+
 /** First line that starts with HUE. Other bytes are ignored until the deadline. */
-async function nextHueLine(
+export async function nextHueLine(
   port: BytePort,
   timeoutMs: number,
   onLog?: HueLog,
@@ -45,7 +54,7 @@ async function nextHueLine(
     }
     const trimmed = line.trim();
     if (!trimmed.startsWith("HUE")) continue;
-    onLog?.(`RX ${trimmed.slice(0, 300)}`);
+    onLog?.(rxLogLine(trimmed));
     return trimmed;
   }
   return null;
