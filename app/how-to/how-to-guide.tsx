@@ -282,6 +282,13 @@ function TasksSection({ product }: { product: Product }) {
                       </span>
                     </li>
                   ))}
+                  {task.link ? (
+                    <li className="pl-[30px]">
+                      <Link href={task.link.href} className="font-medium text-filament underline underline-offset-2">
+                        {task.link.label}
+                      </Link>
+                    </li>
+                  ) : null}
                 </ol>
               ) : null}
             </div>

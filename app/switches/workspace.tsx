@@ -42,6 +42,13 @@ import type {
 } from "@/lib/types";
 import { otaCapable, otaErrorText, otaRetryText, otaStatus, type OtaStatus } from "@/lib/ota";
 import { UpdateNotes } from "@/app/update-notes";
+import {
+  BackupBanner,
+  SwitchWifiPanel,
+  WifiBridgeLink,
+  useHomeWifi,
+  wifiBadge,
+} from "@/app/switches/wifi-panel";
 import { firmwareChangelogHref } from "@/lib/changelog-href";
 import type { FirmwareNotes } from "@/lib/firmware";
 import { notesBetween } from "@/lib/firmware-notes";
@@ -324,6 +331,8 @@ export function SwitchesWorkspace({
     Object.fromEntries(switches.map((item) => [item.mac, syncOf(item)])),
   );
   const [replacing, setReplacing] = useState(false);
+  // Each Bridge's home Wi-Fi state (networks, keys, alerts); empty until it loads or if it fails.
+  const { homes: wifiHomes, stale: wifiStale, reload: reloadWifi } = useHomeWifi(bridges.map((bridge) => bridge.bridgeid));
   // The switch mac or Bridge id an OTA request is running for.
   const [otaBusy, setOtaBusy] = useState<string | null>(null);
   // The update panel (what changes) and the details row, for the selected switch.
@@ -860,6 +869,10 @@ export function SwitchesWorkspace({
     return null;
   }
 
+  function wifiFor(item: WorkspaceSwitch) {
+    return wifiHomes[item.bridgeid ?? ""]?.switches.find((sw) => sw.mac === item.mac);
+  }
+
   function boardName(item: WorkspaceSwitch): string {
     return (names[item.mac] || "").trim() || formatMac(item.mac);
   }
@@ -907,6 +920,12 @@ export function SwitchesWorkspace({
           />
         ) : null}
         {state ? <span className={`shrink-0 text-xs ${state.tone}`}>{state.text}</span> : null}
+        {(() => {
+          const badge = wifiBadge(wifiFor(item));
+          return badge ? (
+            <span className={`shrink-0 rounded-full px-1.5 py-px text-[11px] ${badge.tone}`}>{badge.text}</span>
+          ) : null;
+        })()}
         {!state && syncFor(item).last_seen_at && notSeenMin(item) === null ? (
           (() => {
             const next = nextCheckInFor(item);
@@ -972,6 +991,12 @@ export function SwitchesWorkspace({
         </p>
       ) : null}
 
+      {bridges.map((bridge) =>
+        wifiHomes[bridge.bridgeid] ? (
+          <BackupBanner key={`backup-${bridge.bridgeid}`} home={wifiHomes[bridge.bridgeid]} link />
+        ) : null,
+      )}
+
       {bridges.map((bridge) => {
         const onBridge = sortSwitchesBySavedName(
           switches.filter((item) => item.bridgeid === bridge.bridgeid),
@@ -994,6 +1019,8 @@ export function SwitchesWorkspace({
           >
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <BridgeContext bridge={bridge} />
+              <div className="flex flex-wrap items-center gap-2">
+              {onBridge.length > 0 ? <WifiBridgeLink bridgeid={bridge.bridgeid} /> : null}
               {(() => {
                 const behind = onBridge.filter((item) => otaFor(item) === "behind").length;
                 if (behind === 0) return null;
@@ -1008,6 +1035,7 @@ export function SwitchesWorkspace({
                   </button>
                 );
               })()}
+              </div>
             </div>
             {empty ? (
               <p className="text-sm text-muted">
@@ -1168,6 +1196,20 @@ export function SwitchesWorkspace({
                 .
               </p>
             ) : null}
+            {(() => {
+              const wifi = wifiFor(selected);
+              return wifi && selected.bridgeid ? (
+                <SwitchWifiPanel
+                  item={wifi}
+                  name={boardName(selected)}
+                  bridgeid={selected.bridgeid}
+                  latest={latestFirmware}
+                  nowMs={now}
+                  stale={wifiStale[selected.bridgeid] ?? false}
+                  onChanged={reloadWifi}
+                />
+              ) : null;
+            })()}
             {updateOpen && updateFor(selected) ? (
               <UpdatePanel
                 firmware={syncFor(selected).firmware ?? ""}
