@@ -35,7 +35,7 @@ import {
 } from "@/lib/simple-channels";
 import { normalizeMac } from "@/lib/tokens";
 import { firmwareSupportsWifi, parseNet, parseNetError, parseWifiParam } from "@/lib/wifi";
-import { getWifiSwitch, wifiDatabaseError } from "@/lib/wifi-db";
+import { getWifiSwitch, logWifiError, wifiDatabaseError } from "@/lib/wifi-db";
 import { wifiOnPoll } from "@/lib/wifi-flow";
 
 export const dynamic = "force-dynamic";
@@ -178,17 +178,24 @@ export async function GET(req: Request) {
 
     // Home Wi-Fi: nothing at all for a switch without a key that does not send `net`
     // (older firmware: no `networks`, and no extra writes).
-    const networks =
-      wifi && (net !== null || wifi.key.wifiPk || wifi.key.pendingPk)
-        ? await wifiOnPoll(device.userId, mac, sw.bridgeid, {
-            apiKeyId: device.keyId,
-            net,
-            wifi: wifiInUse,
-            netError,
-            firmwareOk: firmwareSupportsWifi(sw.product, reportedFirmware),
-            now: Date.now(),
-          })
-        : null;
+    // A Wi-Fi failure never fails the poll (an OTA image confirms itself on a 200 or 204): the
+    // config is served without `networks`. The Blocked check above stays fail-closed.
+    let networks: Awaited<ReturnType<typeof wifiOnPoll>> = null;
+    if (wifi && (net !== null || wifi.key.wifiPk || wifi.key.pendingPk)) {
+      try {
+        networks = await wifiOnPoll(device.userId, mac, sw.bridgeid, {
+          apiKeyId: device.keyId,
+          net,
+          wifi: wifiInUse,
+          netError,
+          firmwareOk: firmwareSupportsWifi(sw.product, reportedFirmware),
+          now: Date.now(),
+        });
+      } catch (err) {
+        logWifiError(err);
+        networks = null;
+      }
+    }
 
     const headers = { "X-Poll-Sec": String(pollSec) };
     // A pending offer or a new network list needs a body even when the config is unchanged (§2.3).

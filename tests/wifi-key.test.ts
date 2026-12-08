@@ -10,6 +10,7 @@ import {
   firmwareSupportsWifi,
   keyUsable,
   pinKey,
+  reportCounts,
   settleKeyState,
   type KeyState,
 } from "@/lib/wifi";
@@ -138,12 +139,17 @@ describe("conflict signals", () => {
 });
 
 describe("exits", () => {
-  it("(a) Setup's pin ends any conflict, drops the pending key and unblocks", () => {
+  it("(a) Setup's pin ends any conflict and drops the pending key; only Link to console unblocks", () => {
     const conflicted = register(trusted, { wifiPk: B, apiKeyId: OTHER_KEY });
+    const pinned = pinKey(conflicted, B);
+    expect(pinned).toMatchObject({ wifiPk: B, status: "confirmed", conflict: null, pendingPk: null });
     const blocked = blockKey(conflicted, T0);
-    const s = pinKey(blocked, B);
-    expect(s).toMatchObject({ wifiPk: B, status: "confirmed", conflict: null, pendingPk: null, blockedAt: null });
-    expect(keyUsable(s)).toBe(true);
+    const stillBlocked = pinKey(blocked, B);
+    expect(stillBlocked.blockedAt).toBe(blocked.blockedAt);
+    expect(keyUsable(stillBlocked)).toBe(false);
+    const linked = pinKey(blocked, B, true);
+    expect(linked).toMatchObject({ wifiPk: B, status: "confirmed", conflict: null, blockedAt: null });
+    expect(keyUsable(linked)).toBe(true);
   });
 
   it("(b) Block revokes every key that raised the conflict and the pending key's sender", () => {
@@ -194,5 +200,21 @@ describe("exits", () => {
     const keyConflict = register(confirmed, { wifiPk: B, apiKeyId: OTHER_KEY });
     expect(canDismiss(keyConflict)).toBe(false);
     expect(dismissConflict(keyConflict)).toEqual(keyConflict);
+  });
+});
+
+describe("whose report counts", () => {
+  it("only the pinned device key, with a usable key", () => {
+    expect(reportCounts(trusted, BOARD_KEY, T0)).toBe(true);
+    expect(reportCounts(trusted, OTHER_KEY, T0)).toBe(false);
+    expect(reportCounts(confirmed, BOARD_KEY, T0)).toBe(true);
+    // Pinned but not registered yet: nobody's report counts.
+    expect(reportCounts(pinKey(trusted, A), BOARD_KEY, T0)).toBe(false);
+    // A conflict, a pending key or Block stops it, for the board's own key too.
+    expect(reportCounts(register(confirmed, { wifiPk: B, apiKeyId: OTHER_KEY }), BOARD_KEY, T0)).toBe(false);
+    expect(reportCounts(poll(confirmed, { hasNet: false }), BOARD_KEY, T0)).toBe(false);
+    expect(reportCounts(blockKey(confirmed, T0), BOARD_KEY, T0)).toBe(false);
+    expect(reportCounts(register(EMPTY_KEY_STATE), BOARD_KEY, T0)).toBe(false);
+    expect(reportCounts(null, BOARD_KEY, T0)).toBe(false);
   });
 });

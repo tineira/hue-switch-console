@@ -19,7 +19,7 @@ import {
   parseScenes,
 } from "@/lib/parse";
 import type { TopologySnapshot } from "@/lib/types";
-import { firmwareSupportsWifi, parseWifiList, parseWifiPk } from "@/lib/wifi";
+import { firmwareSupportsWifi, parseWifiList, parseWifiPk, reportCounts } from "@/lib/wifi";
 import { getWifiSwitch, wifiDatabaseError } from "@/lib/wifi-db";
 import { applyDeviceKeyEvent, mergeRegisterWifiList, recordWifiListError } from "@/lib/wifi-flow";
 
@@ -92,12 +92,11 @@ export async function POST(req: Request) {
   if (!channels) {
     return jsonError(400, "channels[] is invalid");
   }
-  // Home Wi-Fi (docs/device-api.md, § Home Wi-Fi networks). A malformed wifi_list is ignored
-  // with a field error, so a firmware bug never takes a switch off the console.
-  const wifiPk = parseWifiPk(raw.wifi_pk);
-  if (wifiPk === null) {
-    return jsonError(400, "wifi_pk must be 43 base64url characters");
-  }
+  // Home Wi-Fi (docs/device-api.md, § Home Wi-Fi networks). A malformed wifi_pk or wifi_list
+  // is ignored with a field error, so a firmware bug never takes a switch off the console.
+  const parsedPk = parseWifiPk(raw.wifi_pk);
+  const wifiPk = parsedPk ?? undefined;
+  const wifiPkError = parsedPk === null ? "wifi_pk must be 43 base64url characters" : null;
   const wifiList = parseWifiList(raw.wifi_list);
   const wifiListError = wifiList === null ? "wifi_list is invalid" : null;
 
@@ -163,15 +162,19 @@ export async function POST(req: Request) {
 
     const now = Date.now();
     const firmware = parseRegisterFirmware(raw.firmware);
-    await applyDeviceKeyEvent(device.userId, mac, {
+    const key = await applyDeviceKeyEvent(device.userId, mac, {
       kind: "register",
       apiKeyId: device.keyId,
       wifiPk: wifiPk ?? null,
       firmwareOk: firmwareSupportsWifi(product, firmware ?? null),
       now,
     });
-    if (wifiList) await mergeRegisterWifiList(device.userId, mac, wifiList, now);
-    if (wifiListError) await recordWifiListError(device.userId, mac, wifiListError);
+    // Only the switch's pinned device key, with a usable key, changes its network state.
+    if (reportCounts(key, device.keyId, now)) {
+      if (wifiList) await mergeRegisterWifiList(device.userId, mac, wifiList, now);
+      const fieldError = wifiPkError ?? wifiListError;
+      if (fieldError) await recordWifiListError(device.userId, mac, fieldError);
+    }
 
     return jsonOk({
       ok: true,
@@ -183,6 +186,7 @@ export async function POST(req: Request) {
       rooms: rooms.length,
       scenes: scenes.length,
       snapshot: snapshotStatus,
+      ...(wifiPkError ? { wifi_pk_error: wifiPkError } : {}),
       ...(wifiListError ? { wifi_list_error: wifiListError } : {}),
     });
   } catch (err) {

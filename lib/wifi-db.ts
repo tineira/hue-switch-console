@@ -210,28 +210,6 @@ export async function getPin(userId: string, mac: string): Promise<string | null
   return rows[0] ? String((rows[0] as Row).wifi_pk) : null;
 }
 
-export async function upsertPin(userId: string, mac: string, wifiPk: string) {
-  await sql()`
-    insert into wifi_key_pins (user_id, mac, wifi_pk, pinned_at)
-    values (${userId}, ${mac}, ${wifiPk}, now())
-    on conflict (user_id, mac) do update set wifi_pk = excluded.wifi_pk, pinned_at = now()
-  `;
-}
-
-export async function recordKeyEvent(input: {
-  userId: string;
-  mac: string;
-  action: "pin" | "block" | "dismiss";
-  wifiPk?: string | null;
-  details?: Record<string, unknown>;
-}) {
-  await sql()`
-    insert into wifi_key_events (user_id, mac, action, wifi_pk, details)
-    values (${input.userId}, ${input.mac}, ${input.action}, ${input.wifiPk ?? null},
-            ${input.details ? JSON.stringify(input.details) : null}::jsonb)
-  `;
-}
-
 /** Compare-and-set of the key state. false: another request changed it first (re-read, retry). */
 export async function writeKeyState(
   userId: string,
@@ -259,6 +237,167 @@ export async function writeKeyState(
     returning id
   `;
   return rows.length > 0;
+}
+
+type Tag = (strings: TemplateStringsArray, ...values: unknown[]) => { text: string; values: unknown[] };
+
+/**
+ * The key-state write as its own guard (see writeNetworks). `pin`: a Setup pin also resets the
+ * recorded u counter and moves net_version (a list write that read before the pin must retry).
+ * `keyChanged`: the list revision moves too, since blobs sealed to the old key are dropped.
+ */
+function guardedKeyUpdate(
+  tx: Tag,
+  userId: string,
+  switchId: string,
+  expectedVersion: number,
+  key: KeyState,
+  options: { pin?: boolean; keyChanged?: boolean } = {},
+) {
+  const pin = options.pin === true;
+  const keyChanged = options.keyChanged === true;
+  return tx`
+    with u as (
+      update switches set
+        wifi_pk = ${key.wifiPk},
+        wifi_pk_status = ${key.status},
+        wifi_pk_key_id = ${key.keyId}::uuid,
+        wifi_pk_pending = ${key.pendingPk},
+        wifi_pk_pending_key_id = ${key.pendingKeyId}::uuid,
+        wifi_conflict = ${key.conflict},
+        wifi_conflict_key_ids = ${key.conflictKeyIds}::uuid[],
+        wifi_conflict_at = ${key.conflictAt}::timestamptz,
+        wifi_conflict_clean_at = ${key.conflictCleanAt}::timestamptz,
+        wifi_blocked_at = ${key.blockedAt}::timestamptz,
+        wifi_grandfathered = ${key.grandfathered},
+        wifi_state_version = wifi_state_version + 1,
+        net_u_high = case when ${pin} then 0 else net_u_high end,
+        net_version = case when ${pin} then net_version + 1 else net_version end,
+        net_rev = case when ${keyChanged} then net_rev + 1 else net_rev end
+      where id = ${switchId} and user_id = ${userId} and wifi_state_version = ${expectedVersion}
+      returning 1
+    )
+    select 1 / (case when (select count(*) from u) = 1 then 1 else 0 end) as ok
+  `;
+}
+
+function auditInsert(
+  tx: Tag,
+  input: { userId: string; mac: string; action: "pin" | "block" | "dismiss"; wifiPk?: string | null; details?: Record<string, unknown> },
+) {
+  return tx`
+    insert into wifi_key_events (user_id, mac, action, wifi_pk, details)
+    values (${input.userId}, ${input.mac}, ${input.action}, ${input.wifiPk ?? null},
+            ${input.details ? JSON.stringify(input.details) : null}::jsonb)
+  `;
+}
+
+function isCasMiss(err: unknown): boolean {
+  return (err as { code?: string })?.code === CAS_MISS;
+}
+
+/**
+ * Setup's pin, all or nothing: the pin row, the audit row and, when the switch row exists, its
+ * key state (guarded), the u counter reset, and blobs sealed to a replaced key marked "re-enter
+ * the password". false: the key state moved under us (re-read, retry).
+ */
+export async function writePin(input: {
+  userId: string;
+  mac: string;
+  wifiPk: string;
+  link: boolean;
+  sw: { switchId: string; stateVersion: number; key: KeyState; keyChanged: boolean } | null;
+}): Promise<boolean> {
+  const { userId, mac, wifiPk } = input;
+  try {
+    await sql().transaction((tx) => {
+      const queries = [];
+      if (input.sw) {
+        queries.push(
+          guardedKeyUpdate(tx, userId, input.sw.switchId, input.sw.stateVersion, input.sw.key, {
+            pin: true,
+            keyChanged: input.sw.keyChanged,
+          }),
+        );
+        if (input.sw.keyChanged) {
+          queries.push(tx`
+            update switch_networks
+            set sealed = null, reenter = true, sent_rev = null, delivered_at = null, moved_at = null
+            where user_id = ${userId} and switch_id = ${input.sw.switchId}
+              and sealed is not null and delivered_at is null and not reenter
+          `);
+        }
+      }
+      queries.push(tx`
+        insert into wifi_key_pins (user_id, mac, wifi_pk, pinned_at)
+        values (${userId}, ${mac}, ${wifiPk}, now())
+        on conflict (user_id, mac) do update set wifi_pk = excluded.wifi_pk, pinned_at = now()
+      `);
+      queries.push(auditInsert(tx, { userId, mac, action: "pin", wifiPk, details: { link: input.link } }));
+      return queries;
+    });
+    return true;
+  } catch (err) {
+    if (isCasMiss(err)) return false;
+    throw err;
+  }
+}
+
+/**
+ * Block, all or nothing: the Blocked key state (guarded), the revocation of every recorded
+ * device key of this account, and the audit row. A failure leaves nothing done, so a retry
+ * reads the same recorded keys and revokes them. Returns the ids this call revoked, or false.
+ */
+export async function writeBlock(input: {
+  userId: string;
+  mac: string;
+  switchId: string;
+  stateVersion: number;
+  key: KeyState;
+  keyIds: string[];
+  switches: string[];
+}): Promise<string[] | false> {
+  const { userId } = input;
+  try {
+    const results = await sql().transaction((tx) => [
+      guardedKeyUpdate(tx, userId, input.switchId, input.stateVersion, input.key),
+      tx`
+        update device_api_keys set revoked_at = now()
+        where user_id = ${userId} and id = any(${input.keyIds}::uuid[]) and revoked_at is null
+        returning id
+      `,
+      auditInsert(tx, {
+        userId,
+        mac: input.mac,
+        action: "block",
+        details: { revoked_key_ids: input.keyIds, switches: input.switches },
+      }),
+    ]);
+    return (results[1] ?? []).map((row) => String((row as Row).id));
+  } catch (err) {
+    if (isCasMiss(err)) return false;
+    throw err;
+  }
+}
+
+/** Dismiss with its audit row, all or nothing. */
+export async function writeDismiss(input: {
+  userId: string;
+  mac: string;
+  switchId: string;
+  stateVersion: number;
+  key: KeyState;
+}): Promise<boolean> {
+  try {
+    await sql().transaction((tx) => [
+      guardedKeyUpdate(tx, input.userId, input.switchId, input.stateVersion, input.key),
+      auditInsert(tx, { userId: input.userId, mac: input.mac, action: "dismiss" }),
+    ]);
+    return true;
+  } catch (err) {
+    if (isCasMiss(err)) return false;
+    throw err;
+  }
 }
 
 export type NetChange = {
@@ -319,38 +458,36 @@ export async function writeNetworks(userId: string, changes: NetChange[]): Promi
   const rowsJson = JSON.stringify(rows);
   try {
     await sql().transaction((tx) => [
+      // The update is its own guard: unless it moved every switch from its expected version,
+      // the division by zero aborts the transaction, so the delete and insert never run.
       tx`
-        update switches s set
-          net_version = s.net_version + 1,
-          net_rev = case
-            when c.bump then greatest(s.net_rev + 1, coalesce(c.past, 0))
-            when c.past is not null then greatest(s.net_rev, c.past)
-            else s.net_rev
-          end,
-          net_applied_rev = case when c.set_applied then c.applied_rev else s.net_applied_rev end,
-          net_in_use_since = case
-            when c.set_in_use and c.in_use is distinct from s.net_in_use then now()
-            else s.net_in_use_since
-          end,
-          net_in_use = case when c.set_in_use then c.in_use else s.net_in_use end,
-          net_wifi_list = case when c.set_list then c.wifi_list else s.net_wifi_list end,
-          net_u_high = greatest(s.net_u_high, coalesce(c.u_high, 0)),
-          net_error = case when c.set_error then c.error else s.net_error end,
-          net_error_at = case when c.set_error then now() else s.net_error_at end
-        from jsonb_to_recordset(${controlJson}::jsonb) as c(
-          switch_id uuid, expected integer, bump boolean, past integer,
-          set_applied boolean, applied_rev integer, set_in_use boolean, in_use text,
-          set_list boolean, wifi_list jsonb, u_high integer, set_error boolean, error text
+        with u as (
+          update switches s set
+            net_version = s.net_version + 1,
+            net_rev = case
+              when c.bump then greatest(s.net_rev + 1, coalesce(c.past, 0))
+              when c.past is not null then greatest(s.net_rev, c.past)
+              else s.net_rev
+            end,
+            net_applied_rev = case when c.set_applied then c.applied_rev else s.net_applied_rev end,
+            net_in_use_since = case
+              when c.set_in_use and c.in_use is distinct from s.net_in_use then now()
+              else s.net_in_use_since
+            end,
+            net_in_use = case when c.set_in_use then c.in_use else s.net_in_use end,
+            net_wifi_list = case when c.set_list then c.wifi_list else s.net_wifi_list end,
+            net_u_high = greatest(s.net_u_high, coalesce(c.u_high, 0)),
+            net_error = case when c.set_error then c.error else s.net_error end,
+            net_error_at = case when c.set_error then now() else s.net_error_at end
+          from jsonb_to_recordset(${controlJson}::jsonb) as c(
+            switch_id uuid, expected integer, bump boolean, past integer,
+            set_applied boolean, applied_rev integer, set_in_use boolean, in_use text,
+            set_list boolean, wifi_list jsonb, u_high integer, set_error boolean, error text
+          )
+          where s.id = c.switch_id and s.user_id = ${userId} and s.net_version = c.expected
+          returning s.id
         )
-        where s.id = c.switch_id and s.user_id = ${userId} and s.net_version = c.expected
-      `,
-      // The guard: every switch moved exactly one version, or the transaction aborts.
-      tx`
-        select 1 / (case when count(*) = ${changes.length} then 1 else 0 end) as ok
-        from switches s
-        join jsonb_to_recordset(${controlJson}::jsonb) as c(switch_id uuid, expected integer)
-          on s.id = c.switch_id
-        where s.user_id = ${userId} and s.net_version = c.expected + 1
+        select 1 / (case when (select count(*) from u) = ${changes.length} then 1 else 0 end) as ok
       `,
       tx`
         delete from switch_networks
@@ -380,17 +517,6 @@ export async function writeNetworks(userId: string, changes: NetChange[]): Promi
 export async function nextNetworkId(): Promise<string> {
   const rows = await sql()`select nextval('wifi_network_seq') as n`;
   return `c${Number((rows[0] as Row).n).toString(36)}`;
-}
-
-/** Block: revoke these device keys of this account. Returns the ids revoked. */
-export async function revokeKeys(userId: string, keyIds: string[]): Promise<string[]> {
-  if (keyIds.length === 0) return [];
-  const rows = await sql()`
-    update device_api_keys set revoked_at = now()
-    where user_id = ${userId} and id = any(${keyIds}::uuid[]) and revoked_at is null
-    returning id
-  `;
-  return rows.map((row) => String((row as Row).id));
 }
 
 /** Every switch of this account that last used one of these device keys. */
@@ -438,12 +564,17 @@ export async function withRetry<T>(step: () => Promise<T | false>): Promise<T> {
  */
 export function wifiDatabaseError(err: unknown) {
   if (err instanceof WifiBusyError) return jsonError(503, "busy");
+  logWifiError(err);
+  return jsonError(500, "database_error");
+}
+
+/** Logs a Wi-Fi store error by code and name only (never a row, never a detail). */
+export function logWifiError(err: unknown) {
   const e = (err ?? {}) as { code?: unknown; constraint?: unknown; table?: unknown; name?: unknown };
-  console.error("database error", {
+  console.error("wifi database error", {
     code: typeof e.code === "string" ? e.code : undefined,
     constraint: typeof e.constraint === "string" ? e.constraint : undefined,
     table: typeof e.table === "string" ? e.table : undefined,
     name: typeof e.name === "string" ? e.name : undefined,
   });
-  return jsonError(500, "database_error");
 }

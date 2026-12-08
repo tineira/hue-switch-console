@@ -75,6 +75,41 @@ describe("parsing", () => {
     expect(isSealed(SEALED.slice(1))).toBe(false);
     expect(isWifiPk("A".repeat(43))).toBe(false); // all zero
   });
+
+  it("refuses every low-order X25519 key, with or without bit 255 set", () => {
+    const lowOrder = [
+      "0000000000000000000000000000000000000000000000000000000000000000",
+      "0100000000000000000000000000000000000000000000000000000000000000",
+      "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+      "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+      "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    ];
+    const sk = crypto.generateKeyPairSync("x25519").privateKey;
+    for (const hex of lowOrder) {
+      const bytes = Buffer.from(hex, "hex");
+      expect(isWifiPk(bytes.toString("base64url")), hex).toBe(false);
+      const high = Buffer.from(bytes);
+      high[31] |= 0x80;
+      expect(isWifiPk(high.toString("base64url")), hex + " high bit").toBe(false);
+      // Each one really is low order: X25519 with it gives all zero (Node refuses it).
+      let zero = true;
+      try {
+        const shared = crypto.diffieHellman({
+          privateKey: sk,
+          publicKey: crypto.createPublicKey({ key: { kty: "OKP", crv: "X25519", x: bytes.toString("base64url") }, format: "jwk" }),
+        });
+        zero = shared.every((b) => b === 0);
+      } catch {
+        zero = true;
+      }
+      expect(zero, hex).toBe(true);
+    }
+    // A real key passes.
+    const pub = crypto.createPublicKey(sk).export({ format: "jwk" }).x as string;
+    expect(isWifiPk(pub)).toBe(true);
+  });
 });
 
 describe("when networks is sent", () => {
@@ -139,32 +174,54 @@ describe("net_error", () => {
     row({ id: "u1", role: "primary" }),
     row({ id: "c4", role: "primary", next: true, sealed: SEALED, deliveredAt: null, sentRev: 3 }),
     row({ id: "c5", role: "backup", ssid: "Phone" }),
+    // A prepared change already delivered: its blob stays until promotion.
+    row({ id: "c6", role: "secondary", next: true, sealed: SEALED2, deliveredAt: AT, sentRev: 2 }),
+    row({ id: "u2", role: "secondary" }),
   ];
 
-  it("open:<id> drops every undelivered item and marks it re-enter", () => {
-    const out = applyNetError(rows, { kind: "open", id: "c4" }, null, T0);
+  it("open:<id> drops only the named item and marks it re-enter", () => {
+    const out = applyNetError(rows, { kind: "open", id: "c4" }, null, 0, T0);
     expect(out.find((r) => r.id === "c4")).toMatchObject({ reenter: true, sealed: null });
-    expect(pollList(out)?.map((i) => i.id)).toEqual(["u1", "c5"]);
+    expect(out.filter((r) => r.reenter).map((r) => r.id)).toEqual(["c4"]);
+    expect(out.find((r) => r.id === "c6")).toEqual(rows[3]);
   });
 
-  it("missing:<id> also drops the named item, even without a blob", () => {
-    const out = applyNetError(rows, { kind: "missing", id: "c5" }, null, T0);
-    expect(out.filter((r) => r.reenter).map((r) => r.id).sort()).toEqual(["c4", "c5"]);
+  it("missing:<id> drops only the named item, even without a blob", () => {
+    const out = applyNetError(rows, { kind: "missing", id: "c5" }, null, 0, T0);
+    expect(out.filter((r) => r.reenter).map((r) => r.id)).toEqual(["c5"]);
+    expect(out.find((r) => r.id === "c4")).toEqual(rows[1]);
   });
 
-  it("list rebuilds the u rows from the last wifi_list and drops unreported console rows", () => {
-    const out = applyNetError(rows, { kind: "list" }, [{ id: "u7", role: "primary", next: false, ssid: "Usb" }], T0);
-    expect(pollList(out)?.map((i) => i.id)).toEqual(["u7"]);
+  it("list drops undelivered blobs only, keeps console rows, and rebuilds the u rows", () => {
+    const out = applyNetError(
+      rows,
+      { kind: "list" },
+      [
+        { id: "u7", role: "primary", next: false, ssid: "Usb" },
+        { id: "u2", role: "secondary", next: false, ssid: "Casa" },
+      ],
+      2,
+      T0,
+    );
     expect(out.find((r) => r.id === "c4")?.reenter).toBe(true);
+    expect(out.find((r) => r.id === "c6")).toEqual(rows[3]);
+    expect(pollList(out)?.map((i) => i.id)).toEqual(["u7", "u2", "c6", "c5"]);
+    expect(new Set(out.map((r) => r.id)).size).toBe(out.length);
+  });
+
+  it("list never adds back a u id the console dropped (at or below the recorded counter)", () => {
+    const promoted = [row({ id: "c4", role: "primary" })];
+    const out = applyNetError(promoted, { kind: "list" }, [{ id: "u1", role: "primary", next: false, ssid: "Old" }], 1, T0);
+    expect(out.map((r) => r.id)).toEqual(["c4"]);
   });
 
   it("an unknown value changes nothing", () => {
-    expect(applyNetError(rows, { kind: "unknown", text: "x" }, null, T0)).toEqual(rows);
+    expect(applyNetError(rows, { kind: "unknown", text: "x" }, null, 0, T0)).toEqual(rows);
   });
 
   it("dropping the only primary leaves no list to send", () => {
     const only = [row({ id: "c9", role: "primary", sealed: SEALED, deliveredAt: null })];
-    expect(pollList(applyNetError(only, { kind: "open", id: "c9" }, null, T0))).toBeNull();
+    expect(pollList(applyNetError(only, { kind: "open", id: "c9" }, null, 0, T0))).toBeNull();
   });
 });
 
@@ -247,7 +304,7 @@ describe("per-home promotion, cancel and finish", () => {
 
   it("seals: re-enter a dropped item; a u id cannot be sealed by the console", () => {
     const h = home();
-    h[1].rows = applyNetError(h[1].rows, { kind: "open", id: "c4" }, null, T0);
+    h[1].rows = applyNetError(h[1].rows, { kind: "open", id: "c4" }, null, 0, T0);
     const out = addSeals(h, "c4", new Map([["s1", SEALED], ["s2", SEALED2]]));
     expect(out.ok && out.skipped).toEqual(["aaaaaaaaaaa1"]);
     expect(out.ok && out.rows.get("s2")?.find((r) => r.id === "c4")).toMatchObject({ reenter: false, sealed: SEALED2 });

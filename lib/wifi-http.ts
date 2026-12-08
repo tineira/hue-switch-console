@@ -18,9 +18,14 @@ export async function withBridge(
   const user = await getSessionUser();
   if (!user) return jsonError(401, "unauthorized");
   const { bridgeid: raw } = await context.params;
-  const bridgeid = decodeURIComponent(raw).trim();
-  if (!bridgeid) return jsonError(404, "not_found");
   try {
+    let bridgeid: string;
+    try {
+      bridgeid = decodeURIComponent(raw).trim();
+    } catch {
+      return jsonError(404, "not_found");
+    }
+    if (!bridgeid) return jsonError(404, "not_found");
     await ensureSchema();
     if (!(await bridgeExists(user.id, bridgeid))) return jsonError(404, "not_found");
     return await run(user.id, bridgeid);

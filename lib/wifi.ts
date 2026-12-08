@@ -34,11 +34,32 @@ function decodeB64url(value: string): Buffer | null {
   return bytes.toString("base64url") === value ? bytes : null;
 }
 
-/** `wifi_pk`: 43 base64url characters, 32 bytes, not all zero. */
+/**
+ * X25519 u-coordinates of small order (and their non-canonical forms below 2^255), the list
+ * libsodium refuses: a key on it gives a shared secret an attacker can predict.
+ */
+const LOW_ORDER_KEYS = new Set([
+  "0000000000000000000000000000000000000000000000000000000000000000",
+  "0100000000000000000000000000000000000000000000000000000000000000",
+  "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+  "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+  "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+  "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+  "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+]);
+
+/** The key's 32 bytes with bit 255 cleared (X25519 ignores it), as hex. */
+function canonicalKeyHex(bytes: Buffer): string {
+  const copy = Buffer.from(bytes);
+  copy[31] &= 0x7f;
+  return copy.toString("hex");
+}
+
+/** `wifi_pk`: 43 base64url characters, 32 bytes, not a low-order point. */
 export function isWifiPk(value: unknown): value is string {
   if (typeof value !== "string" || value.length !== 43) return false;
   const bytes = decodeB64url(value);
-  return bytes !== null && bytes.length === 32 && bytes.some((b) => b !== 0);
+  return bytes !== null && bytes.length === 32 && !LOW_ORDER_KEYS.has(canonicalKeyHex(bytes));
 }
 
 /** First 8 bytes of SHA-256 over the 32 raw key bytes, as `3f9a 0c21 77be 5d04`. */
@@ -365,7 +386,7 @@ export function settleKeyState(state: KeyState, now: number): KeyState {
  * conflict and Blocked end. The pinned device key is set again by the first register that
  * carries this key.
  */
-export function pinKey(state: KeyState, pin: string): KeyState {
+export function pinKey(state: KeyState, pin: string, link = false): KeyState {
   return {
     ...cleared(state),
     wifiPk: pin,
@@ -373,9 +394,17 @@ export function pinKey(state: KeyState, pin: string): KeyState {
     keyId: null,
     pendingPk: null,
     pendingKeyId: null,
-    blockedAt: null,
+    // Only Setup's Link to console unblocks; a pin alone confirms the key and ends a conflict.
+    blockedAt: link ? null : state.blockedAt,
     grandfathered: false,
   };
+}
+
+/** The caller is the switch's pinned device key and the key is usable: its report counts. */
+export function reportCounts(state: KeyState | null, apiKeyId: string, now: number): boolean {
+  if (!state) return false;
+  const settled = settleKeyState(state, now);
+  return settled.keyId !== null && settled.keyId === apiKeyId && keyUsable(settled);
 }
 
 /** The device keys Block revokes: every key that raised the conflict, and the pending key's sender. */
@@ -565,31 +594,44 @@ export function mergeWifiList(
 }
 
 /**
- * `net_error` (invariant 9). open/missing: the named item and every undelivered item (with a
- * blob) are dropped and marked "re-enter the password". list: the same, then the switch's rows
- * are rebuilt from its last `wifi_list`: its `u` rows are taken from it, and a delivered console
- * row it does not report is dropped. An unknown value changes nothing.
+ * `net_error` (invariant 9). open:<id> / missing:<id>: only the named item is dropped and marked
+ * "re-enter the password" (the switch could not open it, or does not hold it). list: every
+ * undelivered item with a blob is dropped the same way, and the switch's `u` rows are rebuilt
+ * from its last `wifi_list`: one row per id, and a `u` id at or below the recorded counter that
+ * the console already dropped is not added back. Delivered items, blobs included, and console
+ * rows are kept. An unknown value changes nothing.
  */
 export function applyNetError(
   rows: NetRow[],
   error: NetError,
   lastList: WifiItem[] | null,
+  uHigh: number,
   now: number,
 ): NetRow[] {
   if (error.kind === "unknown") return rows;
-  const named = error.kind === "list" ? null : error.id;
-  let out = rows.map((row) =>
-    !row.reenter && (row.sealed !== null || row.id === named)
-      ? { ...row, sealed: null, reenter: true, sentRev: null, deliveredAt: null, movedAt: null }
-      : row,
-  );
-  if (error.kind !== "list" || !lastList) return out;
+  const drop = (row: NetRow): NetRow => ({
+    ...row,
+    sealed: null,
+    reenter: true,
+    sentRev: null,
+    deliveredAt: null,
+    movedAt: null,
+  });
+  if (error.kind !== "list") {
+    return rows.map((row) => (!row.reenter && row.id === error.id ? drop(row) : row));
+  }
+  let out = rows.map((row) => (!row.reenter && row.sealed !== null && !row.deliveredAt ? drop(row) : row));
+  if (!lastList) return out;
   const at = new Date(now).toISOString();
-  const held = new Set(lastList.map((item) => item.id));
-  out = out.filter((row) => row.reenter || (!isBoardId(row.id) && held.has(row.id)));
-  for (const item of lastList) {
-    if (!isBoardId(item.id)) continue;
-    out = out.filter((row) => row.reenter || !(row.role === item.role && row.next === item.next));
+  const listed = new Map(lastList.filter((item) => isBoardId(item.id)).map((item) => [item.id, item]));
+  // u rows the board no longer reports go; the ones it reports stay as they are.
+  out = out.filter((row) => !isBoardId(row.id) || row.reenter || listed.has(row.id));
+  for (const item of listed.values()) {
+    if (out.some((row) => row.id === item.id && !row.reenter)) continue;
+    if ((uCounter(item.id) ?? 0) <= uHigh) continue; // dropped by the console: never back
+    out = out.filter(
+      (row) => row.id !== item.id && (row.reenter || !(row.role === item.role && row.next === item.next)),
+    );
     out.push({
       id: item.id,
       role: item.role,

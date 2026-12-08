@@ -25,6 +25,7 @@ import {
   promote,
   recordReport,
   removeRole,
+  reportCounts,
   servedNetRev,
   settleKeyState,
   shouldSendNetworks,
@@ -42,13 +43,13 @@ import {
   getWifiSwitch,
   listNetRows,
   listWifiSwitchesOnBridge,
-  recordKeyEvent,
-  revokeKeys,
   switchesOnKeys,
-  upsertPin,
   withRetry,
+  writeBlock,
+  writeDismiss,
   writeKeyState,
   writeNetworks,
+  writePin,
   type NetChange,
   type WifiSwitch,
 } from "@/lib/wifi-db";
@@ -92,54 +93,78 @@ export async function applyDeviceKeyEvent(
   });
 }
 
-/** Setup's pin (exit a). Works without a switch row; a pin of a new key resets the u counter. */
-export async function pinWifiKey(userId: string, mac: string, wifiPk: string): Promise<{ switchFound: boolean }> {
-  await upsertPin(userId, mac, wifiPk);
-  const found = await withRetry(async () => {
+/**
+ * Setup's pin (exit a), in one transaction with its audit row. Works without a switch row.
+ * Every pin resets the recorded u counter; a pin of a different key drops the blobs sealed to
+ * the old one. Only `link` (Setup's Link to console) ends a Block.
+ */
+export async function pinWifiKey(userId: string, mac: string, wifiPk: string, link: boolean): Promise<void> {
+  await withRetry(async () => {
     const sw = await getWifiSwitch(userId, mac);
-    if (!sw) return { found: false };
-    const next = pinKey(sw.key, wifiPk);
-    const resetUHigh = sw.key.wifiPk !== wifiPk;
-    return (await writeKeyState(userId, sw.switchId, sw.stateVersion, next, { resetUHigh })) ? { found: true } : false;
+    return writePin({
+      userId,
+      mac,
+      wifiPk,
+      link,
+      sw: sw
+        ? {
+            switchId: sw.switchId,
+            stateVersion: sw.stateVersion,
+            key: pinKey(sw.key, wifiPk, link),
+            keyChanged: sw.key.wifiPk !== wifiPk,
+          }
+        : null,
+    });
   });
-  await recordKeyEvent({ userId, mac, action: "pin", wifiPk });
-  return { switchFound: found.found };
 }
 
 export type BlockOutcome =
   | { ok: true; revokedKeyIds: string[]; switches: { mac: string; label: string | null }[] }
   | { ok: false; error: "not_found" | "nothing_to_block" };
 
-/** Block (exit b): revoke every recorded device key, name every switch on them, mark Blocked. */
+/**
+ * Block (exit b): the Blocked state, the revocation of every recorded device key and the audit
+ * row commit together; a failed attempt leaves the recorded keys in place for a retry.
+ */
 export async function blockSwitch(userId: string, mac: string, now: number): Promise<BlockOutcome> {
-  const step = await withRetry(async () => {
+  return withRetry(async () => {
     const sw = await getWifiSwitch(userId, mac);
     if (!sw) return { ok: false as const, error: "not_found" as const };
     const keyIds = blockKeyIds(sw.key);
     if (keyIds.length === 0) return { ok: false as const, error: "nothing_to_block" as const };
-    const next = blockKey(sw.key, now);
-    return (await writeKeyState(userId, sw.switchId, sw.stateVersion, next)) ? { ok: true as const, keyIds } : false;
+    const switches = await switchesOnKeys(userId, keyIds);
+    const revoked = await writeBlock({
+      userId,
+      mac,
+      switchId: sw.switchId,
+      stateVersion: sw.stateVersion,
+      key: blockKey(sw.key, now),
+      keyIds,
+      switches: switches.map((item) => item.mac),
+    });
+    if (revoked === false) return false;
+    return { ok: true as const, revokedKeyIds: keyIds, switches };
   });
-  if (!step.ok) return step;
-  const switches = await switchesOnKeys(userId, step.keyIds);
-  const revoked = await revokeKeys(userId, step.keyIds);
-  await recordKeyEvent({ userId, mac, action: "block", details: { revoked_key_ids: revoked, switches: switches.map((s) => s.mac) } });
-  return { ok: true, revokedKeyIds: revoked, switches };
 }
 
-/** Dismiss (exit d). */
+/** Dismiss (exit d), with its audit row. */
 export async function dismissWifiConflict(
   userId: string,
   mac: string,
 ): Promise<"ok" | "not_found" | "not_dismissable"> {
-  const result = await withRetry(async () => {
+  return withRetry(async () => {
     const sw = await getWifiSwitch(userId, mac);
     if (!sw) return "not_found" as const;
     if (!canDismiss(sw.key)) return "not_dismissable" as const;
-    return (await writeKeyState(userId, sw.switchId, sw.stateVersion, dismissConflict(sw.key))) ? ("ok" as const) : false;
+    const ok = await writeDismiss({
+      userId,
+      mac,
+      switchId: sw.switchId,
+      stateVersion: sw.stateVersion,
+      key: dismissConflict(sw.key),
+    });
+    return ok ? ("ok" as const) : false;
   });
-  if (result === "ok") await recordKeyEvent({ userId, mac, action: "dismiss" });
-  return result;
 }
 
 // ---------------------------------------------------------------- register: wifi_list
@@ -237,7 +262,7 @@ export async function wifiOnPoll(
   bridgeid: string,
   input: PollWifi,
 ): Promise<{ rev: number; items: PollItem[] } | null> {
-  await applyDeviceKeyEvent(userId, mac, {
+  const key = await applyDeviceKeyEvent(userId, mac, {
     kind: "poll",
     apiKeyId: input.apiKeyId,
     hasNet: input.net !== null,
@@ -245,6 +270,9 @@ export async function wifiOnPoll(
     now: input.now,
   });
   if (input.net === null) return null;
+  // Only the switch's pinned device key, with a usable key, reports `net`, `wifi` and
+  // `net_error` and gets `networks`; another key of the account changes nothing here.
+  if (!reportCounts(key, input.apiKeyId, input.now)) return null;
   const net = input.net;
 
   // The report.
@@ -252,7 +280,7 @@ export async function wifiOnPoll(
     const sw = await getWifiSwitch(userId, mac);
     if (!sw) return { next: null as string | null };
     const rows = stripFlags((await listNetRows(userId, [sw.switchId], true)).get(sw.switchId) ?? []);
-    let after = input.netError ? applyNetError(rows, input.netError, sw.netWifiList, input.now) : rows;
+    let after = input.netError ? applyNetError(rows, input.netError, sw.netWifiList, sw.uHigh, input.now) : rows;
     after = recordReport(after, { net, wifi: input.wifi, now: input.now });
     const nextRow = input.wifi ? rows.find((r) => r.id === input.wifi && r.next && !r.reenter) : undefined;
     const rowsChanged = !rowsEqual(rows, after);
