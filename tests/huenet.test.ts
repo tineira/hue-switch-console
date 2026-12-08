@@ -18,6 +18,7 @@ import {
   type NetForm,
 } from "@/lib/web-setup/huenet";
 import type { BytePort } from "@/lib/web-setup/serial";
+import { keyFingerprint as consoleFingerprint } from "@/lib/wifi";
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 
@@ -253,6 +254,14 @@ describe("the switch's Wi-Fi key", () => {
           .replace(/^`|`$/g, "");
       expect(row("`wifi_pk`")).toBe(fixture.wifi_pk);
       expect(row("fingerprint")).toBe(fixture.fingerprint);
+    }
+  });
+
+  it("shows the same fingerprint as the console's pages (lib/wifi.ts keyFingerprint)", async () => {
+    // lib/wifi.ts is server-only (node:crypto), so Setup keeps its WebCrypto copy; they must agree.
+    for (let seed = 0; seed < 16; seed += 1) {
+      const key = b64url(Uint8Array.from({ length: 32 }, (_, i) => (i * 29 + seed * 53 + 7) & 0xff));
+      expect(await wifiKeyFingerprint(key)).toBe(consoleFingerprint(key));
     }
   });
 
