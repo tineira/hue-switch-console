@@ -23,13 +23,27 @@ import {
   type UsbIdentity,
 } from "@/lib/web-setup/devices";
 import { ChipMismatchError, flashProduct } from "@/lib/web-setup/flash";
-import { hueBoot, hueClear, hueGet, hueGetSettled, huePair } from "@/lib/web-setup/huecmd";
+import {
+  hueBoot,
+  hueClear,
+  hueGet,
+  hueGetSettled,
+  huePair,
+  PORT_LOST,
+} from "@/lib/web-setup/huecmd";
 import {
   HueOkTimeoutError,
   lateUrlConfirmed,
   mintUsbDeviceToken,
   writeConsoleNvs,
 } from "@/lib/web-setup/hueset";
+import { hueNet, huePub, wifiKeyFingerprint, type NetSend } from "@/lib/web-setup/huenet";
+import {
+  homeNetworksHref,
+  loadHomeNetworks,
+  pinWifiKey,
+  type HomeNetworks,
+} from "@/lib/web-setup/wifi-api";
 import {
   PING_MISS_COPY,
   provisionWifi,
@@ -89,6 +103,7 @@ import {
   StepRow,
   type StepState,
 } from "@/app/setup/guide-parts";
+import { MoreNetworks, type SendOutcome } from "@/app/setup/more-networks";
 import {
   type ReactNode,
   useEffect,
@@ -141,6 +156,15 @@ type Detected = {
 };
 
 type Panel = "none" | "flash" | "after-flash";
+
+// The switch's Wi-Fi key as `HUEPUB` gave it, and whether the console recorded it (the pin).
+// "unsupported": older firmware (`HUEERR unknown`), which also has no `HUENET`.
+type PinState = "pinning" | "pinned" | "unavailable" | { failed: string };
+type WifiKey =
+  | { kind: "unsupported" }
+  | { kind: "silent" }
+  | { kind: "failed"; message: string }
+  | { kind: "key"; mac: string; fingerprint: string; pin: PinState };
 
 // Install waits on the page for the person's hands: "boot" is BOOT+RESET on the Simple, "hold"
 // is BOOT held on a board Chrome could not identify (the Round resets itself once it answers).
@@ -478,6 +502,11 @@ export function SetupPanel({
   const [gate, setGate] = useState<Gate | null>(null);
   const [pairLeft, setPairLeft] = useState<number | null>(null);
   const [flashed, setFlashed] = useState<ProductId | null>(null);
+  const [wifiKey, setWifiKey] = useState<WifiKey | null>(null);
+  // The home's networks (its Bridge), for the names in the Wi-Fi step and the backup hint.
+  const [home, setHome] = useState<HomeNetworks | null>(null);
+  // A backup was stored on this board in this session; the console learns it at the next register.
+  const [backupSaved, setBackupSaved] = useState(false);
   const sessionRef = useRef<BytePort | null>(null);
   const portRef = useRef<SerialPort | null>(null);
   const detectGen = useRef(0);
@@ -554,6 +583,9 @@ export function SetupPanel({
       setScanHint(null);
       setUsbLog([]);
       setRecheckTries(0);
+      setWifiKey(null);
+      setHome(null);
+      setBackupSaved(false);
       const info = port.getInfo();
       const usb = identifyUsb(info.usbVendorId, info.usbProductId);
       const knownBoard = usb.kind === "c6" || usb.kind === "s3";
@@ -634,6 +666,16 @@ export function SetupPanel({
           const mgen = ++manifestGen.current;
           void loadManifestFor(spec, mgen);
         }
+        // Only firmware with HUEGET can know HUEPUB; older firmware answers HUEERR unknown.
+        if (huesta?.mac) {
+          await confirmWifiKey(
+            session,
+            huesta.mac,
+            () => gen === detectGen.current && sessionRef.current === session,
+          );
+          if (gen !== detectGen.current) return;
+          void refreshHome(huesta.bid, gen);
+        }
         // Nothing answered to say which XIAO: start from the switch picked on the page.
         if (!knownBoard && !chip) preselectBoard();
       } else if (usb.kind === "other") {
@@ -688,6 +730,9 @@ export function SetupPanel({
     setScanHint(null);
     setUsbLog([]);
     setPercent(null);
+    setWifiKey(null);
+    setHome(null);
+    setBackupSaved(false);
     setRecheckTries(RECHECK_TRIES);
     setStatus(message);
     setBusy(false);
@@ -713,6 +758,95 @@ export function SetupPanel({
   // Only a switch the person picked in step 1 is chosen for them; otherwise they pick it here.
   function preselectBoard() {
     if (chosenProduct) void chooseBoard(chosenProduct === "round" ? "s3" : "c6");
+  }
+
+  /**
+   * `HUEPUB`, then the pin (`PUT /api/switches/{mac}/wifi-key`), so the console can seal to this
+   * key. Older firmware answers `HUEERR unknown`: nothing to pin, no error. `isCurrent` is false
+   * once the person moved on (another board, Disconnect): stale answers change nothing.
+   * Never throws: a failure here must not end Detect.
+   */
+  async function confirmWifiKey(
+    session: BytePort,
+    mac: string,
+    isCurrent: () => boolean,
+    // Only Link to console may unblock a Blocked switch (design invariant 3).
+    link = false,
+  ): Promise<WifiKey | null> {
+    let next: WifiKey;
+    try {
+      appendUsbLog("— HUEPUB —");
+      const answer = await huePub(session, appendUsbLog);
+      if (!isCurrent()) return null;
+      if (answer.kind === "unknown") {
+        next = { kind: "unsupported" };
+      } else if (answer.kind === "timeout") {
+        next = { kind: "silent" };
+      } else if (answer.kind === "failed") {
+        next = { kind: "failed", message: answer.reason };
+      } else {
+        const fingerprint = await wifiKeyFingerprint(answer.wifiPk);
+        if (!isCurrent()) return null;
+        setWifiKey({ kind: "key", mac, fingerprint, pin: "pinning" });
+        const pinned = await pinWifiKey(mac, answer.wifiPk, { link });
+        if (!isCurrent()) return null;
+        next = {
+          kind: "key",
+          mac,
+          fingerprint,
+          pin: pinned.kind === "failed" ? { failed: pinned.message } : pinned.kind,
+        };
+      }
+    } catch (err) {
+      if (!isCurrent()) return null;
+      appendUsbLog(`HUEPUB failed: ${errorMessage(err)}`);
+      next = { kind: "failed", message: "Could not read the switch's Wi-Fi key." };
+    }
+    setWifiKey(next);
+    return next;
+  }
+
+  async function refreshHome(bid: string, gen: number) {
+    const loaded = await loadHomeNetworks(bid);
+    if (gen !== detectGen.current) return;
+    setHome(loaded);
+    const primary = loaded?.primary;
+    if (primary) setSsid((prev) => prev || primary);
+  }
+
+  // The Wi-Fi step's `HUENET` lines, in one busy section on one session: a board connected
+  // meanwhile never gets a line meant for the previous one, and an answer that arrives after the
+  // person moved on changes nothing on the page. The lines go to the port and nowhere else.
+  async function runSaveNetworks(items: NetSend[]): Promise<SendOutcome> {
+    const session = sessionRef.current;
+    if (busyRef.current) return { sent: false, reason: "busy" };
+    if (!session || session.dead) {
+      setError("Connect the board again.");
+      return { sent: false, reason: "no-board" };
+    }
+    const current = () => sessionRef.current === session && !session.dead;
+    setBusy(true);
+    setError(null);
+    const done: string[] = [];
+    try {
+      for (const { role, line, removes } of items) {
+        if (!current()) throw new Error(PORT_LOST);
+        setStatus(removes ? `Removing the ${role} network…` : `Saving the ${role} network…`);
+        await hueNet(session, role, line, appendUsbLog);
+        if (!current()) return { sent: true };
+        done.push(removes ? `The ${role} network was removed.` : `The ${role} network is stored.`);
+        if (role === "backup") setBackupSaved(!removes);
+      }
+      setStatus(done.join(" "));
+    } catch (err) {
+      if (sessionRef.current === session) {
+        setError(errorMessage(err));
+        setStatus(done.length ? done.join(" ") : null);
+      }
+    } finally {
+      setBusy(false);
+    }
+    return { sent: true };
   }
 
   async function reread(session: BytePort) {
@@ -970,9 +1104,26 @@ export function SetupPanel({
     setError(null);
     setStatus("Saving device token…");
     try {
-      const token = await mintUsbDeviceToken(
-        usbKeyName({ mac: detected?.huesta?.mac, productId }),
-      );
+      // Pin the board's key again, with `link`, before the new device key: Link to console is the
+      // one step that may unblock a Blocked switch (design invariant 3), and HUECLR may have made
+      // a new key since Detect. The MAC is read fresh from the board, so the pin names this board.
+      let mac = detected?.huesta?.mac;
+      if (wifiKey?.kind !== "unsupported") {
+        const fresh = await hueGet(session, 6000, appendUsbLog);
+        if (!fresh?.mac) throw new Error("Could not read the board again. Check the cable and try again.");
+        mac = fresh.mac;
+        const key = await confirmWifiKey(session, mac, () => sessionRef.current === session, true);
+        // Firmware that answered HUEPUB at Detect must be confirmed now, or the link stops here.
+        const confirmed = key?.kind === "key" && (key.pin === "pinned" || key.pin === "unavailable");
+        if (wifiKey?.kind === "key" && !confirmed) {
+          throw new Error(
+            key?.kind === "key" && typeof key.pin === "object"
+              ? `${key.pin.failed} Linking needs it: a switch the console blocked stays blocked without it. Try again.`
+              : "The board did not give its Wi-Fi key again, so it was not linked. Try again.",
+          );
+        }
+      }
+      const token = await mintUsbDeviceToken(usbKeyName({ mac, productId }));
       // HUEOK url never came, but HUEGET shows the board saved the link anyway.
       let confirmedLate = false;
       try {
@@ -1031,6 +1182,7 @@ export function SetupPanel({
       }
       setStatus(PAIR_PROMPT);
       let paired = false;
+      let pairedBid = card.bid;
       while (Date.now() - started < PAIR_MS) {
         if (session.dead) {
           setError("Serial port lost. Connect the board again.");
@@ -1045,6 +1197,7 @@ export function SetupPanel({
           setDetected((prev) => (prev ? { ...prev, huesta: next } : prev));
           if (next.key) {
             paired = true;
+            pairedBid = next.bid;
             break;
           }
         }
@@ -1056,6 +1209,8 @@ export function SetupPanel({
       if (paired) {
         setStatus(null);
         setOpenStep(null);
+        // Now the board knows its Bridge: read that home's networks for the backup hint.
+        void refreshHome(pairedBid, detectGen.current);
       } else if (!session.dead) {
         setStatus("Pairing did not finish. The board is not paired. Try again.");
       }
@@ -1081,6 +1236,10 @@ export function SetupPanel({
     try {
       await hueClear(session, appendUsbLog);
       const card = await hueGetSettled(session, appendUsbLog);
+      // HUECLR erased the Wi-Fi key; HUEPUB makes a new one, and Setup pins it.
+      if (card?.mac && wifiKey?.kind !== "unsupported") {
+        await confirmWifiKey(session, card.mac, () => sessionRef.current === session);
+      }
       const looked = await readConsole(card);
       setDetected((prev) =>
         prev
@@ -1350,6 +1509,29 @@ export function SetupPanel({
 
   // ---------------------------------------------------------------- step bodies
 
+  // The fingerprint is the check against a console that would seal to a key of its own: the
+  // console's pages show the same one (docs/device-api.md, § Switch Wi-Fi key).
+  const wifiKeyLine =
+    wifiKey?.kind === "key" ? (
+      <p className="text-sm text-muted">
+        Wi-Fi key <span className="font-mono text-xs text-foreground">{wifiKey.fingerprint}</span>
+        {" · "}
+        {wifiKey.pin === "pinning" ? (
+          "recording it with the console…"
+        ) : wifiKey.pin === "pinned" ? (
+          "confirmed with the console. Its Wi-Fi pages show the same fingerprint for this switch."
+        ) : wifiKey.pin === "unavailable" ? (
+          "this console doesn't record Wi-Fi keys yet."
+        ) : (
+          <span className="text-warn">{wifiKey.pin.failed}</span>
+        )}
+      </p>
+    ) : wifiKey?.kind === "failed" ? (
+      <p className="text-sm text-warn">{wifiKey.message}</p>
+    ) : null;
+  const moreNetworks = wifiKey?.kind === "key";
+  const homeNamed = Boolean(home && (home.primary || home.secondary || home.backup));
+
   const connectBody = connected && detected ? (
     <>
       <p>
@@ -1382,6 +1564,7 @@ export function SetupPanel({
           This is {detected.consoleRecord?.label?.trim() || formatMac(card.mac)}, not {expected.name}.
         </p>
       ) : null}
+      {wifiKeyLine}
       <div className="flex flex-wrap gap-2">
         <button type="button" disabled={Boolean(blocked) || busy} onClick={() => void detect()} className={SECONDARY}>
           Connect another board
@@ -1691,6 +1874,12 @@ export function SetupPanel({
         <p className="text-muted">Connect the board again to change its Wi-Fi.</p>
       ) : (
         <div className="flex flex-col gap-3">
+          {moreNetworks ? (
+            <p className="text-muted">
+              {homeNamed ? "This home already has networks: their names are filled in. " : null}
+              Type each password: they go to the switch over this cable and never reach the console.
+            </p>
+          ) : null}
           <p className="text-muted">
             {intro === "scanning" ? (
               "The board is looking for networks. This takes a few seconds."
@@ -1742,6 +1931,7 @@ export function SetupPanel({
                       <span className="font-medium">{network.ssid}</span>
                       <span className="ml-2 text-xs text-muted">
                         {network.rssi} dBm · {secured ? "secured" : "open"}
+                        {home?.primary === network.ssid ? " · this home's primary" : ""}
                       </span>
                     </button>
                     {chosen ? (
@@ -1788,6 +1978,20 @@ export function SetupPanel({
               />
             </div>
           </details>
+          {moreNetworks ? (
+            <MoreNetworks
+              key={card?.mac ?? "board"}
+              homeSecondary={home?.secondary ?? null}
+              homeBackup={home?.backup ?? null}
+              busy={busy}
+              onSend={runSaveNetworks}
+            />
+          ) : wifiKey?.kind === "unsupported" ? (
+            <p className="text-sm text-muted">
+              This firmware stores one network. Newer firmware also stores a secondary network and a
+              backup network, your phone&apos;s hotspot.
+            </p>
+          ) : null}
         </div>
       )}
       {round ? (
@@ -1987,6 +2191,18 @@ export function SetupPanel({
                 minutes, or right away if you unplug it and plug it back in.
               </p>
               {showsNow("done")}
+              {moreNetworks && home && !home.backup && !backupSaved ? (
+                <p>
+                  This home has no backup network yet:{" "}
+                  <Link
+                    href={homeNetworksHref(home.bridgeid)}
+                    className="text-filament underline underline-offset-2"
+                  >
+                    add one
+                  </Link>
+                  .
+                </p>
+              ) : null}
               <div className="flex flex-wrap gap-2">
                 <Link href={switchHref} className={PRIMARY}>
                   Set up its {round ? "pages" : "buttons"}
@@ -2087,6 +2303,17 @@ export function SetupPanel({
                 value={!card.token ? "No" : consoleLookup === "revoked" ? "Yes · revoked" : "Yes"}
               />
               <Field label="Hue key" value={card.key ? "Yes" : "No"} />
+              <Field
+                label="Wi-Fi key"
+                value={
+                  wifiKey?.kind === "key"
+                    ? wifiKey.fingerprint
+                    : wifiKey?.kind === "unsupported"
+                      ? "Not on this firmware"
+                      : "—"
+                }
+                mono={wifiKey?.kind === "key"}
+              />
               <Field label="USB id" value={detected.usb.idText} mono />
               {detected.consoleRecord ? (
                 <>
@@ -2141,8 +2368,8 @@ export function SetupPanel({
       <details className="rounded-md border border-line bg-background p-3">
         <summary className="cursor-pointer text-sm font-medium">USB debug</summary>
         <p className="mt-1 text-xs text-muted">
-          Improv packets and HUE lines from the XIAO, and how Install connected. The token, the Wi-Fi
-          password, and the Hue key are not logged.
+          Improv packets and HUE lines from the XIAO, and how Install connected. The token, Wi-Fi
+          passwords (and the lines that carry them), and the Hue key are not logged.
         </p>
         <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap font-mono text-xs text-muted">
           {usbLog.length ? usbLog.join("\n") : "No USB traffic yet."}

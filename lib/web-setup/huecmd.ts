@@ -29,7 +29,7 @@ export async function drainLines(port: BytePort): Promise<void> {
 }
 
 /** First line that starts with HUE. Other bytes are ignored until the deadline. */
-async function nextHueLine(
+export async function nextHueLine(
   port: BytePort,
   timeoutMs: number,
   onLog?: HueLog,
