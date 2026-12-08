@@ -227,7 +227,8 @@ System states (English, one line): `Wi-Fi...`, `No Wi-Fi`, `No Bridge`, `Press B
 - `No Bridge`: the Bridge does not answer. The switch retries by itself and reconnects after a short Bridge or Wi-Fi outage without asking for the Bridge button.
 - `Press Bridge button`: no saved key, a BOOT 3 s hold, or the Bridge rejected the saved key twice. The switch pairs again by itself once the button is pressed.
 - `Token rejected` (console 401): full screen only when the switch has no recipes. With recipes, Ready stays and works, and a small error-colored dot at 6 o'clock (in the dimmer ring's gap) marks the rejected token.
-- A failed command is not a screen: the button ring flashes the theme's error color for about 0.7 s and Ready stays on the page. There is no `Hue error` screen (firmware 0.5.27 and later).
+- A failed command is not a screen: Ready stays on the page. There is no `Hue error` screen (firmware 0.5.27 and later).
+- **Command feedback (Round firmware 0.8.0 and later, both faces).** If the Bridge has not answered 400 ms after a gesture, a comet circles the rim until it does. Its colour is the theme colour with the best worst-case contrast against both `bg` and `fillOn`: `accent` if that reaches 3:1, otherwise the best of `ink`, white or black; it is drawn with a halo. A slow success ends with a thin confirm ring for 250 ms; a fast one shows nothing extra. On failure the page goes back to its state before the gesture and the rim turns the theme's `error` colour for about 4 s; the next tap retries. Older firmware instead flashes the ring in the `error` colour for about 0.7 s on failure, with no comet or confirm ring.
 
 ---
 
@@ -365,7 +366,7 @@ Fields per palette:
 | `fillOn` / `fillOff` | Inner disc |
 | `accent` | Ring and "on" / pressed state |
 | `ringTrack` | Empty dimmer track |
-| `error` | Wi‑Fi fail, failed-command ring flash, rejected-token dot (can be shared) |
+| `error` | Wi‑Fi fail, failed-command red rim (§7), rejected-token dot (can be shared) |
 
 Palettes (stable id, English copy):
 
@@ -560,7 +561,7 @@ Numbered rules the console and the firmware rely on. Code and the Round repo cit
 20. **Names on the circle = the circle set.** Page and scene: ASCII plus the accented letters the built-in 5×7 font has (`Niños` stays `Niños`); other letters fold to the plain letter (`Ángel` → `Angel`). Names are UTF-8 on the wire and in NVS; the firmware converts them to font codes when drawing.
 21. **Ring like the Hue app:** only the target's lights that are on. If the whole target is off, the drag turns it on at that %. `mode: lights` uses an absolute % on each light that is on, not a relative scale.
 22. **Tap = bedside lamp and double = group off** → `dim.mode = group` (rule 2), not the individual lights.
-23. **Touches while Hue answers:** the disc keeps accepting input. Optimistic ack (invert, fill, scene, ring). Last-wins. No `UI_BUSY` in Ready.
+23. **Touches while Hue answers:** the disc keeps accepting input. Optimistic ack (invert, fill, scene, ring). Last-wins. No `UI_BUSY` in Ready. From Round firmware 0.8.0, a slow answer shows the rim comet and a failure reverts the page and turns the rim red for about 4 s (§7).
 24. **Tap = light A and double = light B** (two different `light`s): the disc fill is split (left = tap, right = double). The touch area and gestures do not change. Each side keeps the on state of its `rid`; the toggle does not use a single per-page bit. Any other layout: whole disc.
 25. **Screen sleep:** per-device timeout in the console (default 30 s, 0 = always on). Black disc; the first touch only wakes.
 26. **A Fill page forces a horizontal swipe.** On Fill a vertical drag dims, so if any page of a switch has `face: "fill"`, its `pageSwipeAxis` is `horizontal`. The console never stores `vertical` with a Fill page (a save that would do so stores `horizontal`) and sends `horizontal` in the poll whenever a page is Fill. A firmware that knows `face` also treats the axis as horizontal in that case, so an inconsistent config cannot make a page unreachable.
