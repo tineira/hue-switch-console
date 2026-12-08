@@ -30,6 +30,10 @@ export type HomeSwitch = {
   key: KeyStatus;
   /** Only when `key` is `confirmed` or `trusted` and `conflict` is null: the key to seal to. */
   wifi_pk?: string | null;
+  /** The held key's fingerprint (`3f9a 0c21 77be 5d04`), or null. */
+  fingerprint?: string | null;
+  /** The pending (unconfirmed or different) key's fingerprint, or null. */
+  pending_fingerprint?: string | null;
   conflict: KeyConflict;
   blocked: boolean;
   net_in_use: NetworkItem | null;
@@ -93,6 +97,8 @@ export function wifiErrorText(result: { status: number; error: string }, fallbac
       return "This switch has no unusual key to block anymore.";
     case "not_dismissable":
       return "This alert can't be dismissed: confirm the key with Setup or block the switch.";
+    case "busy":
+      return `${fallback}: the console is busy with this switch. Try again in a moment.`;
     case "not_found":
       return "This Bridge or switch is not in your account.";
     case "network_error":

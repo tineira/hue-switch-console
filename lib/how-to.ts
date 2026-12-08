@@ -3,6 +3,7 @@
 
 import type { IlloId } from "@/lib/how-to-build";
 import { guideSteps } from "@/lib/setup-guide";
+import { WIFI_FIRMWARE } from "@/lib/wifi-home";
 
 export type Product = "round" | "simple";
 
@@ -61,7 +62,12 @@ export type SetupStep = {
   now?: { caption: string; visual: Visual } | "connect" | "install";
 };
 
-export type Task = { title: string; steps: string[] };
+export type Task = {
+  title: string;
+  steps: string[];
+  /** Where the task is done, shown after its steps. */
+  link?: { href: string; label: string };
+};
 
 export type StatusGroup = "setup" | "ok" | "bad";
 
@@ -205,6 +211,20 @@ export function tasks(product: Product): Task[] {
         "Several switches on one Bridge behind? **Update all** next to the Bridge updates them together.",
         "If an update fails, the switch keeps running the firmware it had. Click **Try again**.",
       ],
+    },
+    {
+      title: "Change your Wi-Fi password",
+      steps: [
+        "On **Switches**, click **Wi-Fi networks** next to your Bridge. The switches on one Bridge share its networks: a **primary**, an optional **secondary**, and a **backup** (your phone's hotspot).",
+        "Before you touch the router, add your phone's hotspot as the **backup** if the home has none. A switch that misses the change can still reach the console through it.",
+        "On the network you are changing, click **Prepare a password change** and type the new password. If the network name changes too (a new router), tick **The network name changes too**.",
+        "The password is sealed in your browser for each switch: the console relays it but can't read it. Keep the page open. The first check-in can take up to 30 minutes; after that the switches check in every 30 seconds while the page is open.",
+        "Once every switch has received it, change the password on the router. The switches move to it by themselves, usually within a minute or two.",
+        `A switch on older firmware knows only one network and can't take a prepared change: it needs ${
+          round ? `Round ${WIFI_FIRMWARE.round}` : `Simple ${WIFI_FIRMWARE.simple}`
+        } or later. The page names those switches; give them the new password over USB in **Setup** after the change.`,
+      ],
+      link: { href: "/switches", label: "Open Switches" },
     },
     {
       title: "Pair with the Bridge again",

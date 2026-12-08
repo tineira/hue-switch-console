@@ -7,7 +7,7 @@ export const subtle = webcrypto.subtle as unknown as SubtleCrypto;
 // lib/wifi-seal.ts: what a switch does with `sealed`. It returns the password or throws.
 // ---------------------------------------------------------------------------------------------
 
-export function b64urlDecode(text: string): Uint8Array {
+export function b64urlDecode(text: string): Uint8Array<ArrayBuffer> {
   return new Uint8Array(Buffer.from(text, "base64url"));
 }
 
@@ -18,7 +18,7 @@ export function b64urlEncode(bytes: Uint8Array): string {
 export async function referenceOpen(
   sealed: string,
   switchPrivate: CryptoKey,
-  switchPublicRaw: Uint8Array,
+  switchPublicRaw: Uint8Array<ArrayBuffer>,
   mac: string,
   role: string,
   ssid: string,
@@ -27,9 +27,9 @@ export async function referenceOpen(
   const blob = b64urlDecode(sealed);
   if (blob.length !== 126) throw new Error("blob size");
   if (blob[0] !== 1) throw new Error("version");
-  const epk = blob.subarray(1, 33);
-  const nonce = blob.subarray(33, 45);
-  const body = blob.subarray(45); // ciphertext (65) ‖ tag (16)
+  const epk = blob.slice(1, 33);
+  const nonce = blob.slice(33, 45);
+  const body = blob.slice(45); // ciphertext (65) ‖ tag (16)
 
   const ephemeralPublic = await subtle.importKey("raw", epk, { name: "X25519" }, false, []);
   const shared = new Uint8Array(
@@ -50,7 +50,7 @@ export async function referenceOpen(
     Buffer.from(ssid, "utf8"),
   ]);
   const plain = new Uint8Array(
-    await subtle.decrypt({ name: "AES-GCM", iv: nonce, additionalData: aad, tagLength: 128 }, aes, body),
+    await subtle.decrypt({ name: "AES-GCM", iv: nonce, additionalData: new Uint8Array(aad), tagLength: 128 }, aes, body),
   );
   if (plain.length !== 65) throw new Error("plaintext size");
   const len = plain[64];

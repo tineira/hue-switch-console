@@ -124,6 +124,15 @@ export function firmwareNeed(
   return { needs, latest: order === 0 || order === 1 ? newest : null };
 }
 
+/** "needs Simple 0.9.0 or later, which is not released yet", or "…: update it to 0.9.1". */
+export function firmwareLine(item: { product: string; firmware: string | null }, latest: { round: string; simple: string }): string {
+  const need = firmwareNeed(item, latest);
+  if (!need) return "needs a newer firmware";
+  return need.latest
+    ? `needs ${productName(item.product)} ${need.needs} or later: update it to ${need.latest}`
+    : `needs ${productName(item.product)} ${need.needs} or later, which is not released yet`;
+}
+
 export function networkText(item: NetworkItem): string {
   return `${ROLE_LABEL[item.role]} · ${item.ssid}`;
 }

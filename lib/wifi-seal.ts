@@ -41,7 +41,7 @@ export function base64url(bytes: Uint8Array): string {
 }
 
 /** Strict RFC 4648 §5 decode without padding; null when malformed. */
-export function fromBase64url(text: string): Uint8Array | null {
+export function fromBase64url(text: string): Uint8Array<ArrayBuffer> | null {
   if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) return null;
   const padded = text.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((text.length + 3) % 4);
   let binary: string;
@@ -57,7 +57,7 @@ export function fromBase64url(text: string): Uint8Array | null {
 }
 
 /** A switch's `wifi_pk`: 43 base64url characters for 32 bytes. Null when malformed. */
-export function wifiPublicKeyBytes(wifiPk: string): Uint8Array | null {
+export function wifiPublicKeyBytes(wifiPk: string): Uint8Array<ArrayBuffer> | null {
   if (wifiPk.length !== 43) return null;
   const bytes = fromBase64url(wifiPk);
   return bytes && bytes.length === KEY_BYTES ? bytes : null;
@@ -127,6 +127,30 @@ export type SealInput = {
  * `SealError` for bad input (a password over 64 bytes is refused before any crypto).
  */
 export async function sealPassword(input: SealInput, subtle: SubtleCrypto = crypto.subtle): Promise<string> {
+  return sealWith(input, subtle, async () => ({
+    ephemeral: (await subtle.generateKey({ name: "X25519" }, true, ["deriveBits"])) as CryptoKeyPair,
+    nonce: crypto.getRandomValues(new Uint8Array(NONCE_BYTES)),
+  }));
+}
+
+/**
+ * The same seal with a given ephemeral key pair and nonce. Only for the fixed test vector in
+ * docs/device-api.md: a real seal must use `sealPassword`, never a reused key or nonce.
+ */
+export async function sealPasswordForTestVector(
+  input: SealInput,
+  ephemeral: CryptoKeyPair,
+  nonce: Uint8Array<ArrayBuffer>,
+  subtle: SubtleCrypto = crypto.subtle,
+): Promise<string> {
+  return sealWith(input, subtle, async () => ({ ephemeral, nonce }));
+}
+
+async function sealWith(
+  input: SealInput,
+  subtle: SubtleCrypto,
+  fresh: () => Promise<{ ephemeral: CryptoKeyPair; nonce: Uint8Array<ArrayBuffer> }>,
+): Promise<string> {
   const { wifiPk, mac, role, ssid, password } = input;
   const passwordIssue = passwordProblem(password);
   if (passwordIssue) throw new SealError(passwordIssue);
@@ -137,9 +161,10 @@ export async function sealPassword(input: SealInput, subtle: SubtleCrypto = cryp
   const switchKey = wifiPublicKeyBytes(wifiPk);
   if (!switchKey) throw new SealError("Bad switch Wi-Fi key.");
 
-  const ephemeral = (await subtle.generateKey({ name: "X25519" }, true, ["deriveBits"])) as CryptoKeyPair;
+  const { ephemeral, nonce } = await fresh();
+  if (nonce.length !== NONCE_BYTES) throw new SealError("Bad nonce.");
   const epk = new Uint8Array(await subtle.exportKey("raw", ephemeral.publicKey));
-  const peer = await subtle.importKey("raw", switchKey as Uint8Array<ArrayBuffer>, { name: "X25519" }, false, []);
+  const peer = await subtle.importKey("raw", switchKey, { name: "X25519" }, false, []);
   let shared: Uint8Array;
   try {
     shared = new Uint8Array(await subtle.deriveBits({ name: "X25519", public: peer }, ephemeral.privateKey, 256));
@@ -168,7 +193,6 @@ export async function sealPassword(input: SealInput, subtle: SubtleCrypto = cryp
   plaintext[MAX_PASSWORD_BYTES] = passwordBytes.length;
   passwordBytes.fill(0);
 
-  const nonce = crypto.getRandomValues(new Uint8Array(NONCE_BYTES));
   let sealed: Uint8Array;
   try {
     sealed = new Uint8Array(

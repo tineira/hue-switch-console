@@ -36,7 +36,12 @@ export type NetworkForm =
 export type SubmitOutcome =
   | { ok: true; sealedFor: number; skipped: string[] }
   | { ok: false; problem: string }
-  | { ok: false; failed: WifiResult<WriteResult> & { ok: false } };
+  | { ok: false; failed: WifiResult<WriteResult> & { ok: false } }
+  /** The form changed or closed while sealing: nothing was sent. */
+  | { ok: false; stale: true };
+
+/** Whether the form that started a submit is still the one on screen (an epoch check). */
+export type StillCurrent = () => boolean;
 
 function checkInputs(ssid: string, password: string): string | null {
   return ssidProblem(ssid) ?? formPasswordProblem(password);
@@ -53,6 +58,7 @@ export async function submitNetwork(
   ssid: string,
   password: string,
   switches: HomeSwitch[],
+  isCurrent: StillCurrent = () => true,
   subtle?: SubtleCrypto,
 ): Promise<SubmitOutcome> {
   const problem = checkInputs(ssid, password);
@@ -60,6 +66,7 @@ export async function submitNetwork(
   const { targets } = sealTargets(switches);
   if (targets.length === 0) return { ok: false, problem: "No switch on this Bridge can receive it yet." };
   const seals = await sealForSwitches(targets, form.role, ssid, password, subtle);
+  if (!isCurrent()) return { ok: false, stale: true };
   const result =
     form.kind === "replace" ? await replaceBackup(bridgeid, ssid, seals) : await createNetwork(bridgeid, form.role, ssid, seals);
   if (!result.ok) return { ok: false, failed: result };
@@ -75,6 +82,7 @@ export async function submitReenter(
   item: { id: string; role: WifiRole; ssid: string },
   password: string,
   switches: HomeSwitch[],
+  isCurrent: StillCurrent = () => true,
   subtle?: SubtleCrypto,
 ): Promise<SubmitOutcome> {
   const problem = formPasswordProblem(password);
@@ -82,6 +90,7 @@ export async function submitReenter(
   const targets: SealTarget[] = sealTargets(switches).targets;
   if (targets.length === 0) return { ok: false, problem: "None of these switches can receive it yet." };
   const seals = await sealForSwitches(targets, item.role, item.ssid, password, subtle);
+  if (!isCurrent()) return { ok: false, stale: true };
   const result = await addSeals(bridgeid, item.id, seals);
   if (!result.ok) return { ok: false, failed: result };
   return { ok: true, sealedFor: targets.length, skipped: result.data.skipped ?? [] };

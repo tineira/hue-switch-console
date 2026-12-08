@@ -1,0 +1,157 @@
+import { describe, expect, it } from "vitest";
+import { tasks } from "@/lib/how-to";
+import type { HomeNetworks, HomeSwitch, RoleNext } from "@/lib/wifi-api";
+import {
+  changeStage,
+  changeStateOf,
+  firmwareLine,
+  firmwareNeed,
+  keyAlert,
+  lateForChange,
+  onBackup,
+  reenterGroups,
+  sealTargets,
+  skipReason,
+} from "@/lib/wifi-home";
+
+function sw(mac: string, extra: Partial<HomeSwitch> = {}): HomeSwitch {
+  return {
+    mac,
+    label: null,
+    product: "simple",
+    firmware: "0.9.0",
+    wifi_capable: true,
+    key: "confirmed",
+    wifi_pk: "k".repeat(43),
+    conflict: null,
+    blocked: false,
+    net_in_use: { id: "u1", role: "primary", next: false, ssid: "Casa" },
+    net_in_use_since: null,
+    networks: [{ id: "u1", role: "primary", next: false, ssid: "Casa", delivered: true }],
+    reenter: [],
+    ...extra,
+  };
+}
+
+function home(switches: HomeSwitch[], next: RoleNext | null = null): HomeNetworks {
+  return {
+    bridgeid: "001788FFFE123456",
+    roles: {
+      primary: { current: [{ ssid: "Casa", switches: switches.length }], next },
+      secondary: { current: [], next: null },
+      backup: { current: [], next: null },
+    },
+    switches,
+  };
+}
+
+const NEXT: RoleNext = { id: "c4", ssid: "Casa", sealed_for: 3, received: 1, moved: 0, can_cancel: true, not_moved: [] };
+
+describe("who gets a sealed copy", () => {
+  it("seals only to confirmed or trusted keys without a conflict, and names the others", () => {
+    const list = [
+      sw("000000000001"),
+      sw("000000000002", { key: "trusted" }),
+      sw("000000000003", { wifi_capable: false, key: "none", wifi_pk: null, firmware: "0.8.1" }),
+      sw("000000000004", { conflict: "key", wifi_pk: null }),
+      sw("000000000005", { key: "pending", wifi_pk: null }),
+      sw("000000000006", { key: "none", wifi_pk: null }),
+      sw("000000000007", { blocked: true }),
+      // A usable status but no key in the answer: never sealed.
+      sw("000000000008", { wifi_pk: null }),
+    ];
+    const { targets, left } = sealTargets(list);
+    expect(targets.map((t) => t.mac)).toEqual(["000000000001", "000000000002"]);
+    expect(left.map((l) => [l.item.mac, l.reason])).toEqual([
+      ["000000000003", "firmware"],
+      ["000000000004", "unconfirmed"],
+      ["000000000005", "unconfirmed"],
+      ["000000000006", "no_key"],
+      ["000000000007", "blocked"],
+      ["000000000008", "unconfirmed"],
+    ]);
+    expect(skipReason(sw("x", { conflict: "firmware", key: "confirmed" }))).toBe("unconfirmed");
+  });
+});
+
+describe("a prepared change", () => {
+  it("goes sending → ready → moving", () => {
+    expect(changeStage(NEXT, false)).toBe("sending");
+    expect(changeStage({ ...NEXT, received: 3 }, false)).toBe("ready");
+    expect(changeStage({ ...NEXT, received: 3 }, true)).toBe("moving");
+    expect(changeStage({ ...NEXT, received: 3, moved: 1, can_cancel: false }, false)).toBe("moving");
+    expect(changeStage({ ...NEXT, sealed_for: 0, received: 0 }, false)).toBe("sending");
+  });
+
+  it("tells each switch's state, and who can still take it", () => {
+    const moved = sw("000000000001", {
+      net_in_use: { id: "c4", role: "primary", next: true, ssid: "Casa" },
+      networks: [{ id: "c4", role: "primary", next: true, ssid: "Casa", delivered: true }],
+    });
+    const received = sw("000000000002", {
+      networks: [
+        { id: "u1", role: "primary", next: false, ssid: "Casa", delivered: true },
+        { id: "c4", role: "primary", next: true, ssid: "Casa", delivered: true },
+      ],
+    });
+    const waiting = sw("000000000003", {
+      networks: [{ id: "c4", role: "primary", next: true, ssid: "Casa", delivered: false }],
+    });
+    const late = sw("000000000004");
+    const old = sw("000000000005", { wifi_capable: false, key: "none", wifi_pk: null, networks: [] });
+    expect(changeStateOf(moved, NEXT)).toBe("moved");
+    expect(changeStateOf(received, NEXT)).toBe("received");
+    expect(changeStateOf(waiting, NEXT)).toBe("waiting");
+    expect(changeStateOf(late, NEXT)).toBe("none");
+    expect(lateForChange(home([moved, received, waiting, late, old], NEXT), NEXT).map((s) => s.mac)).toEqual(["000000000004"]);
+  });
+
+  it("groups re-enter items, and finds switches on the backup", () => {
+    const a = sw("000000000001", { reenter: [{ id: "c7", role: "backup", ssid: "Phone" }] });
+    const b = sw("000000000002", {
+      reenter: [{ id: "c7", role: "backup", ssid: "Phone" }],
+      net_in_use: { id: "c7", role: "backup", next: false, ssid: "Phone" },
+    });
+    const h = home([a, b]);
+    expect(reenterGroups(h).map((g) => [g.id, g.switches.length])).toEqual([["c7", 2]]);
+    expect(onBackup(h).map((s) => s.mac)).toEqual(["000000000002"]);
+  });
+});
+
+describe("alerts", () => {
+  it("puts Blocked first, then a different key, then firmware, then an unconfirmed first key", () => {
+    expect(keyAlert(sw("a", { blocked: true, conflict: "key" }))).toBe("blocked");
+    expect(keyAlert(sw("a", { conflict: "key" }))).toBe("unusual");
+    expect(keyAlert(sw("a", { conflict: "firmware" }))).toBe("firmware");
+    expect(keyAlert(sw("a", { key: "pending", wifi_pk: null }))).toBe("unconfirmed");
+    expect(keyAlert(sw("a"))).toBeNull();
+  });
+});
+
+describe("old firmware", () => {
+  it("says a release is not out yet instead of pointing at an older one", () => {
+    // Today's production: the current releases predate the feature.
+    const latest = { simple: "0.8.4", round: "0.10.0" };
+    expect(firmwareNeed({ product: "simple", firmware: "0.8.4" }, latest)).toEqual({ needs: "0.9.0", latest: null });
+    expect(firmwareLine({ product: "round", firmware: "0.10.0" }, latest)).toBe(
+      "needs Round 0.11.0 or later, which is not released yet",
+    );
+    expect(firmwareLine({ product: "simple", firmware: null }, { simple: "", round: "" })).toContain("not released yet");
+  });
+
+  it("names the release once it is out", () => {
+    const latest = { simple: "0.9.1", round: "0.11.0" };
+    expect(firmwareLine({ product: "simple", firmware: "0.8.4" }, latest)).toBe("needs Simple 0.9.0 or later: update it to 0.9.1");
+    expect(firmwareNeed({ product: "round", firmware: "0.10.0" }, latest)?.latest).toBe("0.11.0");
+  });
+});
+
+describe("How-to: Change your Wi-Fi password", () => {
+  it("is an everyday task on both switches and leads to Switches", () => {
+    for (const product of ["round", "simple"] as const) {
+      const task = tasks(product).find((t) => t.title === "Change your Wi-Fi password");
+      expect(task?.link?.href).toBe("/switches");
+      expect(task?.steps.join(" ")).toContain("**Wi-Fi networks**");
+    }
+  });
+});
