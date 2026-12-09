@@ -741,7 +741,7 @@ Query parameters, added to `GET /api/device/config`:
 
 | Parameter | Value |
 | --- | --- |
-| `net` | The list revision the switch has applied (NVS `wifi` `nrev`), a non-negative decimal integer of 1 to 9 digits. `0` = none (a fresh board, or after any USB write). Firmware with this feature always sends it. Present but invalid (10 or more digits, or not a number): ignored, never a `400`. The console stores nothing from that poll's `net`, `wifi` and `net_error`, sends no `networks`, and does not count it as a poll without `net` (no conflict) |
+| `net` | The list revision the switch has applied (NVS `wifi` `nrev`), a non-negative decimal integer of 1 to 9 digits. `0` = none (a fresh board, or after any USB write). Firmware with this feature always sends it. The console never serves a revision above 999999999: it moves past a greater `net` (below) only up to 900000000, and answers a `net` above that with its own revision. Present but invalid (10 or more digits, or not a number): ignored, never a `400`. The console stores nothing from that poll's `net`, `wifi` and `net_error`, sends no `networks`, and does not count it as a poll without `net` (no conflict) |
 | `wifi` | The `id` of the credential the switch is on now. The console records it, and when it changed (`net_in_use_since`) |
 | `net_error` | Sent on the first poll after a list failed to apply, then dropped (like `ota_error`): `open:<id>`, `missing:<id>` or `list` (below). Unknown values are stored for display, never a `400` |
 

@@ -24,6 +24,7 @@ import {
   recordReport,
   removeRole,
   servedNetRev,
+  NET_PAST_MAX,
   shouldSendNetworks,
   type HomeSwitch,
   type NetRow,
@@ -398,6 +399,23 @@ describe("bounded net (TIN-1545)", () => {
     expect(parseNetParam("")).toEqual({ net: null, present: true });
     expect(parseNetParam(null)).toEqual({ net: null, present: false });
     expect(parseNet("1000000000")).toBeNull();
+  });
+});
+
+describe("served revisions stay readable (TIN-1545 fix round)", () => {
+  it("every revision servedNetRev returns passes parseNet, with room for list bumps", () => {
+    const nets = [null, 0, 1, 9, 899_999_998, 899_999_999, 900_000_000, 999_999_998, 999_999_999];
+    const revs = [0, 1, 4, 899_999_999, 900_000_000];
+    for (const net of nets) {
+      for (const rev of revs) {
+        const served = servedNetRev(net, rev);
+        expect(parseNet(String(served)), `net=${net} rev=${rev}`).toBe(served);
+        // Moving past a reported net never goes above NET_PAST_MAX.
+        if (served !== rev) expect(served).toBeLessThanOrEqual(NET_PAST_MAX);
+      }
+    }
+    expect(servedNetRev(999_999_999, 4)).toBe(4);
+    expect(servedNetRev(899_999_999, 4)).toBe(900_000_000);
   });
 });
 

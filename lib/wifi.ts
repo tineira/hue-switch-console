@@ -526,9 +526,22 @@ export function shouldSendNetworks(input: {
   return input.net !== null && input.usable && input.hasList && input.netRev > 0 && input.net !== input.netRev;
 }
 
-/** The revision to serve: past the switch's when it reports a greater one (database restore). */
+/** The largest `net` parseNet reads (9 digits). The console never serves or stores more. */
+export const NET_MAX = 999_999_999;
+/**
+ * The highest revision the console moves past a switch's `net` to. It leaves 99,999,999 list
+ * bumps below NET_MAX, so a `net` reported by a device key can never push the revision to a value
+ * the switch would echo back unreadable.
+ */
+export const NET_PAST_MAX = 900_000_000;
+
+/**
+ * The revision to serve: past the switch's when it reports a greater one (database restore), but
+ * never above NET_PAST_MAX. A greater `net` than that is answered with the console's own revision
+ * (it differs, so the list is still sent and the switch applies it).
+ */
 export function servedNetRev(net: number | null, netRev: number): number {
-  return net !== null && net > netRev ? net + 1 : netRev;
+  return net !== null && net > netRev && net < NET_PAST_MAX ? net + 1 : netRev;
 }
 
 /** Rows still without `sentRev` are first carried by revision `rev`. */

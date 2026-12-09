@@ -10,12 +10,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 //   the old two-statement guard accepted a stale write.
 // - `failNextTransaction`: the next transaction throws (a dropped connection).
 // - `respond`: rows to answer for a plain query.
+// - `stateVersion`: the switch's wifi_state_version now. A writeNetworks guard whose control row
+//   carries a `state_expected` that differs from it matches nothing, as Postgres would; a control
+//   row without `state_expected` (or with null) is not compared.
 type Captured = { text: string; values: unknown[]; tx: number | null };
 const captured: Captured[] = [];
 const fake = {
   stale: false,
   failNextTransaction: false,
   txCount: 0,
+  stateVersion: null as number | null,
   respond: ((): Record<string, unknown>[] => []) as (text: string) => Record<string, unknown>[],
 };
 
@@ -50,6 +54,15 @@ vi.mock("@/lib/sql", () => {
         }
         if (fake.stale && queries.some((q) => GUARD.test(q.text))) {
           throw Object.assign(new Error("division by zero"), { code: "22012" });
+        }
+        if (fake.stateVersion !== null) {
+          for (const q of queries.filter((x) => GUARD.test(x.text) && /jsonb_to_recordset/.test(x.text))) {
+            const control = q.values.find((v) => typeof v === "string" && v.startsWith("[{")) as string | undefined;
+            const rows = control ? (JSON.parse(control) as { state_expected?: number | null }[]) : [];
+            if (rows.some((r) => r.state_expected != null && r.state_expected !== fake.stateVersion)) {
+              throw Object.assign(new Error("division by zero"), { code: "22012" });
+            }
+          }
         }
         return queries.map((q) => (/returning id/.test(q.text) && /device_api_keys/.test(q.text) ? [{ id: KEY }] : []));
       },
@@ -110,6 +123,7 @@ beforeEach(() => {
   captured.length = 0;
   fake.stale = false;
   fake.failNextTransaction = false;
+  fake.stateVersion = null;
   fake.respond = () => [];
 });
 
@@ -351,10 +365,11 @@ describe("TIN-1545 guards", () => {
   });
 
   it("a key state that moved after checkSeals stops the store (nothing written, busy after retries)", async () => {
+    // Every read says version 4 (checkSeals passes); the row is at 5 by the time the store runs.
     respondWithSwitch(switchRow());
     const flow = await import("@/lib/wifi-flow");
     const { WifiBusyError } = await import("@/lib/wifi-db");
-    fake.stale = true;
+    fake.stateVersion = 5;
     await expect(
       flow.runHomeOp(
         USER_A,
