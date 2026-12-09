@@ -310,3 +310,127 @@ describe("sealed never reaches a log", () => {
     }
   });
 });
+
+describe("TIN-1545 guards", () => {
+  it("a pin clears the last wifi_list in the same guarded update", async () => {
+    respondWithSwitch(switchRow({ net_wifi_list: [{ id: "u1", role: "primary", next: false, ssid: "Old" }] }));
+    const flow = await import("@/lib/wifi-flow");
+    await flow.pinWifiKey(USER_A, MAC, PK, false);
+    const guard = captured.find((q) => q.tx !== null && GUARD.test(q.text));
+    const match = /net_wifi_list = case when \$(\d+) then null else net_wifi_list end/.exec(guard?.text ?? "");
+    expect(match).not.toBeNull();
+    // The flag is the pin flag: true for a pin.
+    expect(guard?.values[Number(match![1]) - 1]).toBe(true);
+  });
+
+  it("Block and Dismiss leave the last wifi_list as it is", async () => {
+    const db = await import("@/lib/wifi-db");
+    const { EMPTY_KEY_STATE } = await import("@/lib/wifi");
+    await db.writeDismiss({ userId: USER_A, mac: MAC, switchId: SWITCH, stateVersion: 1, key: EMPTY_KEY_STATE });
+    const guard = captured.find((q) => q.tx !== null && GUARD.test(q.text));
+    const match = /net_wifi_list = case when \$(\d+) then null/.exec(guard?.text ?? "");
+    expect(guard?.values[Number(match![1]) - 1]).toBe(false);
+  });
+
+  it("a store after checkSeals also requires the key state it checked (wifi_state_version)", async () => {
+    respondWithSwitch(switchRow());
+    const flow = await import("@/lib/wifi-flow");
+    const out = await flow.runHomeOp(
+      USER_A,
+      "001788FFFE123456",
+      { kind: "create", role: "backup", ssid: "Phone", seals: [{ mac: MAC, wifiPk: PK, sealed: SEALED }] },
+      Date.now(),
+      async () => "c9",
+    );
+    expect(out).toMatchObject({ ok: true });
+    const guard = captured.find((q) => q.tx !== null && /update switches s set[\s\S]*net_version = s\.net_version \+ 1/.test(q.text));
+    expect(guard?.text).toMatch(/and \(c\.state_expected is null or s\.wifi_state_version = c\.state_expected\)/);
+    const control = JSON.parse(String(guard?.values.find((v) => typeof v === "string" && v.includes("state_expected"))));
+    // The version getWifiSwitch read (switchRow: wifi_state_version 4).
+    expect(control).toEqual([expect.objectContaining({ switch_id: SWITCH, expected: 7, state_expected: 4 })]);
+  });
+
+  it("a key state that moved after checkSeals stops the store (nothing written, busy after retries)", async () => {
+    respondWithSwitch(switchRow());
+    const flow = await import("@/lib/wifi-flow");
+    const { WifiBusyError } = await import("@/lib/wifi-db");
+    fake.stale = true;
+    await expect(
+      flow.runHomeOp(
+        USER_A,
+        "001788FFFE123456",
+        { kind: "create", role: "backup", ssid: "Phone", seals: [{ mac: MAC, wifiPk: PK, sealed: SEALED }] },
+        Date.now(),
+        async () => "c9",
+      ),
+    ).rejects.toBeInstanceOf(WifiBusyError);
+  });
+
+  it("cancel, finish and remove carry no key-state guard", async () => {
+    respondWithSwitch(switchRow());
+    fake.respond = (text) =>
+      /wifi_pk_status/.test(text) && /from switches/.test(text)
+        ? [switchRow()]
+        : /from switch_networks/.test(text)
+          ? [{ switch_id: SWITCH, id: "c8", role: "secondary", next: false, ssid: "Up", sealed: null, has_sealed: false, sent_rev: 1, delivered_at: null, moved_at: null, reenter: false }]
+          : [];
+    const flow = await import("@/lib/wifi-flow");
+    const out = await flow.runHomeOp(USER_A, "001788FFFE123456", { kind: "remove", role: "secondary" }, Date.now(), async () => "c9");
+    expect(out).toMatchObject({ ok: true });
+    const guard = captured.find((q) => q.tx !== null && /jsonb_to_recordset/.test(q.text) && /update switches s/.test(q.text));
+    const control = JSON.parse(String(guard?.values.find((v) => typeof v === "string" && v.includes("state_expected"))));
+    expect(control[0].state_expected).toBeNull();
+  });
+
+  it("a poll with an invalid net raises no conflict and writes nothing; a poll without net does", async () => {
+    respondWithSwitch(switchRow());
+    const flow = await import("@/lib/wifi-flow");
+    const base = { apiKeyId: KEY, net: null, wifi: null, netError: null, firmwareOk: true, now: Date.now() };
+    expect(await flow.wifiOnPoll(USER_A, MAC, "001788FFFE123456", { ...base, netPresent: true })).toBeNull();
+    expect(captured.some((q) => /^\s*(with u as \(\s*)?update/i.test(q.text))).toBe(false);
+    captured.length = 0;
+    // The key-state write answers its row (writeKeyState's compare-and-set holds).
+    fake.respond = (text) =>
+      /wifi_pk_status/.test(text) && /from switches/.test(text)
+        ? [switchRow()]
+        : /update switches set/.test(text)
+          ? [{ id: SWITCH }]
+          : [];
+    expect(await flow.wifiOnPoll(USER_A, MAC, "001788FFFE123456", { ...base, netPresent: false })).toBeNull();
+    const write = captured.find((q) => /update switches set[\s\S]*wifi_conflict = /.test(q.text));
+    expect(write?.values).toContain("firmware");
+  });
+});
+
+describe("DELETE /api/switches/{mac}: the Blocked check is in the delete (TIN-1545)", () => {
+  it("one statement deletes only an unblocked row; nothing deleted and Blocked reads as blocked", async () => {
+    const { removeSwitch } = await import("@/lib/db");
+    fake.respond = (text) =>
+      /delete from switches/.test(text)
+        ? [{ removed: 0, revoked: 0 }]
+        : /wifi_blocked_at is not null as blocked/.test(text)
+          ? [{ blocked: true }]
+          : [];
+    expect(await removeSwitch(USER_A, MAC)).toEqual({ removed: false, keyRevoked: false, blocked: true });
+    const del = captured.find((q) => /delete from switches/.test(q.text));
+    expect(del?.text).toMatch(/where user_id = \$1 and mac = \$2 and wifi_blocked_at is null/);
+    expect(del?.text).toMatch(/update device_api_keys/); // the revoke is in the same statement
+  });
+
+  it("a removed row is never read back as blocked", async () => {
+    const { removeSwitch } = await import("@/lib/db");
+    fake.respond = (text) => (/delete from switches/.test(text) ? [{ removed: 1, revoked: 1 }] : []);
+    expect(await removeSwitch(USER_A, MAC)).toEqual({ removed: true, keyRevoked: true, blocked: false });
+    expect(captured.some((q) => /as blocked/.test(q.text))).toBe(false);
+  });
+});
+
+describe("the session cookie is SameSite=Lax, so a cross-site POST to Block or Dismiss carries no session (TIN-1545)", () => {
+  it("better-auth's session cookie defaults to lax, and lib/better-auth.ts does not override it", async () => {
+    const { getCookies } = await import("better-auth/cookies");
+    const cookies = getCookies({ baseURL: "https://hue.example.org", advanced: { cookiePrefix: "hsw" } } as never);
+    expect(String(cookies.sessionToken.attributes.sameSite).toLowerCase()).toBe("lax");
+    const text = readFileSync(path.resolve(__dirname, "..", "lib/better-auth.ts"), "utf8");
+    expect(text).not.toMatch(/sameSite|defaultCookieAttributes|cookies\s*:/i);
+  });
+});

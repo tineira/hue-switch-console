@@ -554,6 +554,10 @@ Firmware that carries this feature: **Simple 0.9.0** and **Round 0.11.0** and
 later. Older firmware sends no `wifi_pk` and no `net`: it never gets
 `networks`, and the console's pages say it needs a newer firmware.
 
+Simple 0.9.0 and Round 0.11.0 apply `networks` only from a console reached over
+`https://`. A board whose console URL is plain `http://` (a LAN console, local
+dev) never applies `networks` from it; its networks come over USB only.
+
 ### Credentials and ids
 
 A switch keeps its list in its own NVS (namespace `wifi`, `usb-protocol.md`).
@@ -737,7 +741,7 @@ Query parameters, added to `GET /api/device/config`:
 
 | Parameter | Value |
 | --- | --- |
-| `net` | The list revision the switch has applied (NVS `wifi` `nrev`), a non-negative decimal integer. `0` = none (a fresh board, or after any USB write). Firmware with this feature always sends it. Malformed: treated as absent |
+| `net` | The list revision the switch has applied (NVS `wifi` `nrev`), a non-negative decimal integer of 1 to 9 digits. `0` = none (a fresh board, or after any USB write). Firmware with this feature always sends it. Present but invalid (10 or more digits, or not a number): ignored, never a `400`. The console stores nothing from that poll's `net`, `wifi` and `net_error`, sends no `networks`, and does not count it as a poll without `net` (no conflict) |
 | `wifi` | The `id` of the credential the switch is on now. The console records it, and when it changed (`net_in_use_since`) |
 | `net_error` | Sent on the first poll after a list failed to apply, then dropped (like `ota_error`): `open:<id>`, `missing:<id>` or `list` (below). Unknown values are stored for display, never a `400` |
 
@@ -929,7 +933,7 @@ Session cookie, scoped to the signed-in account and a Bridge it has (else
 | `GET` | `/api/bridges/{bridgeid}/networks` | The home's networks and its switches (below) |
 | `POST` | `/api/bridges/{bridgeid}/networks/sync` | The Wi‑Fi networks page calls it every 30 s while visible: every switch on that Bridge polls fast (30 s) for 15 min. Returns the same body as `GET` |
 | `POST` | `/api/bridges/{bridgeid}/networks` | `{ role, ssid, seals }`. A role the home has no network for: adds it as current. `primary` or `secondary` that has one: prepares a change (`next`). `409 change_pending` (a change is already prepared for the role), `409 use_replace` (`backup` that exists) |
-| `PUT` | `/api/bridges/{bridgeid}/networks/backup` | `{ ssid, seals }`: replace the backup. `primary` and `secondary` answer `409 use_change` |
+| `PUT` | `/api/bridges/{bridgeid}/networks/backup` | `{ ssid, seals }`: replace the backup. `primary` and `secondary` answer `409 use_change`; `409 network_in_use` (with `switches`) when a switch that would get the new backup is on its current backup now |
 | `PUT` | `/api/bridges/{bridgeid}/networks/{id}/seals` | `{ seals }`: add blobs for switches that lack one ("re-enter the password", a switch whose key became usable later) |
 | `DELETE` | `/api/bridges/{bridgeid}/networks/{role}/next` | Cancel the prepared change. `409 change_in_use` once any switch reported `wifi` on it; `409 no_change` |
 | `POST` | `/api/bridges/{bridgeid}/networks/{role}/finish` | Promote now → `{ promoted: [mac…], not_moved: [mac…] }`. `409 no_change` |

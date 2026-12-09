@@ -15,7 +15,9 @@ import {
   keyFingerprint,
   markSent,
   mergeWifiList,
+  parseNet,
   parseNetError,
+  parseNetParam,
   parseWifiList,
   pollList,
   promote,
@@ -382,5 +384,50 @@ describe("sealed format v1: the test vector in docs/device-api.md", () => {
     expect(pt[64]).toBe(8);
     expect(pt.subarray(0, 8).toString()).toBe("hunter22");
     expect(pt.subarray(8, 64).every((b) => b === 0)).toBe(true);
+  });
+});
+
+describe("bounded net (TIN-1545)", () => {
+  it("1 to 9 digits is a revision; 10 or more digits is present but invalid", () => {
+    expect(parseNetParam("0")).toEqual({ net: 0, present: true });
+    expect(parseNetParam("999999999")).toEqual({ net: 999999999, present: true });
+    expect(parseNetParam("1000000000")).toEqual({ net: null, present: true });
+    expect(parseNetParam("2147483648")).toEqual({ net: null, present: true });
+    expect(parseNetParam("99999999999999999999")).toEqual({ net: null, present: true });
+    expect(parseNetParam("-1")).toEqual({ net: null, present: true });
+    expect(parseNetParam("")).toEqual({ net: null, present: true });
+    expect(parseNetParam(null)).toEqual({ net: null, present: false });
+    expect(parseNet("1000000000")).toBeNull();
+  });
+});
+
+describe("replace the backup checks the network in use (TIN-1545)", () => {
+  function withBackup(): HomeSwitch[] {
+    const h = home();
+    h[0].rows.push(row({ id: "c8", role: "backup", ssid: "Phone" }));
+    h[1].rows.push(row({ id: "c8", role: "backup", ssid: "Phone" }));
+    return h;
+  }
+
+  it("refuses with network_in_use when a switch that gets the new backup is on its current backup", () => {
+    const h = withBackup();
+    h[1].netInUse = "c8";
+    const seals = new Map([["s1", SEALED], ["s2", SEALED2]]);
+    expect(addNetwork(h, { mode: "replace", id: "c9", role: "backup", ssid: "Phone 2", seals })).toEqual({
+      ok: false,
+      error: "network_in_use",
+      switches: ["aaaaaaaaaaa2"],
+    });
+  });
+
+  it("replaces when no switch is on it, or the switch on it keeps its backup (no sealed copy)", () => {
+    const seals = new Map([["s1", SEALED]]);
+    const free = addNetwork(withBackup(), { mode: "replace", id: "c9", role: "backup", ssid: "Phone 2", seals });
+    expect(free.ok && free.rows.get("s1")?.filter((r) => r.role === "backup").map((r) => r.id)).toEqual(["c9"]);
+    const h = withBackup();
+    h[1].netInUse = "c8";
+    const kept = addNetwork(h, { mode: "replace", id: "c9", role: "backup", ssid: "Phone 2", seals });
+    expect(kept.ok).toBe(true);
+    expect(kept.ok && kept.rows.get("s2")?.some((r) => r.id === "c8")).toBe(true);
   });
 });

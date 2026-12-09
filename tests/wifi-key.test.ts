@@ -78,7 +78,8 @@ describe("pin and grandfather rules", () => {
   });
 
   it("the pinned device key is set by the first register after a pin and never changed by later registers", () => {
-    const pinned = pinKey(trusted, A);
+    // Link to console: the board gets a new device key, so the pin clears the old one.
+    const pinned = pinKey(trusted, A, true);
     expect(pinned.keyId).toBeNull();
     const first = register(pinned, { apiKeyId: OTHER_KEY });
     expect(first.keyId).toBe(OTHER_KEY);
@@ -209,12 +210,39 @@ describe("whose report counts", () => {
     expect(reportCounts(trusted, OTHER_KEY, T0)).toBe(false);
     expect(reportCounts(confirmed, BOARD_KEY, T0)).toBe(true);
     // Pinned but not registered yet: nobody's report counts.
-    expect(reportCounts(pinKey(trusted, A), BOARD_KEY, T0)).toBe(false);
+    expect(reportCounts(pinKey(trusted, A, true), BOARD_KEY, T0)).toBe(false);
+    expect(reportCounts(pinKey(trusted, B), BOARD_KEY, T0)).toBe(false);
     // A conflict, a pending key or Block stops it, for the board's own key too.
     expect(reportCounts(register(confirmed, { wifiPk: B, apiKeyId: OTHER_KEY }), BOARD_KEY, T0)).toBe(false);
     expect(reportCounts(poll(confirmed, { hasNet: false }), BOARD_KEY, T0)).toBe(false);
     expect(reportCounts(blockKey(confirmed, T0), BOARD_KEY, T0)).toBe(false);
     expect(reportCounts(register(EMPTY_KEY_STATE), BOARD_KEY, T0)).toBe(false);
     expect(reportCounts(null, BOARD_KEY, T0)).toBe(false);
+  });
+});
+
+describe("re-pin (TIN-1545)", () => {
+  it("a pin of the key already held keeps the pinned device key, so reports keep counting", () => {
+    const withKey = register(confirmed); // keyId set by the first register after the pin
+    expect(withKey.keyId).toBe(BOARD_KEY);
+    const repinned = pinKey(withKey, A);
+    expect(repinned).toMatchObject({ wifiPk: A, status: "confirmed", keyId: BOARD_KEY });
+    expect(reportCounts(repinned, BOARD_KEY, T0)).toBe(true);
+    // A trusted key confirmed by Setup keeps its device key too.
+    expect(pinKey(trusted, A)).toMatchObject({ status: "confirmed", keyId: BOARD_KEY });
+  });
+
+  it("a pin of another key clears it until a register carries the new key", () => {
+    const withKey = register(confirmed);
+    const other = pinKey(withKey, B);
+    expect(other).toMatchObject({ wifiPk: B, status: "confirmed", keyId: null });
+    expect(reportCounts(other, BOARD_KEY, T0)).toBe(false);
+    expect(register(other, { wifiPk: B })).toMatchObject({ keyId: BOARD_KEY });
+  });
+
+  it("a pin from Link to console clears it even for the same key: the board gets a new device key", () => {
+    const withKey = register(confirmed);
+    expect(pinKey(withKey, A, true).keyId).toBeNull();
+    expect(register(pinKey(withKey, A, true), { apiKeyId: OTHER_KEY })).toMatchObject({ keyId: OTHER_KEY });
   });
 });

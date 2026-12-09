@@ -243,7 +243,8 @@ type Tag = (strings: TemplateStringsArray, ...values: unknown[]) => { text: stri
 
 /**
  * The key-state write as its own guard (see writeNetworks). `pin`: a Setup pin also resets the
- * recorded u counter and moves net_version (a list write that read before the pin must retry).
+ * recorded u counter, clears the last `wifi_list` (a `net_error=list` rebuild must never use the
+ * old identity's list) and moves net_version (a list write that read before the pin must retry).
  * `keyChanged`: the list revision moves too, since blobs sealed to the old key are dropped.
  */
 function guardedKeyUpdate(
@@ -273,6 +274,7 @@ function guardedKeyUpdate(
         wifi_state_version = wifi_state_version + 1,
         net_u_high = case when ${pin} then 0 else net_u_high end,
         net_version = case when ${pin} then net_version + 1 else net_version end,
+        net_wifi_list = case when ${pin} then null else net_wifi_list end,
         net_rev = case when ${keyChanged} then net_rev + 1 else net_rev end
       where id = ${switchId} and user_id = ${userId} and wifi_state_version = ${expectedVersion}
       returning 1
@@ -403,6 +405,11 @@ export async function writeDismiss(input: {
 export type NetChange = {
   switchId: string;
   expectedVersion: number;
+  /**
+   * Also require the key state to be at this wifi_state_version: the one the seals were checked
+   * against (checkSeals). A conflict, a pending key or a Block raised since then stops the write.
+   */
+  expectedStateVersion?: number;
   /** The switch's whole row set after the change; undefined keeps the rows as they are. */
   rows?: NetRow[];
   /** The list the switch gets changed: bump its revision. */
@@ -420,13 +427,15 @@ const CAS_MISS = "22012"; // division_by_zero: the guard below
 
 /**
  * Compare-and-set of one or more switches' lists, all or nothing: every switch must still be at
- * its expected net_version, or nothing is written and false is returned.
+ * its expected net_version (and wifi_state_version, when given), or nothing is written and false
+ * is returned.
  */
 export async function writeNetworks(userId: string, changes: NetChange[]): Promise<boolean> {
   if (changes.length === 0) return true;
   const control = changes.map((c) => ({
     switch_id: c.switchId,
     expected: c.expectedVersion,
+    state_expected: c.expectedStateVersion ?? null,
     bump: c.bump === true,
     past: c.past ?? null,
     set_applied: c.appliedRev !== undefined,
@@ -480,11 +489,12 @@ export async function writeNetworks(userId: string, changes: NetChange[]): Promi
             net_error = case when c.set_error then c.error else s.net_error end,
             net_error_at = case when c.set_error then now() else s.net_error_at end
           from jsonb_to_recordset(${controlJson}::jsonb) as c(
-            switch_id uuid, expected integer, bump boolean, past integer,
+            switch_id uuid, expected integer, state_expected integer, bump boolean, past integer,
             set_applied boolean, applied_rev integer, set_in_use boolean, in_use text,
             set_list boolean, wifi_list jsonb, u_high integer, set_error boolean, error text
           )
           where s.id = c.switch_id and s.user_id = ${userId} and s.net_version = c.expected
+            and (c.state_expected is null or s.wifi_state_version = c.state_expected)
           returning s.id
         )
         select 1 / (case when (select count(*) from u) = ${changes.length} then 1 else 0 end) as ok
