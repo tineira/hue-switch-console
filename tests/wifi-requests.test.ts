@@ -233,6 +233,32 @@ describe("Wi-Fi requests carry the password only inside sealed", () => {
     await checkAll({ role: "backup", ssid: "Phone" });
   });
 
+  it("a key that fails to import is reported for that switch only; the others are still sealed and sent", async () => {
+    const bad = await switchKeys();
+    const badSwitch = homeSwitch("aabbccddee07", { label: "Hall", wifi_pk: bad.wifiPk });
+    let rejected = 0;
+    const picky = new Proxy(subtle, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop) as unknown;
+        if (prop === "importKey") {
+          return async (format: "raw", key: Uint8Array, algorithm: { name: string }, ...rest: unknown[]) => {
+            if (algorithm.name === "X25519" && Buffer.from(key).equals(Buffer.from(bad.raw))) {
+              rejected++;
+              throw new DOMException("bad key", "DataError");
+            }
+            return (target.importKey as (...a: unknown[]) => Promise<CryptoKey>)(format, key, algorithm, ...rest);
+          };
+        }
+        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const outcome = await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, home([...switches, badSwitch]), undefined, picky);
+    expect(rejected).toBe(1);
+    expect(outcome).toMatchObject({ ok: true, sealedFor: 2, unusable: ["Hall"] });
+    expect(Object.keys(JSON.parse(sent[0].body!).seals).sort()).toEqual(["aabbccddee01", "aabbccddee02"]);
+    await checkAll({ role: "backup", ssid: "Phone" });
+  });
+
   it("sends nothing when every key is unusable", async () => {
     const lowOrder = homeSwitch("aabbccddee07", { wifi_pk: "A".repeat(43) });
     const outcome = await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, home([lowOrder]), undefined, subtle);
@@ -278,6 +304,19 @@ describe("Wi-Fi requests carry the password only inside sealed", () => {
     const outcome = await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, home(switches, "0017880000000000"), undefined, subtle);
     expect(outcome.ok).toBe(false);
     expect(sent).toHaveLength(0);
+  });
+
+  it("compares the Bridge id without regard to letter case, and still refuses a different Bridge", async () => {
+    const lower = BRIDGE.toLowerCase();
+    expect(lower).not.toBe(BRIDGE);
+    const fromLower = await submitNetwork(lower, { kind: "add", role: "backup" }, "Phone", PASSWORD, home(), undefined, subtle);
+    expect(fromLower.ok).toBe(true);
+    const dataLower = await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, home(switches, lower), undefined, subtle);
+    expect(dataLower.ok).toBe(true);
+    expect(sent).toHaveLength(2);
+    const other = await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, home(switches, "001788FFFE654321"), undefined, subtle);
+    expect(other).toMatchObject({ ok: false, problem: expect.stringContaining("another Bridge") });
+    expect(sent).toHaveLength(2);
   });
 
   it("the other requests carry no body with secrets", async () => {

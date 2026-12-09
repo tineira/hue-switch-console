@@ -4,7 +4,7 @@
 // the only thing that receives it is `port.writeLine`. Errors thrown here name the role and the
 // firmware's reason, never the line or its values.
 
-import { drainLines, nextHueLine, PORT_LOST, type HueLog } from "@/lib/web-setup/huecmd";
+import { drainLines, logReply, nextHueLine, PORT_LOST, type HueLog } from "@/lib/web-setup/huecmd";
 import type { BytePort } from "@/lib/web-setup/serial";
 
 /** The firmware's USB line buffer: a longer line is refused with `HUEERR long`. */
@@ -261,10 +261,13 @@ export async function huePub(
   await port.writeLine("HUEPUB");
   const deadline = Date.now() + HUEPUB_MS;
   while (Date.now() < deadline) {
-    const line = await nextHueLine(port, deadline - Date.now(), onLog);
+    const line = await nextHueLine(port, deadline - Date.now());
     if (line == null) break;
     const answer = parseHuepubAnswer(line);
-    if (answer) return answer;
+    if (answer) {
+      logReply(onLog, line);
+      return answer;
+    }
   }
   if (port.dead) throw new Error(PORT_LOST);
   return { kind: "timeout" };
@@ -286,7 +289,7 @@ export async function hueNet(
   await port.writeLine(line);
   const deadline = Date.now() + HUENET_MS;
   while (Date.now() < deadline) {
-    // No logger here: only the answer's fixed words reach the log, never a line read back.
+    // Only the answer's fixed words reach the log, never a line read back.
     const answer = await nextHueLine(port, deadline - Date.now());
     if (answer == null) break;
     if (answer === "HUEOK net") {

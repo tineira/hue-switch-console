@@ -53,9 +53,10 @@ export function MoreNetworks({
   const shownSsid = (role: NetRole) => ssid[role] ?? home[role] ?? "";
   const skipped = (role: NetRole) => skip[role] ?? (role === "secondary" ? !homeSecondary : false);
 
-  function clearSecrets() {
-    setPassword({ secondary: "", backup: "" });
-    setOpen({ secondary: false, backup: false });
+  /** Clears the typed password and the Open tick of these roles (both, unless named). */
+  function clearSecrets(roles: NetRole[] = ["secondary", "backup"]) {
+    setPassword((prev) => ({ ...prev, ...Object.fromEntries(roles.map((role) => [role, ""])) }));
+    setOpen((prev) => ({ ...prev, ...Object.fromEntries(roles.map((role) => [role, false])) }));
   }
 
   function touched() {
@@ -72,14 +73,14 @@ export function MoreNetworks({
     touched();
   }
 
-  async function send(items: NetSend[]) {
+  async function send(items: NetSend[], clear?: NetRole[]) {
     const outcome = await onSend(items);
     if (!outcome.sent) {
       // Nothing reached the board: keep what the person typed so they can try again.
       if (outcome.reason === "busy") setNote("Setup is busy, try again.");
       return;
     }
-    clearSecrets();
+    clearSecrets(clear);
   }
 
   async function save() {
@@ -110,7 +111,8 @@ export function MoreNetworks({
     ) {
       return;
     }
-    await send([{ role, line: huenetRemovalLine(role), removes: true }]);
+    // Only the removed role's secret goes: the other role's typed password stays for its own save.
+    await send([{ role, line: huenetRemovalLine(role), removes: true }], [role]);
   }
 
   function roleFields(role: NetRole, nameLabel: string, passwordLabel: string) {

@@ -17,6 +17,7 @@ import {
   wifiKeyFingerprint,
   type NetForm,
 } from "@/lib/web-setup/huenet";
+import { hueBoot, hueClear, nextHueLine } from "@/lib/web-setup/huecmd";
 import type { BytePort } from "@/lib/web-setup/serial";
 import { keyFingerprint as consoleFingerprint } from "@/lib/wifi";
 
@@ -339,6 +340,45 @@ describe("over the port", () => {
     await done;
     expect(log).toContain("RX HUEERR long");
     expect(log.join("\n")).not.toContain("hunter22");
+  });
+
+  it("a HUENET echo that another reader skips never reaches the log; only its own answer does", async () => {
+    const built = buildHuenetLine("backup", "Casa", "hunter22");
+    if (!built.ok) throw new Error(built.message);
+    // The board echoes the line it got in the middle of the answer to HUECLR.
+    const echoing = new FakePort((line) => (line === "HUECLR" ? [built.line, `HUENET backup ${PW63}`, "HUEOK clear"] : []));
+    const log: string[] = [];
+    const done = hueClear(echoing as unknown as BytePort, (l) => log.push(l));
+    await vi.advanceTimersByTimeAsync(500);
+    await done;
+    expect(log).toEqual(["TX HUECLR", "RX HUEOK clear"]);
+    expect(log.join("|")).not.toContain("hunter22");
+  });
+
+  it("hueBoot logs HUEOK boot, and only a fixed word for any other answer", async () => {
+    const ok = new FakePort((line) => (line === "HUEBOOT" ? ["HUEOK boot"] : []));
+    const okLog: string[] = [];
+    const first = hueBoot(ok as unknown as BytePort, (l) => okLog.push(l));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await first).toBe("ok");
+    expect(okLog).toEqual(["TX HUEBOOT", "RX HUEOK boot"]);
+
+    const odd = new FakePort((line) => (line === "HUEBOOT" ? ["HUENET backup Casa hunter22"] : []));
+    const oddLog: string[] = [];
+    const second = hueBoot(odd as unknown as BytePort, (l) => oddLog.push(l));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await second).toBe("unknown");
+    expect(oddLog.join("|")).not.toContain("hunter22");
+    expect(oddLog.join("|")).not.toContain("HUENET");
+  });
+
+  it("nextHueLine takes no logger: it reads the HUE line and logs nothing", async () => {
+    const port = new FakePort(() => []);
+    port.buffered.push("boot noise", "HUENET backup Casa hunter22");
+    expect(nextHueLine.length).toBe(2);
+    const got = nextHueLine(port as unknown as BytePort, 500);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await got).toBe("HUENET backup Casa hunter22");
   });
 
   it("throws the firmware's reason, never the line", async () => {

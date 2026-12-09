@@ -52,6 +52,7 @@ import {
 import { UpdateNotes } from "@/app/update-notes";
 import {
   BackupBanner,
+  StaleNote,
   SwitchWifiPanel,
   WifiBridgeLink,
   useHomeWifi,
@@ -1014,6 +1015,8 @@ export function SwitchesWorkspace({
           {removedNote}
         </p>
       ) : null}
+
+      {Object.values(wifiStale).some(Boolean) ? <StaleNote /> : null}
 
       {bridges.map((bridge) =>
         wifiHomes[bridge.bridgeid] ? (

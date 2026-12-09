@@ -8,6 +8,7 @@ import {
   SKIP_TEXT,
   changeStage,
   changeStateOf,
+  finishShown,
   lateForChange,
   reenterGroups,
   sealTargets,
@@ -249,7 +250,7 @@ export function ChangeProgress({
               I changed it
             </button>
           ) : null}
-          {stage === "moving" && !next.can_cancel ? (
+          {finishShown(next, routerChanged, stage) ? (
             <button type="button" className={PRIMARY_BUTTON} onClick={() => setAskFinish(true)}>
               Finish
             </button>

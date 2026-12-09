@@ -77,6 +77,15 @@ export function changeStage(next: RoleNext, routerChanged: boolean, reenterPendi
   return "sending";
 }
 
+/**
+ * Whether the Finish button shows: while the switches are moving, once one has moved (the change
+ * can't be cancelled) or the owner said the router is changed (Cancel is hidden then, so Finish
+ * must not wait for a switch to report).
+ */
+export function finishShown(next: RoleNext, routerChanged: boolean, stage: ChangeStage): boolean {
+  return stage === "moving" && (!next.can_cancel || routerChanged);
+}
+
 /** Whether a change that is no longer prepared was promoted: its id is now a current item. */
 export function wasPromoted(home: HomeNetworks, id: string): boolean {
   return home.switches.some((item) => item.networks.some((network) => network.id === id && !network.next));

@@ -28,12 +28,12 @@ export async function drainLines(port: BytePort): Promise<void> {
   }
 }
 
-/** First line that starts with HUE. Other bytes are ignored until the deadline. */
-export async function nextHueLine(
-  port: BytePort,
-  timeoutMs: number,
-  onLog?: HueLog,
-): Promise<string | null> {
+/**
+ * First line that starts with HUE. Other bytes are ignored until the deadline. It logs nothing:
+ * a line read here may be any `HUE*` line, including a future `HUENET` echo. A reader that wants
+ * a line in the log calls `logReply` for the one it accepted.
+ */
+export async function nextHueLine(port: BytePort, timeoutMs: number): Promise<string | null> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const remain = deadline - Date.now();
@@ -45,10 +45,14 @@ export async function nextHueLine(
     }
     const trimmed = line.trim();
     if (!trimmed.startsWith("HUE")) continue;
-    onLog?.(`RX ${trimmed.slice(0, 300)}`);
     return trimmed;
   }
   return null;
+}
+
+/** Logs a reply a reader accepted as the answer to its own command. */
+export function logReply(onLog: HueLog | undefined, reply: string) {
+  onLog?.(`RX ${reply.slice(0, 300)}`);
 }
 
 export async function hueGet(
@@ -61,10 +65,16 @@ export async function hueGet(
   await port.writeLine("HUEGET");
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const line = await nextHueLine(port, deadline - Date.now(), onLog);
+    const line = await nextHueLine(port, deadline - Date.now());
     if (line == null) return null;
-    if (line.startsWith("HUEERR")) return null;
-    if (line.startsWith("HUESTA")) return parseHuestaLine(line);
+    if (line.startsWith("HUEERR")) {
+      logReply(onLog, line);
+      return null;
+    }
+    if (line.startsWith("HUESTA")) {
+      logReply(onLog, line);
+      return parseHuestaLine(line);
+    }
   }
   return null;
 }
@@ -103,9 +113,12 @@ async function answerLine(
 ): Promise<string | null> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const line = await nextHueLine(port, deadline - Date.now(), onLog);
+    const line = await nextHueLine(port, deadline - Date.now());
     if (line == null) return null;
-    if (line === ok || line.startsWith("HUEERR")) return line;
+    if (line === ok || line.startsWith("HUEERR")) {
+      logReply(onLog, line);
+      return line;
+    }
   }
   return null;
 }
@@ -150,8 +163,12 @@ export async function hueBoot(
   discard(port);
   onLog?.("TX HUEBOOT");
   await port.writeLine("HUEBOOT");
-  const line = await nextHueLine(port, 1500, onLog);
-  if (line === "HUEOK boot") return "ok";
+  const line = await nextHueLine(port, 1500);
+  if (line === "HUEOK boot") {
+    logReply(onLog, line);
+    return "ok";
+  }
   if (!line) return "timeout";
+  onLog?.("RX unexpected answer to HUEBOOT");
   return "unknown";
 }
