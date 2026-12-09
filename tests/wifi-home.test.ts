@@ -8,12 +8,16 @@ import {
   firmwareNeed,
   heldRoles,
   keyAlert,
+  firmwareFact,
   lateForChange,
+  missingTargets,
+  missingText,
   newestConsoleId,
   onBackup,
   receivedCell,
   reenterGroups,
   roleCounts,
+  roleItem,
   sealTargets,
   skipReason,
   wasPromoted,
@@ -250,5 +254,113 @@ describe("what the switches received, not what the console assigned", () => {
       networks: [{ id: "c4", role: "backup", next: true, ssid: "Phone", delivered: true }],
     });
     expect(heldRoles(h, only)).toEqual({ held: 0, received: 0, of: 2 });
+  });
+});
+
+describe("Send to {n} more switches: the target list", () => {
+  const PRIMARY = { id: "u1", role: "primary" as const, next: false, ssid: "Casa", delivered: true };
+  const backup = (id: string, delivered = true) => ({ id, role: "backup" as const, next: false, ssid: "Phone", delivered });
+  const holder = (mac: string, delivered = true) => sw(mac, { networks: [PRIMARY, backup("c5", delivered)] });
+
+  it("sends the role's current console item to capable switches without it, and only to them", () => {
+    const h = home([
+      holder("000000000001"),
+      // Holds it, not delivered yet: it arrives at the next poll, so it is not sent again.
+      holder("000000000002", false),
+      // Capable, usable key, no backup at all: in.
+      sw("000000000003"),
+      // Not capable: out, named.
+      sw("000000000004", { wifi_capable: false, key: "none", wifi_pk: undefined, firmware: "0.8.1" }),
+      // Key in conflict: out, named.
+      sw("000000000005", { conflict: "key", wifi_pk: undefined }),
+      // No key reported yet: out, named.
+      sw("000000000006", { key: "none", wifi_pk: undefined }),
+    ]);
+    expect(roleItem(h, "backup")).toEqual({ id: "c5", role: "backup", ssid: "Phone" });
+    const { item, targets, left } = missingTargets(h, "c5");
+    expect(item).toEqual({ id: "c5", role: "backup", ssid: "Phone" });
+    expect(targets).toEqual([{ mac: "000000000003", wifi_pk: "k".repeat(43) }]);
+    expect(left.map((l) => [l.item.mac, l.reason])).toEqual([
+      ["000000000004", "firmware"],
+      ["000000000005", "unconfirmed"],
+      ["000000000006", "no_key"],
+    ]);
+  });
+
+  it("a switch with only a board (u) item of the role, or an older console item, is a target", () => {
+    const usbOnly = sw("000000000002", { networks: [PRIMARY, backup("u2")] });
+    const older = sw("000000000003", { networks: [PRIMARY, backup("c3")] });
+    const h = home([holder("000000000001"), usbOnly, older]);
+    expect(roleItem(h, "backup")?.id).toBe("c5");
+    expect(missingTargets(h, "c5").targets.map((t) => t.mac)).toEqual(["000000000002", "000000000003"]);
+    expect(missingTargets(h, "c5").left).toEqual([]);
+  });
+
+  it("leaves out a switch joined on another network of the role right now, and says why", () => {
+    // Sending would drop its other backup row (the seals route has no net_in_use check).
+    const onUsbBackup = sw("000000000002", {
+      networks: [PRIMARY, backup("u2")],
+      net_in_use: { id: "u2", role: "backup", next: false, ssid: "Phone" },
+    });
+    // On its primary: the backup it holds is not in use, so it is a target.
+    const onPrimary = sw("000000000003", { networks: [PRIMARY, backup("c3")] });
+    const { targets, left } = missingTargets(home([holder("000000000001"), onUsbBackup, onPrimary]), "c5");
+    expect(targets.map((t) => t.mac)).toEqual(["000000000003"]);
+    expect(left.map((l) => [l.item.mac, l.reason])).toEqual([["000000000002", "in_use"]]);
+    expect(missingText("in_use", "backup")).toBe("on another backup network right now, which this would replace");
+    expect(missingText("firmware", "backup")).toBe("needs a newer firmware");
+  });
+
+  it("leaves a blocked switch out, and a switch marked re-enter to its own banner", () => {
+    const blocked = sw("000000000002", { blocked: true });
+    const reenter = sw("000000000003", { reenter: [{ id: "c5", role: "backup", ssid: "Phone" }] });
+    const { targets, left } = missingTargets(home([holder("000000000001"), blocked, reenter]), "c5");
+    expect(targets).toEqual([]);
+    expect(left.map((l) => [l.item.mac, l.reason])).toEqual([["000000000002", "blocked"]]);
+  });
+
+  it("every switch holding it: nothing to send (the button does not show)", () => {
+    const h = home(Array.from({ length: 13 }, (_, i) => holder(`0000000000${String(i).padStart(2, "0")}`, i % 2 === 0)));
+    expect(missingTargets(h, "c5").targets).toEqual([]);
+  });
+
+  it("an item superseded by a Replace: nothing, even with a straggler still on it", () => {
+    // Replace (c9) reached 01 and 02; 03 (key in conflict) still has c5. The old item gets no
+    // target list: sending it would swap 01's and 02's newer row for c5.
+    const replaced = (mac: string) => sw(mac, { networks: [PRIMARY, { id: "c9", role: "backup", next: false, ssid: "Phone 2", delivered: true }] });
+    const straggler = sw("000000000003", { conflict: "key", wifi_pk: undefined, networks: [PRIMARY, backup("c5")] });
+    const h = home([replaced("000000000001"), replaced("000000000002"), straggler, sw("000000000004")]);
+    expect(roleItem(h, "backup")?.id).toBe("c9");
+    expect(missingTargets(h, "c5")).toEqual({ item: null, targets: [], left: [], replaces: [] });
+    expect(missingTargets(h, "c9").targets.map((t) => t.mac)).toEqual(["000000000004"]);
+  });
+
+  it("the current item while a change of the role is prepared: nothing", () => {
+    const current = { id: "c2", role: "primary" as const, next: false, ssid: "Casa", delivered: true };
+    const withChange = sw("000000000001", { networks: [current, { id: "c4", role: "primary", next: true, ssid: "Casa", delivered: true }] });
+    const missing = sw("000000000002", { networks: [PRIMARY], net_in_use: null });
+    const h = home([withChange, missing], NEXT);
+    expect(missingTargets(h, "c2")).toEqual({ item: null, targets: [], left: [], replaces: [] });
+    // Without the prepared change, the same switch is a target and the send replaces its u row.
+    const plain = home([sw("000000000001", { networks: [current] }), missing]);
+    expect(missingTargets(plain, "c2")).toMatchObject({ targets: [{ mac: "000000000002" }], replaces: [{ item: missing, ssid: "Casa" }] });
+  });
+
+  it("names what a send replaces, and states a firmware need as a fact", () => {
+    const older = sw("000000000002", { networks: [PRIMARY, { id: "c3", role: "backup", next: false, ssid: "Old", delivered: true }] });
+    const bare = sw("000000000003");
+    const { replaces } = missingTargets(home([holder("000000000001"), older, bare]), "c5");
+    expect(replaces.map((r) => [r.item.mac, r.ssid])).toEqual([["000000000002", "Old"]]);
+    expect(firmwareFact({ product: "simple" })).toBe("needs Simple 0.9.0 or later");
+    expect(firmwareFact({ product: "round" })).toBe("needs Round 0.11.0 or later");
+  });
+
+  it("no console item (boards set over USB only), a prepared change, or an id no longer there: nothing", () => {
+    const usb = home([sw("000000000001", { networks: [PRIMARY, backup("u2")] }), sw("000000000002")]);
+    expect(roleItem(usb, "backup")).toBeNull();
+    expect(missingTargets(usb, "u2")).toEqual({ item: null, targets: [], left: [], replaces: [] });
+    const prepared = home([sw("000000000001", { networks: [PRIMARY, { id: "c4", role: "primary", next: true, ssid: "Casa", delivered: true }] }), sw("000000000002")]);
+    expect(missingTargets(prepared, "c4")).toEqual({ item: null, targets: [], left: [], replaces: [] });
+    expect(missingTargets(home([holder("000000000001"), sw("000000000002")]), "c9").item).toBeNull();
   });
 });
