@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { referenceOpen, subtle, switchKeys } from "./wifi-reference-opener";
 import { CANT_SEAL, submitNetwork, submitReenter } from "@/lib/wifi-actions";
+import { missingTargets } from "@/lib/wifi-home";
 import {
   blockSwitch,
   cancelChange,
@@ -176,6 +177,32 @@ describe("Wi-Fi requests carry the password only inside sealed", () => {
     expect(sent[0].url).toBe(`/api/bridges/${BRIDGE}/networks/c7/seals`);
     expect(Object.keys(JSON.parse(sent[0].body!).seals)).toEqual(["aabbccddee02"]);
     await checkAll({ role: "backup", ssid: "Tomas’s iPhone" });
+  });
+
+  it("sends an existing network to the switches that don't have it: PUT …/seals for exactly those", async () => {
+    const ssid = "Tomas’s iPhone";
+    const list = [
+      homeSwitch("aabbccddee01", {
+        networks: [
+          { id: "u1", role: "primary", next: false, ssid: "Casa", delivered: true },
+          { id: "c9", role: "backup", next: false, ssid, delivered: true },
+        ],
+      }),
+      homeSwitch("aabbccddee02", {}),
+      ...switches.slice(2),
+    ];
+    const data = { ...home(list), roles: { primary: { current: [], next: null }, secondary: { current: [], next: null }, backup: { current: [], next: null } } };
+    const { item, targets } = missingTargets(data, "c9");
+    expect(item).toEqual({ id: "c9", role: "backup", ssid });
+    expect(targets.map((t) => t.mac)).toEqual(["aabbccddee02"]);
+    const outcome = await submitReenter(BRIDGE, item!, PASSWORD, home(list), targets.map((t) => t.mac), undefined, subtle);
+    expect(outcome).toMatchObject({ ok: true, sealedFor: 1 });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe("PUT");
+    expect(sent[0].url).toBe(`/api/bridges/${BRIDGE}/networks/c9/seals`);
+    expect(Object.keys(JSON.parse(sent[0].body!))).toEqual(["seals"]);
+    expect(Object.keys(JSON.parse(sent[0].body!).seals)).toEqual(["aabbccddee02"]);
+    await checkAll({ role: "backup", ssid });
   });
 
   it("sends nothing for a bad password or when no switch can take it", async () => {

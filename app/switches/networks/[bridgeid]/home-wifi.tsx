@@ -31,11 +31,14 @@ import {
   keyAlert,
   keyText,
   lateForChange,
+  missingTargets,
+  missingText,
   networkText,
   productName,
   reenterGroups,
   receivedCell,
   roleCounts,
+  roleItem,
   sealTargets,
   switchName,
 } from "@/lib/wifi-home";
@@ -44,6 +47,8 @@ type Panel =
   /** `ssids`: the role's current SSIDs when the form opened; the SSID stays fixed while it is open. */
   | { kind: "form"; form: NetworkForm; ssids: string[] }
   | { kind: "reenter"; id: string; role: WifiRole; ssid: string; macs: string[] }
+  /** "Send to {n} more switches": the targets are worked out again from the latest data at send. */
+  | { kind: "missing"; id: string; role: WifiRole; ssid: string }
   | { kind: "progress"; role: WifiRole }
   | { kind: "remove"; role: WifiRole }
   | null;
@@ -191,6 +196,21 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
     if (problem || !outcome.ok || !alive.current) return problem;
     setNotice(`The password for ${item.ssid} was sealed again for ${plural(outcome.sealedFor, "switch", "switches")}.${unusableNote(outcome.unusable)}`);
     setPanel(null);
+    void load();
+    return null;
+  }
+
+  async function sendMissing(id: string, password: string, isCurrent: () => boolean) {
+    if (!home) return "This page hasn't loaded yet.";
+    // From the data on screen now, not when the form opened: a switch that got it, or joined
+    // another network of the role, since then is not sent to.
+    const { item, targets } = missingTargets(home, id);
+    if (!item || targets.length === 0) return "No switch is waiting for this network now. Nothing was sent.";
+    const outcome = await submitReenter(bridgeid, item, password, home, targets.map((target) => target.mac), isCurrent);
+    const problem = outcomeError(outcome);
+    if (problem || !outcome.ok || !alive.current) return problem;
+    setNotice(`${item.ssid} was sealed for ${plural(outcome.sealedFor, "more switch", "more switches")} and is on its way.${unusableNote(outcome.unusable)}`);
+    if (isCurrent()) setPanel(null);
     void load();
     return null;
   }
@@ -360,6 +380,43 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
         />
       </section>
     );
+  } else if (panel?.kind === "missing") {
+    const { item, targets: missing, left: notSent } = missingTargets(home, panel.id);
+    const ssid = item?.ssid ?? panel.ssid;
+    body = (
+      <section className="max-w-2xl rounded-xl border border-line bg-cream p-5">
+        <WifiNetworkForm
+          heading={`Send ${ssid} to the switches that don't have it`}
+          intro={
+            <>
+              <p>
+                {ROLE_LABEL[panel.role]} network.{" "}
+                {missing.length > 0
+                  ? `It goes to ${missing
+                      .map((target) => home.switches.find((sw) => sw.mac === target.mac))
+                      .filter((sw): sw is HomeSwitch => sw !== undefined)
+                      .map(switchName)
+                      .join(", ")}, sealed for each. The switches that have it already are not touched.`
+                  : item
+                    ? "No switch is waiting for it now."
+                    : "It changed while this form was open: it is no longer this home's current network."}
+              </p>
+              <p className="mt-1">Type the same password the other switches use. The console can&apos;t check it.</p>
+            </>
+          }
+          ssid={ssid}
+          ssidEditable={false}
+          newSsidOption={false}
+          confirmPassword
+          submitLabel={`Send to ${plural(missing.length, "switch", "switches")}`}
+          canSubmit={item !== null && missing.length > 0 && !busy}
+          onSubmit={(_ssid, password, isCurrent) => sendMissing(panel.id, password, isCurrent)}
+          onCancel={() => open(null)}
+        >
+          {notSent.length > 0 ? <NotSentList left={notSent} role={panel.role} latest={latest} /> : null}
+        </WifiNetworkForm>
+      </section>
+    );
   } else if (panel?.kind === "progress") {
     const role = panel.role;
     const next = home.roles[role].next;
@@ -523,6 +580,7 @@ function Overview({
             key={role}
             role={role}
             home={home}
+            latest={latest}
             canSend={targets.length > 0}
             busy={busy}
             removing={removing === role}
@@ -544,6 +602,7 @@ function Overview({
 function NetworkCard({
   role,
   home,
+  latest,
   canSend,
   busy,
   removing,
@@ -554,6 +613,7 @@ function NetworkCard({
 }: {
   role: WifiRole;
   home: HomeNetworks;
+  latest: { round: string; simple: string };
   canSend: boolean;
   busy: boolean;
   removing: boolean;
@@ -571,6 +631,11 @@ function NetworkCard({
   const inUse = home.switches.filter((item) => item.net_in_use?.role === role).length;
   const next = state.next;
   const noRelease = canSend ? null : "No switch on this Bridge can receive it yet.";
+  // "Send to {n} more switches": the role's current console item, to the switches without it.
+  // Not while a change of the role is prepared (the change's own progress sends it late).
+  const item = next ? null : roleItem(home, role);
+  const missing = item ? missingTargets(home, item.id) : null;
+  const sendMore = item && missing && missing.targets.length > 0 ? { ...missing, item } : null;
 
   return (
     <article className="flex flex-col gap-3 rounded-xl border border-line bg-cream p-4">
@@ -661,11 +726,21 @@ function NetworkCard({
               >
                 {role === "backup" ? "Replace" : "Prepare a password change"}
               </button>
+              {sendMore ? (
+                <button
+                  type="button"
+                  className={SECONDARY_BUTTON}
+                  onClick={() => onOpen({ kind: "missing", id: sendMore.item.id, role, ssid: sendMore.item.ssid })}
+                >
+                  Send to {plural(sendMore.targets.length, "more switch", "more switches")}
+                </button>
+              ) : null}
               {role !== "primary" ? (
                 <button type="button" className={SECONDARY_BUTTON} onClick={() => onOpen({ kind: "remove", role })}>
                   Remove
                 </button>
               ) : null}
+              {sendMore && sendMore.left.length > 0 ? <NotSentList left={sendMore.left} role={role} latest={latest} /> : null}
             </>
           ) : role !== "primary" ? (
             <button
@@ -685,6 +760,31 @@ function NetworkCard({
         </div>
       )}
     </article>
+  );
+}
+
+/** The switches without the network that "Send to … more switches" leaves out, and why. */
+function NotSentList({
+  left,
+  role,
+  latest,
+}: {
+  left: ReturnType<typeof missingTargets>["left"];
+  role: WifiRole;
+  latest: { round: string; simple: string };
+}) {
+  return (
+    <div className="w-full rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm">
+      <p className="font-medium">{left.length === 1 ? "This switch won't get it:" : `These ${left.length} switches won't get it:`}</p>
+      <ul className="mt-1 flex flex-col gap-0.5">
+        {left.map(({ item, reason }) => (
+          <li key={item.mac}>
+            {switchName(item)}: {missingText(reason, role)}
+            {reason === "firmware" ? ` (${firmwareLine(item, latest)})` : ""}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

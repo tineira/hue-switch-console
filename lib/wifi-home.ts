@@ -188,10 +188,71 @@ export function heldRoles(home: HomeNetworks, item: HomeSwitch): { held: number;
   const current = (role: WifiRole) => item.networks.filter((network) => network.role === role && !network.next);
   const held = roles.filter((role) => current(role).length > 0).length;
   const received = roles.filter((role) => {
-    const newest = newestConsoleId(home.switches.flatMap((sw) => sw.networks.filter((n) => n.role === role && !n.next).map((n) => n.id)));
+    const newest = roleItem(home, role)?.id ?? null;
     return current(role).some((network) => network.delivered && (newest === null || network.id === newest));
   }).length;
   return { held, received, of: roles.length };
+}
+
+/**
+ * A role's current console item, the one the card counts (lib/wifi.ts homeView): the newest
+ * console id among the switches' current rows of that role, with its SSID. Null when the role has
+ * only boards' own (`u`) rows: the console has no item, and no password, to send then.
+ */
+export function roleItem(home: HomeNetworks, role: WifiRole): { id: string; role: WifiRole; ssid: string } | null {
+  const rows = home.switches.flatMap((sw) => sw.networks.filter((n) => n.role === role && !n.next));
+  const id = newestConsoleId(rows.map((n) => n.id));
+  const row = id === null ? undefined : rows.find((n) => n.id === id);
+  return row ? { id: row.id, role, ssid: row.ssid } : null;
+}
+
+/** Why a switch that doesn't hold a network gets no copy of it from "Send to … more switches". */
+export type MissingReason = SkipReason | "in_use";
+
+/** `in_use`: the line for a switch on another network of the role (the role is filled in). */
+export function missingText(reason: MissingReason, role: WifiRole): string {
+  return reason === "in_use"
+    ? `on another ${ROLE_LABEL[role].toLowerCase()} network right now, which this would replace`
+    : SKIP_TEXT[reason];
+}
+
+/**
+ * "Send to {n} more switches" for the current item `id`: the switches that don't hold it.
+ *
+ * A switch holds it when it has a row for this item, delivered or not (an undelivered row arrives
+ * at its next poll): it is not touched. A switch with only a board's (`u`) row or an older
+ * console item of the role does not hold it. A switch with a "re-enter the password" mark for
+ * the item is left to that banner. Of the rest, `targets` are those `sealTargets` would seal to;
+ * `left` names the others with the reason. The seals route (lib/wifi.ts addSeals) drops a
+ * target's other current row of the role without a `net_in_use` check, so a switch joined on
+ * another network of the role right now is left out too (`in_use`).
+ *
+ * `item` is null when `id` is not a current console item any more: nothing to send then.
+ */
+export function missingTargets(
+  home: HomeNetworks,
+  id: string,
+): {
+  item: { id: string; role: WifiRole; ssid: string } | null;
+  targets: SealTarget[];
+  left: { item: HomeSwitch; reason: MissingReason }[];
+} {
+  const row = id.startsWith("c")
+    ? home.switches.flatMap((sw) => sw.networks).find((n) => n.id === id && !n.next)
+    : undefined;
+  if (!row) return { item: null, targets: [], left: [] };
+  const item = { id, role: row.role, ssid: row.ssid };
+  const targets: SealTarget[] = [];
+  const left: { item: HomeSwitch; reason: MissingReason }[] = [];
+  for (const sw of home.switches) {
+    if (sw.networks.some((n) => n.id === id) || sw.reenter.some((entry) => entry.id === id)) continue;
+    const reason = skipReason(sw);
+    const onOther = sw.net_in_use !== null && sw.net_in_use.role === item.role && !sw.net_in_use.next && sw.net_in_use.id !== id;
+    if (reason !== null) left.push({ item: sw, reason });
+    else if (onOther) left.push({ item: sw, reason: "in_use" });
+    else targets.push({ mac: sw.mac, wifi_pk: sw.wifi_pk as string });
+  }
+  return { item, targets, left };
 }
 
 /** A role's current networks, counted by what the switches received, not by what the console assigned. */

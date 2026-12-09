@@ -29,6 +29,7 @@ import {
   type HomeSwitch,
   type NetRow,
 } from "@/lib/wifi";
+import { missingTargets, roleCounts, roleItem } from "@/lib/wifi-home";
 
 const T0 = Date.parse("2026-12-08T12:00:00Z");
 const AT = new Date(T0).toISOString();
@@ -575,5 +576,65 @@ describe("replace the backup checks the network in use (TIN-1545)", () => {
     const kept = addNetwork(h, { mode: "replace", id: "c9", role: "backup", ssid: "Phone 2", seals });
     expect(kept.ok).toBe(true);
     expect(kept.ok && kept.rows.get("s2")?.some((r) => r.id === "c8")).toBe(true);
+  });
+});
+
+describe("Send to {n} more switches: the card count and n agree, and the seals move the count", () => {
+  const PK = "lOA59w7_o7azx_RmYCZMbnZFfvrhYtovmzI0u4XEaXM";
+  const primary = row({ id: "u1", role: "primary" });
+  const backup = (over: Partial<NetRow> = {}) => row({ id: "c5", role: "backup", ssid: "Phone", ...over });
+  function homeOf(rowsBySwitch: NetRow[][], netInUse: (string | null)[] = []): HomeSwitch[] {
+    return rowsBySwitch.map((rows, i) => ({ switchId: `s${i}`, mac: `aaaaaaaaaaa${i}`, netInUse: netInUse[i] ?? "u1", rows }));
+  }
+  function viewOf(h: HomeSwitch[]) {
+    return homeView(
+      "001788FFFE123456",
+      h.map((sw) => ({
+        switchId: sw.switchId,
+        mac: sw.mac,
+        label: null,
+        product: "simple",
+        firmware: "0.9.0",
+        key: { ...EMPTY_KEY_STATE, wifiPk: PK, status: "confirmed" as const },
+        netInUse: sw.netInUse,
+        netInUseSince: null,
+        rows: sw.rows.map(({ sealed, ...r }) => ({ ...r, hasSealed: sealed !== null })),
+      })),
+      T0,
+    );
+  }
+
+  it("each switch is counted on the card, or is a target, or is named; after the seals the card counts them", () => {
+    const h = homeOf(
+      [
+        [primary, backup()],
+        [primary, backup({ deliveredAt: null, sealed: SEALED })],
+        [primary],
+        [primary, row({ id: "u2", role: "backup", ssid: "Phone" })],
+        [primary, row({ id: "c3", role: "backup", ssid: "Old" })],
+        [primary, row({ id: "u2", role: "backup", ssid: "Phone" })],
+      ],
+      ["u1", "u1", "u1", "u1", "u1", "u2"],
+    );
+    const view = viewOf(h);
+    const item = roleItem(view, "backup");
+    expect(item?.id).toBe("c5");
+    const { targets, left } = missingTargets(view, "c5");
+    const counts = roleCounts(view, "backup");
+    expect(counts).toEqual({ assigned: 2, delivered: 1, waiting: 1 });
+    expect(targets.map((t) => t.mac)).toEqual(["aaaaaaaaaaa2", "aaaaaaaaaaa3", "aaaaaaaaaaa4"]);
+    expect(left.map((l) => [l.item.mac, l.reason])).toEqual([["aaaaaaaaaaa5", "in_use"]]);
+    expect(counts.assigned + targets.length + left.length).toBe(h.length);
+
+    // The browser sends seals for exactly these switches; the route's addSeals takes them all.
+    const seals = new Map(targets.map((t) => [`s${t.mac.slice(-1)}`, SEALED2]));
+    const out = addSeals(h, "c5", seals);
+    expect(out.ok && out.skipped).toEqual([]);
+    const after = viewOf(h.map((sw) => ({ ...sw, rows: out.ok ? (out.rows.get(sw.switchId) ?? sw.rows) : sw.rows })));
+    // Waiting until each reports it; then none left to send to but the one on its own backup.
+    expect(roleCounts(after, "backup")).toEqual({ assigned: 5, delivered: 1, waiting: 4 });
+    expect(missingTargets(after, "c5").targets).toEqual([]);
+    // The switch on its own backup kept it: it was never sent to.
+    expect(after.switches[5].networks.map((n) => n.id)).toEqual(["u1", "u2"]);
   });
 });
