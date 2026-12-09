@@ -393,13 +393,13 @@ describe("home view counts: assigned and delivered", () => {
   });
 
   // Three switches hold the old network delivered; s2 is not sealed, so the change skips it.
-  function skipped(role: "backup" | "primary", ssid: string, mode: "replace" | "finish") {
+  function skipped(role: "backup" | "primary", ssid: string, mode: "replace" | "finish", oldId = "c1") {
     const old = (id: string) => row({ id, role, ssid: role === "backup" ? "Phone" : "Casa" });
     let home: HomeSwitch[] = ["s0", "s1", "s2"].map((switchId, i) => ({
       switchId,
       mac: `aaaaaaaaaaa${i}`,
       netInUse: null,
-      rows: [old("c1")],
+      rows: [old(oldId)],
     }));
     const seals = new Map([["s0", SEALED], ["s1", SEALED]]);
     const added = addNetwork(home, { mode: mode === "replace" ? "replace" : "create", id: "c2", role, ssid, seals });
@@ -433,19 +433,36 @@ describe("home view counts: assigned and delivered", () => {
     expect(v.roles.backup.current).toEqual([{ ssid: "Phone", switches: 2, delivered: 1 }]);
   });
 
-  it("a switch set up over USB still counts next to console items", () => {
-    const c5 = (over: Partial<NetRow> = {}) => row({ id: "c5", role: "primary", ssid: "Casa", ...over });
-    const v = view([[c5()], [c5()], [row({ id: "u1", role: "primary", ssid: "Casa" })]]);
+  // Rule A: once a role has a console item, board (`u`) rows of that role count as neither
+  // received nor waiting. s2 is set up over USB and the change skips it.
+  it("USB origin, Replace backup with the same SSID: the skipped switch is not received", () => {
+    expect(skipped("backup", "Phone", "replace", "u1").roles.backup.current).toEqual([{ ssid: "Phone", switches: 2, delivered: 2 }]);
+  });
+
+  it("USB origin, Replace backup with a new SSID: the skipped switch is not received", () => {
+    expect(skipped("backup", "Phone 2", "replace", "u1").roles.backup.current).toEqual([{ ssid: "Phone 2", switches: 2, delivered: 2 }]);
+  });
+
+  it("USB origin, Finish primary with the same SSID: the skipped switch is not received", () => {
+    expect(skipped("primary", "Casa", "finish", "u1").roles.primary.current).toEqual([{ ssid: "Casa", switches: 2, delivered: 2 }]);
+  });
+
+  it("a role with only USB rows counts as before, grouped by SSID", () => {
+    const u = (id: string) => row({ id, role: "primary", ssid: "Casa" });
+    const v = view([[u("u1")], [u("u1")], [u("u3")]]);
     expect(v.roles.primary.current).toEqual([{ ssid: "Casa", switches: 3, delivered: 3 }]);
   });
 
-  it("a USB network and a console network still show as two groups", () => {
+  it("a switch added over USB after a console change is not received for that role (accepted cost)", () => {
+    const c5 = (over: Partial<NetRow> = {}) => row({ id: "c5", role: "primary", ssid: "Casa", ...over });
+    const v = view([[c5()], [c5()], [row({ id: "u1", role: "primary", ssid: "Casa" })]]);
+    expect(v.roles.primary.current).toEqual([{ ssid: "Casa", switches: 2, delivered: 2 }]);
+  });
+
+  it("mixed USB and console rows: only the console item's switches count", () => {
     const usb = row({ id: "u2", role: "backup", ssid: "USB Phone" });
     const v = view([[usb], [{ ...usb }], [backup({ id: "c7" })]]);
-    expect(v.roles.backup.current).toEqual([
-      { ssid: "USB Phone", switches: 2, delivered: 2 },
-      { ssid: "Phone", switches: 1, delivered: 1 },
-    ]);
+    expect(v.roles.backup.current).toEqual([{ ssid: "Phone", switches: 1, delivered: 1 }]);
   });
 
   it("ignores a prepared change and a re-enter row", () => {

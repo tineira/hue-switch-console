@@ -189,7 +189,7 @@ export function heldRoles(home: HomeNetworks, item: HomeSwitch): { held: number;
   const held = roles.filter((role) => current(role).length > 0).length;
   const received = roles.filter((role) => {
     const newest = newestConsoleId(home.switches.flatMap((sw) => sw.networks.filter((n) => n.role === role && !n.next).map((n) => n.id)));
-    return current(role).some((network) => network.delivered && (newest === null || network.id === newest || network.id.startsWith("u")));
+    return current(role).some((network) => network.delivered && (newest === null || network.id === newest));
   }).length;
   return { held, received, of: roles.length };
 }
