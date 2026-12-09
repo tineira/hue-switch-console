@@ -13,7 +13,6 @@ import { databaseError, jsonError, jsonOk } from "@/lib/http";
 import { otaCapable, otaStatus } from "@/lib/ota";
 import { normalizeMac } from "@/lib/tokens";
 import { ensureSchema } from "@/lib/ensure-schema";
-import { getWifiSwitch } from "@/lib/wifi-db";
 
 export const dynamic = "force-dynamic";
 
@@ -116,15 +115,15 @@ export async function DELETE(
   const mac = normalizeMac(rawMac);
   if (!mac) return jsonError(400, "mac must be 12 hex digits");
   try {
-    // A Blocked switch keeps its row (and so its Block) until Setup's Link to console.
+    // A Blocked switch keeps its row (and so its Block) until Setup's Link to console. The
+    // Blocked check is inside the delete statement (removeSwitch).
     await ensureSchema();
-    const wifi = await getWifiSwitch(user.id, mac);
-    if (wifi?.key.blockedAt) {
+    const result = await removeSwitch(user.id, mac);
+    if (result.blocked) {
       return jsonError(409, "switch_blocked", {
         details: "This switch is blocked. Link it to the console again with Setup before removing it.",
       });
     }
-    const result = await removeSwitch(user.id, mac);
     if (!result.removed) return jsonError(404, "not_found");
     return jsonOk({ removed: true, key_revoked: result.keyRevoked });
   } catch (err) {

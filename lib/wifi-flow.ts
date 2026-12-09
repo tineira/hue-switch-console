@@ -245,7 +245,10 @@ export async function promoteIfDone(userId: string, bridgeid: string, id: string
 
 export type PollWifi = {
   apiKeyId: string;
+  /** null when absent or invalid; see netPresent. */
   net: number | null;
+  /** The poll carried `net`, valid or not. Only a poll without it is a conflict signal. */
+  netPresent?: boolean;
   wifi: string | null;
   netError: NetError | null;
   firmwareOk: boolean | null;
@@ -265,7 +268,7 @@ export async function wifiOnPoll(
   const key = await applyDeviceKeyEvent(userId, mac, {
     kind: "poll",
     apiKeyId: input.apiKeyId,
-    hasNet: input.net !== null,
+    hasNet: input.net !== null || input.netPresent === true,
     firmwareOk: input.firmwareOk,
     now: input.now,
   });
@@ -399,10 +402,13 @@ export async function runHomeOp(
     const home = homeOf(switches, rows);
     let result: HomeResult & { skipped?: string[] };
     let skipped: string[] | undefined;
+    // The key state each sealed switch was checked at: the store requires it unchanged.
+    const checkedState = new Map<string, number>();
     if (op.kind === "create" || op.kind === "replace" || op.kind === "seals") {
       const checked = checkSeals(switches, op.seals, now);
       if (!checked.ok) return { ok: false, error: checked.error, status: checked.status, switches: checked.switches };
       skipped = checked.skipped;
+      for (const sw of switches) if (checked.byId.has(sw.switchId)) checkedState.set(sw.switchId, sw.stateVersion);
       if (op.kind === "seals") {
         result = addSeals(home, op.id, checked.byId);
         if (result.ok) skipped = [...new Set([...(skipped ?? []), ...(result.skipped ?? [])])];
@@ -425,7 +431,11 @@ export async function runHomeOp(
     if (!result.ok) {
       return { ok: false, error: result.error, status: HOME_STATUS[result.error] ?? 409, switches: result.switches };
     }
-    const changes = homeChanges(switches, rows, result.rows);
+    const changes = homeChanges(switches, rows, result.rows).map((change) =>
+      checkedState.has(change.switchId)
+        ? { ...change, expectedStateVersion: checkedState.get(change.switchId) }
+        : change,
+    );
     if (!(await writeNetworks(userId, changes))) return false;
     return { ok: true, skipped, promoted: result.promoted, notMoved: result.notMoved };
   });

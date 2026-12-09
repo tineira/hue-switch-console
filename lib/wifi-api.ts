@@ -44,7 +44,7 @@ export function wifiErrorText(result: { status: number; error: string }, fallbac
     case "primary_required":
       return "Every switch needs a primary network: it can't be removed.";
     case "network_in_use":
-      return "A switch is on this network right now, so it can't be removed yet.";
+      return "A switch is on this network right now, so it can't be removed or replaced yet.";
     case "key_changed":
       return "A switch's Wi-Fi key changed while you typed. The list below is up to date: send again.";
     case "invalid_sealed":

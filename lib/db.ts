@@ -1095,15 +1095,20 @@ export function isRoundSwitch(row: { product: SwitchProduct }): boolean {
  * Removes a switch from the console (docs/archive/specs/console-review-fixes.md §C1). Its recipes, pages
  * and Simple channels cascade. Its key is revoked unless another switch of the account uses it,
  * so the board cannot register itself back; it gets 401 and keeps its saved recipes.
+ *
+ * A Blocked switch (home Wi-Fi Block) is never removed: it keeps its row, and so its Block, until
+ * Setup's Link to console. The check is part of the delete itself, so a Block that commits while
+ * this runs is never missed (`blocked`: the row is there and Blocked; nothing was done).
  */
 export async function removeSwitch(
   userId: string,
   mac: string,
-): Promise<{ removed: boolean; keyRevoked: boolean }> {
+): Promise<{ removed: boolean; keyRevoked: boolean; blocked: boolean }> {
   // One statement: every CTE sees the rows as they were, so "another switch" excludes this mac.
   const rows = await sql()`
     with gone as (
-      delete from switches where user_id = ${userId} and mac = ${mac}
+      delete from switches
+      where user_id = ${userId} and mac = ${mac} and wifi_blocked_at is null
       returning api_key_id
     ), revoked as (
       update device_api_keys k set revoked_at = now()
@@ -1118,7 +1123,16 @@ export async function removeSwitch(
     select (select count(*) from gone)::int as removed, (select count(*) from revoked)::int as revoked
   `;
   const r = rows[0] as { removed: number; revoked: number };
-  return { removed: Number(r.removed) > 0, keyRevoked: Number(r.revoked) > 0 };
+  if (Number(r.removed) > 0) return { removed: true, keyRevoked: Number(r.revoked) > 0, blocked: false };
+  // Nothing deleted: Blocked, or not there. Read it after the statement, so a Block that
+  // committed during the delete is seen.
+  const left = await sql()`
+    select wifi_blocked_at is not null as blocked from switches
+    where user_id = ${userId} and mac = ${mac}
+    limit 1
+  `;
+  const blocked = (left[0] as { blocked?: boolean } | undefined)?.blocked === true;
+  return { removed: false, keyRevoked: false, blocked };
 }
 
 /**

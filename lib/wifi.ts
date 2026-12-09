@@ -133,10 +133,20 @@ export function parseWifiList(raw: unknown): WifiItem[] | null | undefined {
   return validList(items) ? items : null;
 }
 
-/** `net`: the applied list revision; null when missing or malformed (treated as absent). */
+/** `net`: the applied list revision, 1 to 9 digits; null when missing or invalid. */
 export function parseNet(raw: string | null): number | null {
   if (raw === null || !/^\d{1,9}$/.test(raw)) return null;
   return Number(raw);
+}
+
+/**
+ * The poll's `net` parameter. `present` is false only when the poll carried no `net` at all (old
+ * firmware: a conflict signal once a key exists). A `net` that is present but invalid (not 1–9
+ * digits, so never above 999999999 and always far below 2^31−1) gives `net: null` with `present`
+ * true: it is never stored, gets no `networks`, and raises no conflict.
+ */
+export function parseNetParam(raw: string | null): { net: number | null; present: boolean } {
+  return { net: parseNet(raw), present: raw !== null };
 }
 
 /** `wifi`: the credential in use; null when missing or malformed. */
@@ -383,15 +393,17 @@ export function settleKeyState(state: KeyState, now: number): KeyState {
 
 /**
  * Exit (a): Setup read this key over USB. It becomes the confirmed key; the pending key, the
- * conflict and Blocked end. The pinned device key is set again by the first register that
- * carries this key.
+ * conflict and Blocked end. A pin of the key already held (Detect) keeps the pinned device key,
+ * so the switch's reports keep counting. A pin of another key, or any pin from Link to console
+ * (which gives the board a new device key next), clears it; the first register that carries the
+ * pinned key sets it again.
  */
 export function pinKey(state: KeyState, pin: string, link = false): KeyState {
   return {
     ...cleared(state),
     wifiPk: pin,
     status: "confirmed",
-    keyId: null,
+    keyId: state.wifiPk === pin && !link ? state.keyId : null,
     pendingPk: null,
     pendingKeyId: null,
     // Only Setup's Link to console unblocks; a pin alone confirms the key and ends a conflict.
@@ -514,9 +526,22 @@ export function shouldSendNetworks(input: {
   return input.net !== null && input.usable && input.hasList && input.netRev > 0 && input.net !== input.netRev;
 }
 
-/** The revision to serve: past the switch's when it reports a greater one (database restore). */
+/** The largest `net` parseNet reads (9 digits). The console never serves or stores more. */
+export const NET_MAX = 999_999_999;
+/**
+ * The highest revision the console moves past a switch's `net` to. It leaves 99,999,999 list
+ * bumps below NET_MAX, so a `net` reported by a device key can never push the revision to a value
+ * the switch would echo back unreadable.
+ */
+export const NET_PAST_MAX = 900_000_000;
+
+/**
+ * The revision to serve: past the switch's when it reports a greater one (database restore), but
+ * never above NET_PAST_MAX. A greater `net` than that is answered with the console's own revision
+ * (it differs, so the list is still sent and the switch applies it).
+ */
 export function servedNetRev(net: number | null, netRev: number): number {
-  return net !== null && net > netRev ? net + 1 : netRev;
+  return net !== null && net > netRev && net < NET_PAST_MAX ? net + 1 : netRev;
 }
 
 /** Rows still without `sentRev` are first carried by revision `rev`. */
@@ -775,6 +800,17 @@ export function addNetwork(
   let next = false;
   if (input.mode === "replace") {
     if (input.role !== "backup") return { ok: false, error: "use_change" };
+    // As removeRole: never drop the credential a switch reports in `wifi` (contract §6). Replace
+    // drops the current backup of each switch that gets a sealed copy.
+    const inUse = home
+      .filter(
+        (sw) =>
+          input.seals.has(sw.switchId) &&
+          sw.netInUse !== null &&
+          sw.rows.some((r) => !r.reenter && r.role === input.role && !r.next && r.id === sw.netInUse),
+      )
+      .map((sw) => sw.mac);
+    if (inUse.length > 0) return { ok: false, error: "network_in_use", switches: inUse };
   } else if (hasCurrent) {
     if (input.role === "backup") return { ok: false, error: "use_replace" };
     if (changeIdFor(home, input.role)) return { ok: false, error: "change_pending" };

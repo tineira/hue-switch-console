@@ -142,7 +142,7 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
           const item = home.switches.find((sw) => sw.mac === mac);
           return item ? switchName(item) : mac;
         });
-        setError(`${names.join(", ")} ${names.length === 1 ? "is" : "are"} on this network right now, so it can't be removed yet.`);
+        setError(`${names.join(", ")} ${names.length === 1 ? "is" : "are"} on this network right now, so it can't be removed or replaced yet.`);
       } else {
         setError(wifiErrorText(result, failed));
       }

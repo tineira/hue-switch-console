@@ -34,7 +34,7 @@ import {
   withSnapshotNames,
 } from "@/lib/simple-channels";
 import { normalizeMac } from "@/lib/tokens";
-import { firmwareSupportsWifi, parseNet, parseNetError, parseWifiParam } from "@/lib/wifi";
+import { firmwareSupportsWifi, parseNetError, parseNetParam, parseWifiParam } from "@/lib/wifi";
 import { getWifiSwitch, logWifiError, wifiDatabaseError } from "@/lib/wifi-db";
 import { wifiOnPoll } from "@/lib/wifi-flow";
 
@@ -69,7 +69,9 @@ export async function GET(req: Request) {
   const reportedFirmware = parseReportedFirmware(url.searchParams.get("firmware"));
   const otaError = parseOtaError(url.searchParams.get("ota_error"));
   // Optional: the home Wi-Fi list (docs/device-api.md, § Home Wi-Fi networks, "Poll").
-  const net = parseNet(url.searchParams.get("net"));
+  // A `net` that is present but invalid (10+ digits, not a number) is ignored: never stored, no
+  // `networks`, and no conflict (a present `net` is not the old-firmware signal).
+  const { net, present: netPresent } = parseNetParam(url.searchParams.get("net"));
   const wifiInUse = parseWifiParam(url.searchParams.get("wifi"));
   const netError = parseNetError(url.searchParams.get("net_error"));
 
@@ -193,11 +195,12 @@ export async function GET(req: Request) {
     // A Wi-Fi failure never fails the poll (an OTA image confirms itself on a 200 or 204): the
     // config is served without `networks`. The Blocked check above stays fail-closed.
     let networks: Awaited<ReturnType<typeof wifiOnPoll>> = null;
-    if (wifi && (net !== null || wifi.key.wifiPk || wifi.key.pendingPk)) {
+    if (wifi && (netPresent || wifi.key.wifiPk || wifi.key.pendingPk)) {
       try {
         networks = await wifiOnPoll(device.userId, mac, sw.bridgeid, {
           apiKeyId: device.keyId,
           net,
+          netPresent,
           wifi: wifiInUse,
           netError,
           firmwareOk: firmwareSupportsWifi(sw.product, reportedFirmware),
