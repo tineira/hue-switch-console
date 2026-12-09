@@ -165,11 +165,29 @@ export function lateForChange(home: HomeNetworks, next: RoleNext): HomeSwitch[] 
   );
 }
 
-/** How many of the home's roles a switch holds as current, out of the roles the home has. */
-export function heldRoles(home: HomeNetworks, item: HomeSwitch): { held: number; of: number } {
+/**
+ * How many of the home's roles a switch has received as current (its row is delivered), out of
+ * the roles the home has. `held` also counts the ones the console only assigned to it.
+ */
+export function heldRoles(home: HomeNetworks, item: HomeSwitch): { held: number; received: number; of: number } {
   const roles = (["primary", "secondary", "backup"] as WifiRole[]).filter((role) => home.roles[role].current.length > 0);
-  const held = roles.filter((role) => item.networks.some((network) => network.role === role && !network.next)).length;
-  return { held, of: roles.length };
+  const current = (role: WifiRole) => item.networks.filter((network) => network.role === role && !network.next);
+  const held = roles.filter((role) => current(role).length > 0).length;
+  const received = roles.filter((role) => current(role).some((network) => network.delivered)).length;
+  return { held, received, of: roles.length };
+}
+
+/** A role's current networks, counted by what the switches received, not by what the console assigned. */
+export function roleCounts(home: HomeNetworks, role: WifiRole): { assigned: number; delivered: number; waiting: number } {
+  const current = home.roles[role].current;
+  const assigned = current.reduce((sum, group) => sum + group.switches, 0);
+  const delivered = current.reduce((sum, group) => sum + group.delivered, 0);
+  return { assigned, delivered, waiting: assigned - delivered };
+}
+
+/** The Switches table cell for the current networks: "2 of 2" when all arrived, else "1 of 2 received". */
+export function receivedCell(received: number, of: number): string {
+  return received >= of ? `${received} of ${of}` : `${received} of ${of} received`;
 }
 
 export function sinceText(iso: string | null, nowMs: number): string | null {

@@ -15,13 +15,13 @@ const DOC_BODY = {
   roles: {
     primary: {
       current: [
-        { ssid: "Casa", switches: 12 },
-        { ssid: "Casa-old", switches: 1 },
+        { ssid: "Casa", switches: 12, delivered: 9 },
+        { ssid: "Casa-old", switches: 1, delivered: 1 },
       ],
       next: { id: "c4", ssid: "Casa", sealed_for: 12, received: 9, moved: 0, can_cancel: true, not_moved: [] },
     },
     secondary: { current: [], next: null },
-    backup: { current: [{ ssid: "Tomas’s iPhone", switches: 12 }], next: null },
+    backup: { current: [{ ssid: "Tomas’s iPhone", switches: 12, delivered: 12 }], next: null },
   },
   switches: [],
 };

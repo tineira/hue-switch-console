@@ -876,7 +876,11 @@ export type HomeViewSwitch = {
 };
 
 export type RoleView = {
-  current: { ssid: string; switches: number }[];
+  /**
+   * `switches`: how many switches the console assigned this network to. `delivered`: how many of
+   * them have it (their row is delivered); the rest wait for their next check-in.
+   */
+  current: { ssid: string; switches: number; delivered: number }[];
   next: {
     id: string;
     ssid: string;
@@ -891,17 +895,25 @@ export type RoleView = {
 export function homeView(bridgeid: string, switches: HomeViewSwitch[], now: number) {
   const roles = {} as Record<WifiRole, RoleView>;
   for (const role of WIFI_ROLES) {
-    const bySsid = new Map<string, number>();
+    const bySsid = new Map<string, { switches: number; delivered: number }>();
     for (const sw of switches) {
-      const ssids = new Set(sw.rows.filter((r) => !r.reenter && r.role === role && !r.next).map((r) => r.ssid));
-      for (const ssid of ssids) bySsid.set(ssid, (bySsid.get(ssid) ?? 0) + 1);
+      // One count per switch and SSID: the switch has it delivered when any of its rows for it is.
+      const held = new Map<string, boolean>();
+      for (const r of sw.rows) {
+        if (r.reenter || r.role !== role || r.next) continue;
+        held.set(r.ssid, (held.get(r.ssid) ?? false) || r.deliveredAt !== null);
+      }
+      for (const [ssid, delivered] of held) {
+        const count = bySsid.get(ssid) ?? { switches: 0, delivered: 0 };
+        bySsid.set(ssid, { switches: count.switches + 1, delivered: count.delivered + (delivered ? 1 : 0) });
+      }
     }
     const holders = switches
       .map((sw) => ({ sw, row: sw.rows.find((r) => !r.reenter && r.role === role && r.next) }))
       .filter((x): x is { sw: HomeViewSwitch; row: HomeViewSwitch["rows"][number] } => Boolean(x.row));
     const first = holders[0]?.row;
     roles[role] = {
-      current: [...bySsid].map(([ssid, count]) => ({ ssid, switches: count })),
+      current: [...bySsid].map(([ssid, count]) => ({ ssid, ...count })),
       next: first
         ? {
             id: first.id,
