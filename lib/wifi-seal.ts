@@ -184,12 +184,12 @@ async function sealWith(
   const { ephemeral, nonce } = await fresh();
   if (nonce.length !== NONCE_BYTES) throw new SealError("Bad nonce.");
   const epk = new Uint8Array(await subtle.exportKey("raw", ephemeral.publicKey));
-  const peer = await subtle.importKey("raw", switchKey, { name: "X25519" }, false, []);
   let shared: Uint8Array;
   try {
+    const peer = await subtle.importKey("raw", switchKey, { name: "X25519" }, false, []);
     shared = new Uint8Array(await subtle.deriveBits({ name: "X25519", public: peer }, ephemeral.privateKey, 256));
   } catch {
-    // WebCrypto refuses an all-zero result (a low-order key): the switch couldn't open it either.
+    // WebCrypto refuses a key it can't import or an all-zero result (a low-order key): the switch couldn't open it either.
     throw new SealError("This switch's Wi-Fi key can't be used.");
   }
   if (shared.every((byte) => byte === 0)) throw new SealError("This switch's Wi-Fi key can't be used.");

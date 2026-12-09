@@ -4,6 +4,7 @@ import type { HomeNetworks, HomeSwitch, RoleNext } from "@/lib/wifi-api";
 import {
   changeStage,
   changeStateOf,
+  finishShown,
   firmwareLine,
   firmwareNeed,
   heldRoles,
@@ -92,6 +93,21 @@ describe("a prepared change", () => {
     expect(changeStage({ ...NEXT, received: 3 }, true)).toBe("moving");
     expect(changeStage({ ...NEXT, received: 3, moved: 1, can_cancel: false }, false)).toBe("moving");
     expect(changeStage({ ...NEXT, sealed_for: 0, received: 0 }, false)).toBe("sending");
+  });
+
+  it("shows Finish once the owner said the router is changed, even with 0 moved", () => {
+    const shown = (next: RoleNext, routerChanged: boolean) => finishShown(next, routerChanged, changeStage(next, routerChanged));
+    const ready = { ...NEXT, received: 3 };
+    expect(ready.can_cancel).toBe(true);
+    // Before the change: Cancel is the way out, no Finish yet.
+    expect(shown(ready, false)).toBe(false);
+    expect(shown(NEXT, false)).toBe(false);
+    // After "I changed it" with no switch moved yet: Cancel is hidden, so Finish shows.
+    expect(shown(ready, true)).toBe(true);
+    expect(shown({ ...NEXT, received: 0 }, true)).toBe(true);
+    // Some moved: the change can't be cancelled, Finish shows with or without the click.
+    expect(shown({ ...ready, moved: 1, can_cancel: false }, false)).toBe(true);
+    expect(shown({ ...ready, moved: 1, can_cancel: false }, true)).toBe(true);
   });
 
   it("holds the router step while a switch couldn't open its copy", () => {

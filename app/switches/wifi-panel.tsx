@@ -20,6 +20,11 @@ export function wifiNetworksHref(bridgeid: string): string {
   return `/switches/networks/${encodeURIComponent(bridgeid)}`;
 }
 
+/** The notice for Wi-Fi data that is older than the last refresh: the panel and the Switches table. */
+export function StaleNote() {
+  return <p className="text-xs text-warn">Couldn&apos;t refresh the Wi-Fi state: showing what loaded last.</p>;
+}
+
 /**
  * Each Bridge's Wi-Fi state for the Switches page (`GET …/networks`, which doesn't make the
  * switches poll fast: `/api/switches/sync` already does). When a refresh fails, the Bridge keeps
@@ -249,7 +254,7 @@ export function SwitchWifiPanel({
 
   return (
     <div className="flex flex-col gap-3">
-      {stale ? <p className="text-xs text-warn">Couldn&apos;t refresh the Wi-Fi state: showing what loaded last.</p> : null}
+      {stale ? <StaleNote /> : null}
       {blocked ? (
         <p role="status" className="rounded-lg border border-ok/40 bg-ok-soft px-3 py-2 text-sm">
           {blocked}

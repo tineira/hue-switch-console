@@ -844,7 +844,9 @@ export function SetupPanel({
         setStatus(done.length ? done.join(" ") : null);
       }
     } finally {
-      setBusy(false);
+      // Only the session that started the save clears `busy`: after a swap, Detect (or Disconnect)
+      // on the new session owns it.
+      if (current()) setBusy(false);
     }
     return { sent: true };
   }

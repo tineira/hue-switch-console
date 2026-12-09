@@ -55,6 +55,11 @@ function unusableProblem(names: string[]): string {
   return `Nothing was sent: no switch could take it. ${names.join(", ")}: ${UNUSABLE_KEY}.`;
 }
 
+/** Bridge ids are hex: a difference in letter case is the same Bridge. */
+export function sameBridge(a: string, b: string): boolean {
+  return a.toUpperCase() === b.toUpperCase();
+}
+
 function nameOf(home: HomeData, mac: string): string {
   const item = home.switches.find((sw) => sw.mac === mac);
   return item?.label?.trim() || mac;
@@ -76,7 +81,7 @@ async function sealAndSend(
   subtle: SubtleCrypto | undefined,
   send: (seals: Awaited<ReturnType<typeof sealForSwitches>>["seals"]) => Promise<WifiResult<WriteResult>>,
 ): Promise<SubmitOutcome> {
-  if (home.bridgeid !== bridgeid) return { ok: false, problem: "This page's data is for another Bridge. Reload the page." };
+  if (!sameBridge(home.bridgeid, bridgeid)) return { ok: false, problem: "This page's data is for another Bridge. Reload the page." };
   const switches = macs ? home.switches.filter((sw) => macs.includes(sw.mac)) : home.switches;
   const { targets } = sealTargets(switches);
   if (targets.length === 0) {
