@@ -846,7 +846,8 @@ export function SetupPanel({
     } finally {
       // Only the session that started the save clears `busy`: after a swap, Detect (or Disconnect)
       // on the new session owns it.
-      if (current()) setBusy(false);
+      // Session identity only: a port that died mid-save is still this session, and must not leave busy on.
+      if (sessionRef.current === session) setBusy(false);
     }
     return { sent: true };
   }

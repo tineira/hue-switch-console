@@ -164,8 +164,11 @@ export async function hueBoot(
   onLog?.("TX HUEBOOT");
   await port.writeLine("HUEBOOT");
   const line = await nextHueLine(port, 1500);
-  if (line) logReply(onLog, line);
-  if (line === "HUEOK boot") return "ok";
+  if (line === "HUEOK boot") {
+    logReply(onLog, line);
+    return "ok";
+  }
   if (!line) return "timeout";
+  onLog?.("RX unexpected answer to HUEBOOT");
   return "unknown";
 }

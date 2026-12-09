@@ -17,7 +17,7 @@ import {
   wifiKeyFingerprint,
   type NetForm,
 } from "@/lib/web-setup/huenet";
-import { hueClear, nextHueLine } from "@/lib/web-setup/huecmd";
+import { hueBoot, hueClear, nextHueLine } from "@/lib/web-setup/huecmd";
 import type { BytePort } from "@/lib/web-setup/serial";
 import { keyFingerprint as consoleFingerprint } from "@/lib/wifi";
 
@@ -353,6 +353,23 @@ describe("over the port", () => {
     await done;
     expect(log).toEqual(["TX HUECLR", "RX HUEOK clear"]);
     expect(log.join("|")).not.toContain("hunter22");
+  });
+
+  it("hueBoot logs HUEOK boot, and only a fixed word for any other answer", async () => {
+    const ok = new FakePort((line) => (line === "HUEBOOT" ? ["HUEOK boot"] : []));
+    const okLog: string[] = [];
+    const first = hueBoot(ok as unknown as BytePort, (l) => okLog.push(l));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await first).toBe("ok");
+    expect(okLog).toEqual(["TX HUEBOOT", "RX HUEOK boot"]);
+
+    const odd = new FakePort((line) => (line === "HUEBOOT" ? ["HUENET backup Casa hunter22"] : []));
+    const oddLog: string[] = [];
+    const second = hueBoot(odd as unknown as BytePort, (l) => oddLog.push(l));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await second).toBe("unknown");
+    expect(oddLog.join("|")).not.toContain("hunter22");
+    expect(oddLog.join("|")).not.toContain("HUENET");
   });
 
   it("nextHueLine takes no logger: it reads the HUE line and logs nothing", async () => {
