@@ -166,14 +166,31 @@ export function lateForChange(home: HomeNetworks, next: RoleNext): HomeSwitch[] 
 }
 
 /**
- * How many of the home's roles a switch has received as current (its row is delivered), out of
- * the roles the home has. `held` also counts the ones the console only assigned to it.
+ * The newest console item among ids: "c" + base 36 of a sequence that never repeats. Null when
+ * there is none (boards set over USB: their `u` ids are per board and do not order).
+ */
+export function newestConsoleId(ids: string[]): string | null {
+  let best: string | null = null;
+  for (const id of ids) {
+    if (!id.startsWith("c")) continue;
+    if (best === null || id.length > best.length || (id.length === best.length && id > best)) best = id;
+  }
+  return best;
+}
+
+/**
+ * How many of the home's roles a switch has received as current (its row for the role's newest
+ * item is delivered), out of the roles the home has. `held` counts the roles it has any current
+ * row for.
  */
 export function heldRoles(home: HomeNetworks, item: HomeSwitch): { held: number; received: number; of: number } {
   const roles = (["primary", "secondary", "backup"] as WifiRole[]).filter((role) => home.roles[role].current.length > 0);
   const current = (role: WifiRole) => item.networks.filter((network) => network.role === role && !network.next);
   const held = roles.filter((role) => current(role).length > 0).length;
-  const received = roles.filter((role) => current(role).some((network) => network.delivered)).length;
+  const received = roles.filter((role) => {
+    const newest = newestConsoleId(home.switches.flatMap((sw) => sw.networks.filter((n) => n.role === role && !n.next).map((n) => n.id)));
+    return current(role).some((network) => network.delivered && (newest === null || network.id === newest));
+  }).length;
   return { held, received, of: roles.length };
 }
 

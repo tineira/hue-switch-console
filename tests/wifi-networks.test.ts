@@ -347,7 +347,7 @@ describe("home view", () => {
 });
 
 describe("home view counts: assigned and delivered", () => {
-  function view(rowsBySwitch: NetRow[][]) {
+  function view(rowsBySwitch: NetRow[][], blocked: number[] = []) {
     return homeView(
       "001788FFFE123456",
       rowsBySwitch.map((rows, i) => ({
@@ -356,7 +356,7 @@ describe("home view counts: assigned and delivered", () => {
         label: null,
         product: "simple",
         firmware: "0.9.0",
-        key: { ...EMPTY_KEY_STATE },
+        key: { ...EMPTY_KEY_STATE, blockedAt: blocked.includes(i) ? AT : null },
         netInUse: null,
         netInUseSince: null,
         rows: rows.map(({ sealed, ...r }) => ({ ...r, hasSealed: sealed !== null })),
@@ -389,6 +389,47 @@ describe("home view counts: assigned and delivered", () => {
       [{ ...primary }, backup({ deliveredAt: null, sealed: SEALED })],
     ]);
     expect(v.roles.primary.current).toEqual([{ ssid: "Casa", switches: 2, delivered: 2 }]);
+    expect(v.roles.backup.current).toEqual([{ ssid: "Phone", switches: 2, delivered: 1 }]);
+  });
+
+  // Three switches hold the old network delivered; s2 is not sealed, so the change skips it.
+  function skipped(role: "backup" | "primary", ssid: string, mode: "replace" | "finish") {
+    const old = (id: string) => row({ id, role, ssid: role === "backup" ? "Phone" : "Casa" });
+    let home: HomeSwitch[] = ["s0", "s1", "s2"].map((switchId, i) => ({
+      switchId,
+      mac: `aaaaaaaaaaa${i}`,
+      netInUse: null,
+      rows: [old("c1")],
+    }));
+    const seals = new Map([["s0", SEALED], ["s1", SEALED]]);
+    const added = addNetwork(home, { mode: mode === "replace" ? "replace" : "create", id: "c2", role, ssid, seals });
+    if (!added.ok) throw new Error(added.error);
+    home = home.map((sw) => ({
+      ...sw,
+      rows: (added.rows.get(sw.switchId) ?? []).map((r) => (r.id === "c2" ? { ...r, deliveredAt: AT, movedAt: mode === "finish" ? AT : null } : r)),
+    }));
+    if (mode === "finish") {
+      const done = finishChange(home, role);
+      if (!done.ok) throw new Error(done.error);
+      home = home.map((sw) => ({ ...sw, rows: done.rows.get(sw.switchId) ?? [] }));
+    }
+    return view(home.map((sw) => sw.rows));
+  }
+
+  it("Replace with a new SSID: the skipped switch is not counted as received", () => {
+    expect(skipped("backup", "Phone 2", "replace").roles.backup.current).toEqual([{ ssid: "Phone 2", switches: 2, delivered: 2 }]);
+  });
+
+  it("Replace with the same SSID: the skipped switch is not counted either", () => {
+    expect(skipped("backup", "Phone", "replace").roles.backup.current).toEqual([{ ssid: "Phone", switches: 2, delivered: 2 }]);
+  });
+
+  it("Finish of a primary change: the skipped switch is not counted", () => {
+    expect(skipped("primary", "Casa 2", "finish").roles.primary.current).toEqual([{ ssid: "Casa 2", switches: 2, delivered: 2 }]);
+  });
+
+  it("a blocked switch that never got the network is not waiting", () => {
+    const v = view([[backup()], [backup({ deliveredAt: null, sealed: SEALED })], [backup({ deliveredAt: null, sealed: SEALED })]], [2]);
     expect(v.roles.backup.current).toEqual([{ ssid: "Phone", switches: 2, delivered: 1 }]);
   });
 

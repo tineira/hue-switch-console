@@ -9,6 +9,7 @@ import {
   heldRoles,
   keyAlert,
   lateForChange,
+  newestConsoleId,
   onBackup,
   receivedCell,
   reenterGroups,
@@ -214,6 +215,22 @@ describe("what the switches received, not what the console assigned", () => {
     expect(receivedCell(2, 2)).toBe("2 of 2");
     expect(receivedCell(1, 2)).toBe("1 of 2 received");
     expect(receivedCell(0, 2)).toBe("0 of 2 received");
+  });
+
+  it("a switch that holds only an older item of the role is not received, even with the same SSID", () => {
+    const fresh = sw("000000000001", { networks: [{ id: "c9", role: "primary", next: false, ssid: "Casa", delivered: true }] });
+    const stale = sw("000000000002", { networks: [{ id: "c8", role: "primary", next: false, ssid: "Casa", delivered: true }] });
+    const newer = sw("000000000003", { networks: [{ id: "ca", role: "primary", next: false, ssid: "Casa", delivered: true }] });
+    const h = home([fresh, stale, newer]);
+    expect(heldRoles(h, newer)).toEqual({ held: 1, received: 1, of: 1 });
+    expect(heldRoles(h, fresh)).toEqual({ held: 1, received: 0, of: 1 });
+    expect(heldRoles(h, stale)).toEqual({ held: 1, received: 0, of: 1 });
+  });
+
+  it("newestConsoleId orders by length, then text; board ids do not count", () => {
+    expect(newestConsoleId(["c9", "ca", "c1"])).toBe("ca");
+    expect(newestConsoleId(["z", "c10", "c9"])).toBe("c10");
+    expect(newestConsoleId(["u1", "u2"])).toBeNull();
   });
 
   it("a prepared change (next) never counts as a received current network", () => {
