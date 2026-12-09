@@ -433,6 +433,21 @@ describe("home view counts: assigned and delivered", () => {
     expect(v.roles.backup.current).toEqual([{ ssid: "Phone", switches: 2, delivered: 1 }]);
   });
 
+  it("a switch set up over USB still counts next to console items", () => {
+    const c5 = (over: Partial<NetRow> = {}) => row({ id: "c5", role: "primary", ssid: "Casa", ...over });
+    const v = view([[c5()], [c5()], [row({ id: "u1", role: "primary", ssid: "Casa" })]]);
+    expect(v.roles.primary.current).toEqual([{ ssid: "Casa", switches: 3, delivered: 3 }]);
+  });
+
+  it("a USB network and a console network still show as two groups", () => {
+    const usb = row({ id: "u2", role: "backup", ssid: "USB Phone" });
+    const v = view([[usb], [{ ...usb }], [backup({ id: "c7" })]]);
+    expect(v.roles.backup.current).toEqual([
+      { ssid: "USB Phone", switches: 2, delivered: 2 },
+      { ssid: "Phone", switches: 1, delivered: 1 },
+    ]);
+  });
+
   it("ignores a prepared change and a re-enter row", () => {
     const v = view([
       [backup(), backup({ id: "c2", next: true, ssid: "New" })],

@@ -227,6 +227,13 @@ describe("what the switches received, not what the console assigned", () => {
     expect(heldRoles(h, stale)).toEqual({ held: 1, received: 0, of: 1 });
   });
 
+  it("a switch with a USB (u) row counts as received next to console items", () => {
+    const usb = sw("000000000003", { networks: [{ id: "u1", role: "primary", next: false, ssid: "Casa", delivered: true }] });
+    const c5 = (mac: string) => sw(mac, { networks: [{ id: "c5", role: "primary", next: false, ssid: "Casa", delivered: true }] });
+    const h = home([c5("000000000001"), c5("000000000002"), usb]);
+    expect(heldRoles(h, usb)).toEqual({ held: 1, received: 1, of: 1 });
+  });
+
   it("newestConsoleId orders by length, then text; board ids do not count", () => {
     expect(newestConsoleId(["c9", "ca", "c1"])).toBe("ca");
     expect(newestConsoleId(["z", "c10", "c9"])).toBe("c10");

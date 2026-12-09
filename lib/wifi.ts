@@ -899,8 +899,8 @@ export function homeView(bridgeid: string, switches: HomeViewSwitch[], now: numb
   for (const role of WIFI_ROLES) {
     // The role's current network is its newest console item (a Replace or a Finish leaves older
     // rows on the switches it skipped). Only switches that hold that item count; a switch that
-    // holds just an older one is neither received nor waiting. Without a console item (boards
-    // set over USB) the current networks group by SSID.
+    // holds just an older one is neither received nor waiting. A board's own (`u`) row always
+    // counts, and current networks group by SSID.
     const current = switches.map((sw) => ({
       sw,
       rows: sw.rows.filter((r) => !r.reenter && r.role === role && !r.next),
@@ -911,7 +911,7 @@ export function homeView(bridgeid: string, switches: HomeViewSwitch[], now: numb
       // One count per switch and network: it has it delivered when any of its rows for it is.
       const held = new Map<string, boolean>();
       for (const r of rows) {
-        if (newest !== null && r.id !== newest) continue;
+        if (newest !== null && r.id !== newest && !isBoardId(r.id)) continue;
         held.set(r.ssid, (held.get(r.ssid) ?? false) || r.deliveredAt !== null);
       }
       for (const [ssid, delivered] of held) {

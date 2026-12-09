@@ -988,9 +988,12 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
 ```
 
 - `current` groups the switches' current credentials of a role by SSID (each
-  switch may hold its own `u` id for the same SSID). `switches` counts the
-  switches the console assigned it to; `delivered` counts those whose row is
-  delivered. The difference waits for the switch's next check-in.
+  switch may hold its own `u` id for the same SSID). Once the role has a
+  console item, an older console item (left on a switch that a Replace or a
+  Finish skipped) is left out; board `u` items always stay. `switches` counts
+  the switches that hold the item, except a blocked switch that never got it.
+  `delivered` counts those whose row is delivered. The difference waits for
+  the switch's next check-in.
 - `received` counts switches that applied a `net` carrying the change; `moved`
   those that reported `wifi` on it; `not_moved` names the rest.
 - `wifi_capable` is `false` for firmware below the feature version ("needs a
