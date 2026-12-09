@@ -12,6 +12,7 @@ The console has no version number. Each heading is the day the change went live.
 
 ### 2026-12-08
 
+- **The console no longer offers firmware older than the home Wi-Fi release to a switch that holds networks.** Simple 0.9.0 and Round 0.11.0 keep the home Wi-Fi networks in a place older releases cannot read, so installing an older release would leave the switch with no network. **Downgrade** (and an update to a release below those versions) is now not offered for a switch on 0.9.0 / 0.11.0 or later, or one that holds a Wi-Fi key, and the Switches page says why.
 - **A Fill page that controls two lights shows the split face.** When a page's tap and double tap each control a different light, Round firmware 0.9.0 and later draws the classic split face for it (left half for tap, right half for double tap), even with **Fill** chosen. The page stays Fill: change its gestures to anything else and the switch draws Fill again. The page editor's previews show the split face for these pages, and a note next to the face selector says why.
 - **The how-to describes the Round's new press feedback.** A slow Bridge shows a comet on the rim, and a failed press puts the page back and turns the rim red for about 4 seconds; the next tap tries again.
 

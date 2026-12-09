@@ -4,8 +4,15 @@ import { getSwitchByMac, markSwitchEditing, setOtaOffer, toSwitchPublic } from "
 import { isDbConfigured } from "@/lib/env";
 import { currentVersion } from "@/lib/firmware";
 import { databaseError, jsonError, jsonOk } from "@/lib/http";
-import { otaCapable, otaStatus } from "@/lib/ota";
+import {
+  otaCapable,
+  otaStatus,
+  WIFI_DOWNGRADE_BLOCKED,
+  wifiDowngradeBlocked,
+  wifiDowngradeText,
+} from "@/lib/ota";
 import { normalizeMac } from "@/lib/tokens";
+import { getWifiSwitch } from "@/lib/wifi-db";
 
 export const dynamic = "force-dynamic";
 
@@ -43,7 +50,8 @@ async function reply(userId: string, mac: string, latest: string) {
 
 /**
  * Offers the product's current release to this switch; its next poll carries `ota`
- * (docs/archive/specs/ota.md §2.4). A switch ahead of the release gets a downgrade.
+ * (docs/archive/specs/ota.md §2.4). A switch ahead of the release gets a downgrade, except below
+ * the home Wi-Fi feature version (`wifi_downgrade_blocked`, see lib/ota.ts).
  */
 export async function POST(_req: Request, context: { params: Promise<{ mac: string }> }) {
   return withSwitch(context, async (userId, sw) => {
@@ -58,6 +66,14 @@ export async function POST(_req: Request, context: { params: Promise<{ mac: stri
     }
     if (latest === sw.firmware) {
       return jsonError(409, "already_current", { details: `This switch already runs ${latest}.` });
+    }
+    // Fails closed: with no Wi-Fi row, the key is unknown and counts as present.
+    const wifi = await getWifiSwitch(userId, sw.mac);
+    const hasWifiKey = wifi ? Boolean(wifi.key.wifiPk || wifi.key.pendingPk) : true;
+    if (wifiDowngradeBlocked({ product: sw.product, firmware: sw.firmware, hasWifiKey }, latest)) {
+      return jsonError(409, WIFI_DOWNGRADE_BLOCKED, {
+        details: wifiDowngradeText(sw.product, latest),
+      });
     }
     await setOtaOffer(userId, [sw.id], true);
     await markSwitchEditing(sw.id, EDITING_WINDOW_MIN);

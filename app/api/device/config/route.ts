@@ -17,7 +17,7 @@ import { ensureSchema } from "@/lib/ensure-schema";
 import { isDbConfigured } from "@/lib/env";
 import { currentAppImage } from "@/lib/firmware";
 import { databaseError, jsonError } from "@/lib/http";
-import { otaCapable, parseOtaError, parseReportedFirmware } from "@/lib/ota";
+import { otaCapable, parseOtaError, parseReportedFirmware, wifiDowngradeBlocked } from "@/lib/ota";
 import {
   computeDim,
   deviceRoundConfig,
@@ -147,8 +147,20 @@ export async function GET(req: Request) {
     const pendingOta = Boolean(sw.ota_offered_at || sw.ota_error);
     const image = pendingOta && otaCapable(sw) ? await currentAppImage(sw.product) : null;
     const otaDone = image !== null && image.version === sw.firmware;
+    // Never offer a release below the home Wi-Fi feature version to a switch that holds networks:
+    // it would come back with no network. No `ota` field, which every firmware already handles.
+    const wifiLoss =
+      image !== null &&
+      wifiDowngradeBlocked(
+        {
+          product: sw.product,
+          firmware: sw.firmware,
+          hasWifiKey: wifi ? Boolean(wifi.key.wifiPk || wifi.key.pendingPk) : true,
+        },
+        image.version,
+      );
     const ota =
-      image && !otaDone && sw.ota_offered_at
+      image && !otaDone && !wifiLoss && sw.ota_offered_at
         ? {
             version: image.version,
             url: `/firmware/${sw.product}/${image.version}/firmware.bin`,
