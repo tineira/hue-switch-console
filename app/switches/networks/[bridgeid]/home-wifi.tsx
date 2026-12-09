@@ -30,6 +30,7 @@ import {
   heldRoles,
   keyAlert,
   keyText,
+  firmwareFact,
   lateForChange,
   missingTargets,
   missingText,
@@ -381,7 +382,7 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
       </section>
     );
   } else if (panel?.kind === "missing") {
-    const { item, targets: missing, left: notSent } = missingTargets(home, panel.id);
+    const { item, targets: missing, left: notSent, replaces } = missingTargets(home, panel.id);
     const ssid = item?.ssid ?? panel.ssid;
     body = (
       <section className="max-w-2xl rounded-xl border border-line bg-cream p-5">
@@ -399,8 +400,14 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
                       .join(", ")}, sealed for each. The switches that have it already are not touched.`
                   : item
                     ? "No switch is waiting for it now."
-                    : "It changed while this form was open: it is no longer this home's current network."}
+                    : "It changed while this form was open: it is no longer this home's current network, or a change of it is prepared."}
               </p>
+              {replaces.length > 0 ? (
+                <p className="mt-1">
+                  Replaces the current {ROLE_LABEL[panel.role].toLowerCase()} network on{" "}
+                  {replaces.map(({ item: sw, ssid: other }) => `${switchName(sw)} (${other})`).join(", ")}.
+                </p>
+              ) : null}
               <p className="mt-1">Type the same password the other switches use. The console can&apos;t check it.</p>
             </>
           }
@@ -413,7 +420,7 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
           onSubmit={(_ssid, password, isCurrent) => sendMissing(panel.id, password, isCurrent)}
           onCancel={() => open(null)}
         >
-          {notSent.length > 0 ? <NotSentList left={notSent} role={panel.role} latest={latest} /> : null}
+          {notSent.length > 0 ? <NotSentList left={notSent} role={panel.role} sending /> : null}
         </WifiNetworkForm>
       </section>
     );
@@ -580,7 +587,6 @@ function Overview({
             key={role}
             role={role}
             home={home}
-            latest={latest}
             canSend={targets.length > 0}
             busy={busy}
             removing={removing === role}
@@ -602,7 +608,6 @@ function Overview({
 function NetworkCard({
   role,
   home,
-  latest,
   canSend,
   busy,
   removing,
@@ -613,7 +618,6 @@ function NetworkCard({
 }: {
   role: WifiRole;
   home: HomeNetworks;
-  latest: { round: string; simple: string };
   canSend: boolean;
   busy: boolean;
   removing: boolean;
@@ -636,6 +640,8 @@ function NetworkCard({
   const item = next ? null : roleItem(home, role);
   const missing = item ? missingTargets(home, item.id) : null;
   const sendMore = item && missing && missing.targets.length > 0 ? { ...missing, item } : null;
+  // Switches without it that can't get it from here, also when none can (so the count is explained).
+  const notSent = missing?.left ?? [];
 
   return (
     <article className="flex flex-col gap-3 rounded-xl border border-line bg-cream p-4">
@@ -740,7 +746,7 @@ function NetworkCard({
                   Remove
                 </button>
               ) : null}
-              {sendMore && sendMore.left.length > 0 ? <NotSentList left={sendMore.left} role={role} latest={latest} /> : null}
+              {notSent.length > 0 ? <NotSentList left={notSent} role={role} sending={sendMore !== null} /> : null}
             </>
           ) : role !== "primary" ? (
             <button
@@ -767,20 +773,27 @@ function NetworkCard({
 function NotSentList({
   left,
   role,
-  latest,
+  sending,
 }: {
   left: ReturnType<typeof missingTargets>["left"];
   role: WifiRole;
-  latest: { round: string; simple: string };
+  /** With a send: "won't get it". Without one: these are all the switches that don't have it. */
+  sending: boolean;
 }) {
+  const heading = sending
+    ? left.length === 1
+      ? "This switch won't get it:"
+      : `These ${left.length} switches won't get it:`
+    : left.length === 1
+      ? "This switch doesn't have it and can't get it from here:"
+      : `These ${left.length} switches don't have it and can't get it from here:`;
   return (
     <div className="w-full rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm">
-      <p className="font-medium">{left.length === 1 ? "This switch won't get it:" : `These ${left.length} switches won't get it:`}</p>
+      <p className="font-medium">{heading}</p>
       <ul className="mt-1 flex flex-col gap-0.5">
         {left.map(({ item, reason }) => (
           <li key={item.mac}>
-            {switchName(item)}: {missingText(reason, role)}
-            {reason === "firmware" ? ` (${firmwareLine(item, latest)})` : ""}
+            {switchName(item)}: {reason === "firmware" ? firmwareFact(item) : missingText(reason, role)}
           </li>
         ))}
       </ul>

@@ -8,6 +8,7 @@ import {
   firmwareNeed,
   heldRoles,
   keyAlert,
+  firmwareFact,
   lateForChange,
   missingTargets,
   missingText,
@@ -323,12 +324,43 @@ describe("Send to {n} more switches: the target list", () => {
     expect(missingTargets(h, "c5").targets).toEqual([]);
   });
 
+  it("an item superseded by a Replace: nothing, even with a straggler still on it", () => {
+    // Replace (c9) reached 01 and 02; 03 (key in conflict) still has c5. The old item gets no
+    // target list: sending it would swap 01's and 02's newer row for c5.
+    const replaced = (mac: string) => sw(mac, { networks: [PRIMARY, { id: "c9", role: "backup", next: false, ssid: "Phone 2", delivered: true }] });
+    const straggler = sw("000000000003", { conflict: "key", wifi_pk: undefined, networks: [PRIMARY, backup("c5")] });
+    const h = home([replaced("000000000001"), replaced("000000000002"), straggler, sw("000000000004")]);
+    expect(roleItem(h, "backup")?.id).toBe("c9");
+    expect(missingTargets(h, "c5")).toEqual({ item: null, targets: [], left: [], replaces: [] });
+    expect(missingTargets(h, "c9").targets.map((t) => t.mac)).toEqual(["000000000004"]);
+  });
+
+  it("the current item while a change of the role is prepared: nothing", () => {
+    const current = { id: "c2", role: "primary" as const, next: false, ssid: "Casa", delivered: true };
+    const withChange = sw("000000000001", { networks: [current, { id: "c4", role: "primary", next: true, ssid: "Casa", delivered: true }] });
+    const missing = sw("000000000002", { networks: [PRIMARY], net_in_use: null });
+    const h = home([withChange, missing], NEXT);
+    expect(missingTargets(h, "c2")).toEqual({ item: null, targets: [], left: [], replaces: [] });
+    // Without the prepared change, the same switch is a target and the send replaces its u row.
+    const plain = home([sw("000000000001", { networks: [current] }), missing]);
+    expect(missingTargets(plain, "c2")).toMatchObject({ targets: [{ mac: "000000000002" }], replaces: [{ item: missing, ssid: "Casa" }] });
+  });
+
+  it("names what a send replaces, and states a firmware need as a fact", () => {
+    const older = sw("000000000002", { networks: [PRIMARY, { id: "c3", role: "backup", next: false, ssid: "Old", delivered: true }] });
+    const bare = sw("000000000003");
+    const { replaces } = missingTargets(home([holder("000000000001"), older, bare]), "c5");
+    expect(replaces.map((r) => [r.item.mac, r.ssid])).toEqual([["000000000002", "Old"]]);
+    expect(firmwareFact({ product: "simple" })).toBe("needs Simple 0.9.0 or later");
+    expect(firmwareFact({ product: "round" })).toBe("needs Round 0.11.0 or later");
+  });
+
   it("no console item (boards set over USB only), a prepared change, or an id no longer there: nothing", () => {
     const usb = home([sw("000000000001", { networks: [PRIMARY, backup("u2")] }), sw("000000000002")]);
     expect(roleItem(usb, "backup")).toBeNull();
-    expect(missingTargets(usb, "u2")).toEqual({ item: null, targets: [], left: [] });
+    expect(missingTargets(usb, "u2")).toEqual({ item: null, targets: [], left: [], replaces: [] });
     const prepared = home([sw("000000000001", { networks: [PRIMARY, { id: "c4", role: "primary", next: true, ssid: "Casa", delivered: true }] }), sw("000000000002")]);
-    expect(missingTargets(prepared, "c4")).toEqual({ item: null, targets: [], left: [] });
+    expect(missingTargets(prepared, "c4")).toEqual({ item: null, targets: [], left: [], replaces: [] });
     expect(missingTargets(home([holder("000000000001"), sw("000000000002")]), "c9").item).toBeNull();
   });
 });

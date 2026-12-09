@@ -209,6 +209,12 @@ export function roleItem(home: HomeNetworks, role: WifiRole): { id: string; role
 /** Why a switch that doesn't hold a network gets no copy of it from "Send to … more switches". */
 export type MissingReason = SkipReason | "in_use";
 
+/** What a switch's firmware lacks, as a fact: "needs Simple 0.9.0 or later". */
+export function firmwareFact(item: { product: string }): string {
+  const product = item.product === "round" ? "round" : item.product === "simple" ? "simple" : null;
+  return product ? `needs ${productName(product)} ${WIFI_FIRMWARE[product]} or later` : SKIP_TEXT.firmware;
+}
+
 /** `in_use`: the line for a switch on another network of the role (the role is filled in). */
 export function missingText(reason: MissingReason, role: WifiRole): string {
   return reason === "in_use"
@@ -227,7 +233,13 @@ export function missingText(reason: MissingReason, role: WifiRole): string {
  * target's other current row of the role without a `net_in_use` check, so a switch joined on
  * another network of the role right now is left out too (`in_use`).
  *
- * `item` is null when `id` is not a current console item any more: nothing to send then.
+ * `replaces`: the targets that hold another current network of the role, with its SSID; the
+ * seals route drops that row for them.
+ *
+ * `item` is null, with nothing to send, unless `id` is still the role's current console item
+ * (`roleItem`) and no change of the role is prepared: after a Replace or a Finish elsewhere, a
+ * switch left on the old item must not turn the newer item's holders into targets (addSeals
+ * would swap their newer row for the old one).
  */
 export function missingTargets(
   home: HomeNetworks,
@@ -236,23 +248,31 @@ export function missingTargets(
   item: { id: string; role: WifiRole; ssid: string } | null;
   targets: SealTarget[];
   left: { item: HomeSwitch; reason: MissingReason }[];
+  replaces: { item: HomeSwitch; ssid: string }[];
 } {
-  const row = id.startsWith("c")
-    ? home.switches.flatMap((sw) => sw.networks).find((n) => n.id === id && !n.next)
-    : undefined;
-  if (!row) return { item: null, targets: [], left: [] };
-  const item = { id, role: row.role, ssid: row.ssid };
+  const none = { item: null, targets: [], left: [], replaces: [] };
+  const row = home.switches.flatMap((sw) => sw.networks).find((n) => n.id === id && !n.next);
+  if (!row) return none;
+  const current = roleItem(home, row.role);
+  const prepared = home.roles[row.role].next !== null || home.switches.some((sw) => sw.networks.some((n) => n.role === row.role && n.next));
+  if (current?.id !== id || prepared) return none;
+  const item = current;
   const targets: SealTarget[] = [];
   const left: { item: HomeSwitch; reason: MissingReason }[] = [];
+  const replaces: { item: HomeSwitch; ssid: string }[] = [];
   for (const sw of home.switches) {
     if (sw.networks.some((n) => n.id === id) || sw.reenter.some((entry) => entry.id === id)) continue;
     const reason = skipReason(sw);
     const onOther = sw.net_in_use !== null && sw.net_in_use.role === item.role && !sw.net_in_use.next && sw.net_in_use.id !== id;
     if (reason !== null) left.push({ item: sw, reason });
     else if (onOther) left.push({ item: sw, reason: "in_use" });
-    else targets.push({ mac: sw.mac, wifi_pk: sw.wifi_pk as string });
+    else {
+      targets.push({ mac: sw.mac, wifi_pk: sw.wifi_pk as string });
+      const other = sw.networks.find((n) => n.role === item.role && !n.next);
+      if (other) replaces.push({ item: sw, ssid: other.ssid });
+    }
   }
-  return { item, targets, left };
+  return { item, targets, left, replaces };
 }
 
 /** A role's current networks, counted by what the switches received, not by what the console assigned. */
