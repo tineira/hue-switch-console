@@ -165,11 +165,46 @@ export function lateForChange(home: HomeNetworks, next: RoleNext): HomeSwitch[] 
   );
 }
 
-/** How many of the home's roles a switch holds as current, out of the roles the home has. */
-export function heldRoles(home: HomeNetworks, item: HomeSwitch): { held: number; of: number } {
+/**
+ * The newest console item among ids: "c" + base 36 of a sequence that never repeats. Null when
+ * there is none (boards set over USB: their `u` ids are per board and do not order).
+ */
+export function newestConsoleId(ids: string[]): string | null {
+  let best: string | null = null;
+  for (const id of ids) {
+    if (!id.startsWith("c")) continue;
+    if (best === null || id.length > best.length || (id.length === best.length && id > best)) best = id;
+  }
+  return best;
+}
+
+/**
+ * How many of the home's roles a switch has received as current (its row for the role's newest
+ * item is delivered), out of the roles the home has. `held` counts the roles it has any current
+ * row for.
+ */
+export function heldRoles(home: HomeNetworks, item: HomeSwitch): { held: number; received: number; of: number } {
   const roles = (["primary", "secondary", "backup"] as WifiRole[]).filter((role) => home.roles[role].current.length > 0);
-  const held = roles.filter((role) => item.networks.some((network) => network.role === role && !network.next)).length;
-  return { held, of: roles.length };
+  const current = (role: WifiRole) => item.networks.filter((network) => network.role === role && !network.next);
+  const held = roles.filter((role) => current(role).length > 0).length;
+  const received = roles.filter((role) => {
+    const newest = newestConsoleId(home.switches.flatMap((sw) => sw.networks.filter((n) => n.role === role && !n.next).map((n) => n.id)));
+    return current(role).some((network) => network.delivered && (newest === null || network.id === newest));
+  }).length;
+  return { held, received, of: roles.length };
+}
+
+/** A role's current networks, counted by what the switches received, not by what the console assigned. */
+export function roleCounts(home: HomeNetworks, role: WifiRole): { assigned: number; delivered: number; waiting: number } {
+  const current = home.roles[role].current;
+  const assigned = current.reduce((sum, group) => sum + group.switches, 0);
+  const delivered = current.reduce((sum, group) => sum + group.delivered, 0);
+  return { assigned, delivered, waiting: assigned - delivered };
+}
+
+/** The Switches table cell for the current networks: "2 of 2" when all arrived, else "1 of 2 received". */
+export function receivedCell(received: number, of: number): string {
+  return received >= of ? `${received} of ${of}` : `${received} of ${of} received`;
 }
 
 export function sinceText(iso: string | null, nowMs: number): string | null {

@@ -6,10 +6,14 @@ import {
   changeStateOf,
   firmwareLine,
   firmwareNeed,
+  heldRoles,
   keyAlert,
   lateForChange,
+  newestConsoleId,
   onBackup,
+  receivedCell,
   reenterGroups,
+  roleCounts,
   sealTargets,
   skipReason,
   wasPromoted,
@@ -40,7 +44,7 @@ function home(switches: HomeSwitch[], next: RoleNext | null = null): HomeNetwork
   return {
     bridgeid: "001788FFFE123456",
     roles: {
-      primary: { current: [{ ssid: "Casa", switches: switches.length }], next },
+      primary: { current: [{ ssid: "Casa", switches: switches.length, delivered: switches.filter((item) => item.networks.some((n) => n.delivered && !n.next)).length }], next },
       secondary: { current: [], next: null },
       backup: { current: [], next: null },
     },
@@ -174,5 +178,77 @@ describe("How-to: Change your Wi-Fi password", () => {
       expect(task?.link?.href).toBe("/switches");
       expect(task?.steps.join(" ")).toContain("**Wi-Fi networks**");
     }
+  });
+});
+
+describe("what the switches received, not what the console assigned", () => {
+  const waiting = (mac: string) =>
+    sw(mac, { networks: [{ id: "u1", role: "primary", next: false, ssid: "Casa", delivered: false }] });
+
+  it("counts a role by delivered rows and shows the waiting ones", () => {
+    const list = [sw("000000000001"), sw("000000000002"), waiting("000000000003"), waiting("000000000004")];
+    const h = home(list);
+    h.roles.primary.current = [{ ssid: "Casa", switches: 4, delivered: 2 }];
+    expect(roleCounts(h, "primary")).toEqual({ assigned: 4, delivered: 2, waiting: 2 });
+    expect(roleCounts(h, "backup")).toEqual({ assigned: 0, delivered: 0, waiting: 0 });
+  });
+
+  it("a switch's cell reads received, with the short form when all arrived", () => {
+    const h = home([sw("000000000001"), waiting("000000000002")]);
+    h.roles.backup.current = [{ ssid: "Phone", switches: 2, delivered: 1 }];
+    const both = sw("000000000001", {
+      networks: [
+        { id: "u1", role: "primary", next: false, ssid: "Casa", delivered: true },
+        { id: "u2", role: "backup", next: false, ssid: "Phone", delivered: true },
+      ],
+    });
+    const half = sw("000000000002", {
+      networks: [
+        { id: "u1", role: "primary", next: false, ssid: "Casa", delivered: true },
+        { id: "u2", role: "backup", next: false, ssid: "Phone", delivered: false },
+      ],
+    });
+    const none = waiting("000000000003");
+    expect(heldRoles(h, both)).toEqual({ held: 2, received: 2, of: 2 });
+    expect(heldRoles(h, half)).toEqual({ held: 2, received: 1, of: 2 });
+    expect(heldRoles(h, none)).toEqual({ held: 1, received: 0, of: 2 });
+    expect(receivedCell(2, 2)).toBe("2 of 2");
+    expect(receivedCell(1, 2)).toBe("1 of 2 received");
+    expect(receivedCell(0, 2)).toBe("0 of 2 received");
+  });
+
+  it("a switch that holds only an older item of the role is not received, even with the same SSID", () => {
+    const fresh = sw("000000000001", { networks: [{ id: "c9", role: "primary", next: false, ssid: "Casa", delivered: true }] });
+    const stale = sw("000000000002", { networks: [{ id: "c8", role: "primary", next: false, ssid: "Casa", delivered: true }] });
+    const newer = sw("000000000003", { networks: [{ id: "ca", role: "primary", next: false, ssid: "Casa", delivered: true }] });
+    const h = home([fresh, stale, newer]);
+    expect(heldRoles(h, newer)).toEqual({ held: 1, received: 1, of: 1 });
+    expect(heldRoles(h, fresh)).toEqual({ held: 1, received: 0, of: 1 });
+    expect(heldRoles(h, stale)).toEqual({ held: 1, received: 0, of: 1 });
+  });
+
+  it("a switch with a USB (u) row is not received once the role has a console item", () => {
+    const usb = sw("000000000003", { networks: [{ id: "u1", role: "primary", next: false, ssid: "Casa", delivered: true }] });
+    const c5 = (mac: string) => sw(mac, { networks: [{ id: "c5", role: "primary", next: false, ssid: "Casa", delivered: true }] });
+    const h = home([c5("000000000001"), c5("000000000002"), usb]);
+    expect(heldRoles(h, usb)).toEqual({ held: 1, received: 0, of: 1 });
+    // With no console item in the role, the USB row counts as before.
+    const only = home([usb, sw("000000000004", { networks: [{ id: "u7", role: "primary", next: false, ssid: "Casa", delivered: true }] })]);
+    expect(heldRoles(only, usb)).toEqual({ held: 1, received: 1, of: 1 });
+  });
+
+  it("newestConsoleId orders by length, then text; board ids do not count", () => {
+    expect(newestConsoleId(["c9", "ca", "c1"])).toBe("ca");
+    expect(newestConsoleId(["z", "c10", "c9"])).toBe("c10");
+    expect(newestConsoleId(["u1", "u2"])).toBeNull();
+  });
+
+  it("a prepared change (next) never counts as a received current network", () => {
+    const h = home([sw("000000000001")]);
+    h.roles.backup.current = [{ ssid: "Phone", switches: 1, delivered: 0 }];
+    const only = sw("000000000001", {
+      networks: [{ id: "c4", role: "backup", next: true, ssid: "Phone", delivered: true }],
+    });
+    expect(heldRoles(h, only)).toEqual({ held: 0, received: 0, of: 2 });
   });
 });

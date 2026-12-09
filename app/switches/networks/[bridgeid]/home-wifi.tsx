@@ -34,6 +34,8 @@ import {
   networkText,
   productName,
   reenterGroups,
+  receivedCell,
+  roleCounts,
   sealTargets,
   switchName,
 } from "@/lib/wifi-home";
@@ -565,7 +567,7 @@ function NetworkCard({
   const total = home.switches.length;
   const current = state.current;
   const ssid = current[0]?.ssid ?? null;
-  const holding = current.reduce((sum, group) => sum + group.switches, 0);
+  const { delivered, waiting } = roleCounts(home, role);
   const inUse = home.switches.filter((item) => item.net_in_use?.role === role).length;
   const next = state.next;
   const noRelease = canSend ? null : "No switch on this Bridge can receive it yet.";
@@ -591,10 +593,11 @@ function NetworkCard({
           : ROLE_HELP[role]}
       </p>
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 rounded-lg bg-background px-3 py-2.5 text-sm">
-        <dt className="text-muted">On</dt>
+        <dt className="text-muted">Received by</dt>
         <dd>
-          {holding} of {plural(total, "switch", "switches")}
+          {delivered} of {plural(total, "switch", "switches")}
         </dd>
+        {waiting > 0 ? <dd className="col-start-2 text-warn">{waiting} waiting for their next check-in</dd> : null}
         <dt className="text-muted">In use by</dt>
         <dd>{inUse === 0 ? "none" : plural(inUse, "switch", "switches")}</dd>
       </dl>
@@ -744,8 +747,8 @@ export function OnNowChip({ item }: { item: HomeSwitch }) {
 
 function networksCell(home: HomeNetworks, item: HomeSwitch, nexts: RoleNext[], latest: { round: string; simple: string }): string {
   if (!item.wifi_capable) return `Only knows one network · ${firmwareLine(item, latest)}`;
-  const { held, of } = heldRoles(home, item);
-  const parts = [of > 0 ? `${held} of ${of}` : "None yet"];
+  const { received, of } = heldRoles(home, item);
+  const parts = [of > 0 ? receivedCell(received, of) : "None yet"];
   for (const next of nexts) {
     const state = changeStateOf(item, next);
     if (state === "moved") parts.push("on the new password");

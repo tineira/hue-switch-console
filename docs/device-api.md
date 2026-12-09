@@ -959,11 +959,11 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
   "bridgeid": "001788FFFE123456",
   "roles": {
     "primary": {
-      "current": [{ "ssid": "Casa", "switches": 12 }],
+      "current": [{ "ssid": "Casa", "switches": 12, "delivered": 9 }],
       "next": { "id": "c4", "ssid": "Casa", "sealed_for": 12, "received": 9, "moved": 0, "can_cancel": true, "not_moved": ["aabbccddeeff"] }
     },
     "secondary": { "current": [], "next": null },
-    "backup": { "current": [{ "ssid": "Tomas’s iPhone", "switches": 12 }], "next": null }
+    "backup": { "current": [{ "ssid": "Tomas’s iPhone", "switches": 12, "delivered": 12 }], "next": null }
   },
   "switches": [
     {
@@ -988,7 +988,13 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
 ```
 
 - `current` groups the switches' current credentials of a role by SSID (each
-  switch may hold its own `u` id for the same SSID).
+  switch may hold its own `u` id for the same SSID). Once the role has at
+  least one console (`c`) item, only the newest console item is listed: older
+  console items and board `u` items of that role count as neither received nor
+  waiting. A role with no console item keeps the grouping by SSID. `switches`
+  counts the switches that hold the item, except a blocked switch that never
+  got it. `delivered` counts those whose row is delivered. The difference
+  waits for the switch's next check-in.
 - `received` counts switches that applied a `net` carrying the change; `moved`
   those that reported `wifi` on it; `not_moved` names the rest.
 - `wifi_capable` is `false` for firmware below the feature version ("needs a

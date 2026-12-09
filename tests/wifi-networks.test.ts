@@ -346,6 +346,134 @@ describe("home view", () => {
   });
 });
 
+describe("home view counts: assigned and delivered", () => {
+  function view(rowsBySwitch: NetRow[][], blocked: number[] = []) {
+    return homeView(
+      "001788FFFE123456",
+      rowsBySwitch.map((rows, i) => ({
+        switchId: `s${i}`,
+        mac: `aaaaaaaaaaa${i}`,
+        label: null,
+        product: "simple",
+        firmware: "0.9.0",
+        key: { ...EMPTY_KEY_STATE, blockedAt: blocked.includes(i) ? AT : null },
+        netInUse: null,
+        netInUseSince: null,
+        rows: rows.map(({ sealed, ...r }) => ({ ...r, hasSealed: sealed !== null })),
+      })),
+      T0,
+    );
+  }
+  const backup = (over: Partial<NetRow> = {}) => row({ id: "c1", role: "backup", ssid: "Phone", ...over });
+
+  it("all delivered: assigned equals delivered", () => {
+    expect(view([[backup()], [backup()], [backup()]]).roles.backup.current).toEqual([
+      { ssid: "Phone", switches: 3, delivered: 3 },
+    ]);
+  });
+
+  it("some waiting: the count of the rows the console holds is not the count received", () => {
+    const v = view([[backup()], [backup({ deliveredAt: null, sealed: SEALED })], [backup({ deliveredAt: null, sealed: SEALED })]]);
+    expect(v.roles.backup.current).toEqual([{ ssid: "Phone", switches: 3, delivered: 1 }]);
+  });
+
+  it("none delivered: assigned is kept and delivered is zero", () => {
+    const v = view([[backup({ deliveredAt: null, sealed: SEALED })], [backup({ deliveredAt: null, sealed: SEALED })]]);
+    expect(v.roles.backup.current).toEqual([{ ssid: "Phone", switches: 2, delivered: 0 }]);
+  });
+
+  it("a switch with two roles counts once in each, by that role's row", () => {
+    const primary = row({ id: "u1", role: "primary", ssid: "Casa" });
+    const v = view([
+      [primary, backup()],
+      [{ ...primary }, backup({ deliveredAt: null, sealed: SEALED })],
+    ]);
+    expect(v.roles.primary.current).toEqual([{ ssid: "Casa", switches: 2, delivered: 2 }]);
+    expect(v.roles.backup.current).toEqual([{ ssid: "Phone", switches: 2, delivered: 1 }]);
+  });
+
+  // Three switches hold the old network delivered; s2 is not sealed, so the change skips it.
+  function skipped(role: "backup" | "primary", ssid: string, mode: "replace" | "finish", oldId = "c1") {
+    const old = (id: string) => row({ id, role, ssid: role === "backup" ? "Phone" : "Casa" });
+    let home: HomeSwitch[] = ["s0", "s1", "s2"].map((switchId, i) => ({
+      switchId,
+      mac: `aaaaaaaaaaa${i}`,
+      netInUse: null,
+      rows: [old(oldId)],
+    }));
+    const seals = new Map([["s0", SEALED], ["s1", SEALED]]);
+    const added = addNetwork(home, { mode: mode === "replace" ? "replace" : "create", id: "c2", role, ssid, seals });
+    if (!added.ok) throw new Error(added.error);
+    home = home.map((sw) => ({
+      ...sw,
+      rows: (added.rows.get(sw.switchId) ?? []).map((r) => (r.id === "c2" ? { ...r, deliveredAt: AT, movedAt: mode === "finish" ? AT : null } : r)),
+    }));
+    if (mode === "finish") {
+      const done = finishChange(home, role);
+      if (!done.ok) throw new Error(done.error);
+      home = home.map((sw) => ({ ...sw, rows: done.rows.get(sw.switchId) ?? [] }));
+    }
+    return view(home.map((sw) => sw.rows));
+  }
+
+  it("Replace with a new SSID: the skipped switch is not counted as received", () => {
+    expect(skipped("backup", "Phone 2", "replace").roles.backup.current).toEqual([{ ssid: "Phone 2", switches: 2, delivered: 2 }]);
+  });
+
+  it("Replace with the same SSID: the skipped switch is not counted either", () => {
+    expect(skipped("backup", "Phone", "replace").roles.backup.current).toEqual([{ ssid: "Phone", switches: 2, delivered: 2 }]);
+  });
+
+  it("Finish of a primary change: the skipped switch is not counted", () => {
+    expect(skipped("primary", "Casa 2", "finish").roles.primary.current).toEqual([{ ssid: "Casa 2", switches: 2, delivered: 2 }]);
+  });
+
+  it("a blocked switch that never got the network is not waiting", () => {
+    const v = view([[backup()], [backup({ deliveredAt: null, sealed: SEALED })], [backup({ deliveredAt: null, sealed: SEALED })]], [2]);
+    expect(v.roles.backup.current).toEqual([{ ssid: "Phone", switches: 2, delivered: 1 }]);
+  });
+
+  // Rule A: once a role has a console item, board (`u`) rows of that role count as neither
+  // received nor waiting. s2 is set up over USB and the change skips it.
+  it("USB origin, Replace backup with the same SSID: the skipped switch is not received", () => {
+    expect(skipped("backup", "Phone", "replace", "u1").roles.backup.current).toEqual([{ ssid: "Phone", switches: 2, delivered: 2 }]);
+  });
+
+  it("USB origin, Replace backup with a new SSID: the skipped switch is not received", () => {
+    expect(skipped("backup", "Phone 2", "replace", "u1").roles.backup.current).toEqual([{ ssid: "Phone 2", switches: 2, delivered: 2 }]);
+  });
+
+  it("USB origin, Finish primary with the same SSID: the skipped switch is not received", () => {
+    expect(skipped("primary", "Casa", "finish", "u1").roles.primary.current).toEqual([{ ssid: "Casa", switches: 2, delivered: 2 }]);
+  });
+
+  it("a role with only USB rows counts as before, grouped by SSID", () => {
+    const u = (id: string) => row({ id, role: "primary", ssid: "Casa" });
+    const v = view([[u("u1")], [u("u1")], [u("u3")]]);
+    expect(v.roles.primary.current).toEqual([{ ssid: "Casa", switches: 3, delivered: 3 }]);
+  });
+
+  it("a switch added over USB after a console change is not received for that role (accepted cost)", () => {
+    const c5 = (over: Partial<NetRow> = {}) => row({ id: "c5", role: "primary", ssid: "Casa", ...over });
+    const v = view([[c5()], [c5()], [row({ id: "u1", role: "primary", ssid: "Casa" })]]);
+    expect(v.roles.primary.current).toEqual([{ ssid: "Casa", switches: 2, delivered: 2 }]);
+  });
+
+  it("mixed USB and console rows: only the console item's switches count", () => {
+    const usb = row({ id: "u2", role: "backup", ssid: "USB Phone" });
+    const v = view([[usb], [{ ...usb }], [backup({ id: "c7" })]]);
+    expect(v.roles.backup.current).toEqual([{ ssid: "Phone", switches: 1, delivered: 1 }]);
+  });
+
+  it("ignores a prepared change and a re-enter row", () => {
+    const v = view([
+      [backup(), backup({ id: "c2", next: true, ssid: "New" })],
+      [backup({ reenter: true, deliveredAt: null })],
+    ]);
+    expect(v.roles.backup.current).toEqual([{ ssid: "Phone", switches: 1, delivered: 1 }]);
+  });
+});
+
 describe("sealed format v1: the test vector in docs/device-api.md", () => {
   const doc = readFileSync(new URL("../docs/device-api.md", import.meta.url), "utf8");
   const field = (name: string) => {

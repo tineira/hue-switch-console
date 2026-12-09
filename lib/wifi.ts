@@ -5,6 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { compareVersions } from "@/lib/web-setup/devices";
+import { newestConsoleId } from "@/lib/wifi-home";
 
 export const SIMPLE_WIFI_MIN_FIRMWARE = "0.9.0";
 export const ROUND_WIFI_MIN_FIRMWARE = "0.11.0";
@@ -876,7 +877,12 @@ export type HomeViewSwitch = {
 };
 
 export type RoleView = {
-  current: { ssid: string; switches: number }[];
+  /**
+   * The role's newest network. `switches`: how many switches the console assigned it to (not
+   * counting a blocked switch that never got it). `delivered`: how many of them have it (their
+   * row is delivered); the rest wait for their next check-in.
+   */
+  current: { ssid: string; switches: number; delivered: number }[];
   next: {
     id: string;
     ssid: string;
@@ -891,17 +897,36 @@ export type RoleView = {
 export function homeView(bridgeid: string, switches: HomeViewSwitch[], now: number) {
   const roles = {} as Record<WifiRole, RoleView>;
   for (const role of WIFI_ROLES) {
-    const bySsid = new Map<string, number>();
-    for (const sw of switches) {
-      const ssids = new Set(sw.rows.filter((r) => !r.reenter && r.role === role && !r.next).map((r) => r.ssid));
-      for (const ssid of ssids) bySsid.set(ssid, (bySsid.get(ssid) ?? 0) + 1);
+    // The role's current network is its newest console item (a Replace or a Finish leaves older
+    // rows on the switches it skipped). Only switches that hold that item count; a switch that
+    // holds just an older one, or a board's own (`u`) row, is neither received nor waiting. Without
+    // a console item (boards set over USB) the current networks group by SSID.
+    const current = switches.map((sw) => ({
+      sw,
+      rows: sw.rows.filter((r) => !r.reenter && r.role === role && !r.next),
+    }));
+    const newest = newestConsoleId(current.flatMap((c) => c.rows.map((r) => r.id)));
+    const bySsid = new Map<string, { switches: number; delivered: number }>();
+    for (const { sw, rows } of current) {
+      // One count per switch and network: it has it delivered when any of its rows for it is.
+      const held = new Map<string, boolean>();
+      for (const r of rows) {
+        if (newest !== null && r.id !== newest) continue;
+        held.set(r.ssid, (held.get(r.ssid) ?? false) || r.deliveredAt !== null);
+      }
+      for (const [ssid, delivered] of held) {
+        // A blocked switch gets nothing more: it is not "waiting".
+        if (!delivered && sw.key.blockedAt !== null) continue;
+        const count = bySsid.get(ssid) ?? { switches: 0, delivered: 0 };
+        bySsid.set(ssid, { switches: count.switches + 1, delivered: count.delivered + (delivered ? 1 : 0) });
+      }
     }
     const holders = switches
       .map((sw) => ({ sw, row: sw.rows.find((r) => !r.reenter && r.role === role && r.next) }))
       .filter((x): x is { sw: HomeViewSwitch; row: HomeViewSwitch["rows"][number] } => Boolean(x.row));
     const first = holders[0]?.row;
     roles[role] = {
-      current: [...bySsid].map(([ssid, count]) => ({ ssid, switches: count })),
+      current: [...bySsid].map(([ssid, count]) => ({ ssid, ...count })),
       next: first
         ? {
             id: first.id,
