@@ -40,7 +40,15 @@ import type {
   SwitchPublic,
   TopologySnapshot,
 } from "@/lib/types";
-import { otaCapable, otaErrorText, otaRetryText, otaStatus, type OtaStatus } from "@/lib/ota";
+import {
+  otaCapable,
+  otaErrorText,
+  otaRetryText,
+  otaStatus,
+  wifiDowngradeBlocked,
+  wifiDowngradeText,
+  type OtaStatus,
+} from "@/lib/ota";
 import { UpdateNotes } from "@/app/update-notes";
 import {
   BackupBanner,
@@ -805,6 +813,22 @@ export function SwitchesWorkspace({
     return otaStatus(info, latestFor(item));
   }
 
+  // Why Update or Downgrade is not offered: the release is below the home Wi-Fi feature version
+  // and the switch runs it or holds networks. The server refuses it too (`wifi_downgrade_blocked`).
+  function wifiBlockFor(item: WorkspaceSwitch): string | null {
+    const status = otaFor(item);
+    if (status !== "ahead" && status !== "behind") return null;
+    const wifi = wifiFor(item);
+    const hasWifiKey = wifi ? wifi.key !== "none" || Boolean(wifi.wifi_pk) : false;
+    const latest = latestFor(item);
+    return wifiDowngradeBlocked(
+      { product: item.product, firmware: syncFor(item).firmware, hasWifiKey },
+      latest,
+    )
+      ? wifiDowngradeText(item.product, latest)
+      : null;
+  }
+
   async function otaRequest(key: string, url: string, method: "POST" | "DELETE", failed: string) {
     setOtaBusy(key);
     setError(null);
@@ -1129,6 +1153,7 @@ export function SwitchesWorkspace({
                   status={otaFor(selected)}
                   latest={latestFor(selected)}
                   usbUpdate={updateFor(selected)}
+                  blocked={wifiBlockFor(selected)}
                   busy={otaBusy === selected.mac}
                   panelOpen={updateOpen}
                   onTogglePanel={() => setUpdateOpen((open) => !open)}
@@ -1210,7 +1235,7 @@ export function SwitchesWorkspace({
                 />
               ) : null;
             })()}
-            {updateOpen && updateFor(selected) ? (
+            {updateOpen && updateFor(selected) && !wifiBlockFor(selected) ? (
               <UpdatePanel
                 firmware={syncFor(selected).firmware ?? ""}
                 latest={latestFor(selected)}
@@ -1431,6 +1456,7 @@ function UpdateActions({
   status,
   latest,
   usbUpdate,
+  blocked,
   busy,
   panelOpen,
   onTogglePanel,
@@ -1440,6 +1466,8 @@ function UpdateActions({
   status: OtaStatus | null;
   latest: string;
   usbUpdate: string | null;
+  /** Why this release is not offered (below the home Wi-Fi feature version); null when it is. */
+  blocked: string | null;
   busy: boolean;
   panelOpen: boolean;
   onTogglePanel: () => void;
@@ -1463,6 +1491,9 @@ function UpdateActions({
         </button>
       </>
     );
+  }
+  if (blocked && (status === "ahead" || status === "behind")) {
+    return <span className="max-w-xs text-xs text-muted">{blocked}</span>;
   }
   if (status === "ahead") {
     return (

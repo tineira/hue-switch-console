@@ -1,6 +1,9 @@
 // OTA updates (docs/archive/specs/ota.md; Round: docs/archive/specs/ota-round.md). Pure helpers, safe on the client.
 
 import { compareVersions } from "@/lib/web-setup/devices";
+// The feature versions have one source: lib/wifi-home.ts (client-safe), pinned to lib/wifi.ts by
+// tests/wifi-core-parity.test.ts.
+import { WIFI_FIRMWARE } from "@/lib/wifi-home";
 
 /** The first Simple release with an OTA client that sends `firmware` on every poll. */
 export const SIMPLE_OTA_MIN_FIRMWARE = "0.6.0";
@@ -38,6 +41,39 @@ export function otaCapable(row: { product: string; firmware: string | null }): b
   if (!min) return false;
   const cmp = compareVersions(row.firmware ?? "", min);
   return cmp === 0 || cmp === 1;
+}
+
+/** The error code of `POST /api/switches/{mac}/ota` for a release the switch must not be given. */
+export const WIFI_DOWNGRADE_BLOCKED = "wifi_downgrade_blocked";
+
+/**
+ * Once Simple 0.9.0 / Round 0.11.0 confirms an update it erases the Wi-Fi driver's stored network,
+ * and an older release reads only that copy: installing one leaves the switch with no network.
+ * True when `target` (an OTA release) is below the product's feature version and the switch runs
+ * the feature version or later, or holds a Wi-Fi key, or either is unknown. Fails closed: an
+ * unreadable version counts as the risky answer. Not for products without the feature.
+ */
+export function wifiDowngradeBlocked(
+  row: { product: string; firmware: string | null; hasWifiKey: boolean },
+  target: string,
+): boolean {
+  const feature =
+    row.product === "simple" || row.product === "round" ? WIFI_FIRMWARE[row.product] : null;
+  if (!feature) return false;
+  const targetCmp = compareVersions(target, feature);
+  if (targetCmp === 0 || targetCmp === 1) return false;
+  const running = compareVersions(row.firmware ?? "", feature);
+  return row.hasWifiKey || running === null || running >= 0;
+}
+
+/** Why a release is not offered (a state, for the owner and for the API's `details`). */
+export function wifiDowngradeText(product: string, target: string): string {
+  const feature = product === "simple" || product === "round" ? WIFI_FIRMWARE[product] : "";
+  const name = product === "round" ? "Round" : "Simple";
+  return (
+    `${name} ${target} is not offered over Wi-Fi: ${name} releases below ${feature} cannot read ` +
+    `the home Wi-Fi networks this switch holds, so it would lose its network.`
+  );
 }
 
 /** Badge for a switch against the product's current release (§3.1). `latest` "" = no release. */

@@ -496,6 +496,13 @@ Present only when the switch's owner offered an update on Switches
   in `/admin`, never an upload still waiting there. The console sends it only
   while the switch reports a different `firmware`, and drops it once the switch
   reports that version.
+- The console never sends a release below the home Wi-Fi feature version
+  (Simple 0.9.0, Round 0.11.0) to a switch that reports that version or later,
+  or that holds a Wi-Fi key (`wifi_pk` or a pending one): once the feature
+  release confirms, it erases the Wi-Fi driver's stored network, and an older
+  release reads only that copy, so the switch would come back with no network.
+  The poll then has no `ota` field, as with any other absent offer; no new field
+  or error code is involved.
 - `url` is a path. Resolve it against the console URL in NVS, so the download
   uses the same scheme, host and TLS trust as this poll.
 - The download answers `200` with `Content-Length` equal to `size`, never
@@ -1014,7 +1021,7 @@ Used by the console UI. Firmware does not call these.
 | `GET` | `/api/switches` | registered boards; each has `applied_rev` (or `null`), `config_status` (`current` \| `pending` \| `not_applied` \| `ahead` \| `unknown`), `rev_changed_at`, `next_poll_at`, and for OTA `firmware_seen_at`, `latest_firmware`, `ota_capable`, `ota_status` (`current` \| `behind` \| `offered` \| `failed` \| `ahead` \| `unknown`), `ota_offered_at`, `ota_error`, `ota_error_at` |
 | `GET` | `/api/switches/{mac}` | `{ found: false }` or `{ found: true, last_seen_at, firmware, label, key_revoked, applied_rev, config_status, next_poll_at, firmware_seen_at, latest_firmware, ota_capable, ota_status, ota_offered_at, ota_error }` (Setup reads it after Detect) |
 | `POST` | `/api/switches/sync` | the Switches page calls it every 30 s while visible: every switch polls fast for 15 min; returns `{ switches: [{ mac, rev, applied_rev, config_status, rev_changed_at, next_poll_at, last_seen_at }] }` |
-| `POST` | `/api/switches/{mac}/ota` | offer the product's current release to this switch (a downgrade when the switch is ahead). `409 not_ota_capable` (not Simple ≥ 0.6.0 or Round ≥ 0.6.0), `409 no_release`, `409 already_current` |
+| `POST` | `/api/switches/{mac}/ota` | offer the product's current release to this switch (a downgrade when the switch is ahead). `409 not_ota_capable` (not Simple ≥ 0.6.0 or Round ≥ 0.6.0), `409 no_release`, `409 already_current`, `409 wifi_downgrade_blocked` (the release is below the home Wi-Fi feature version, Simple 0.9.0 / Round 0.11.0, and the switch runs that version or later or holds a Wi-Fi key; `details` says why; nothing is offered, for a downgrade and for an update alike) |
 | `DELETE` | `/api/switches/{mac}/ota` | cancel the offer |
 | `POST` | `/api/bridges/{bridgeid}/ota` | offer the current release to every switch on that Bridge that can update over Wi-Fi and is behind (never a downgrade); returns `{ offered: [mac…] }` |
 | `POST` | `/api/switches/{mac}/replace-config` | switch `ahead`: moves `rev` past the switch's so its next poll takes the console's config. `409 not_ahead` otherwise |
