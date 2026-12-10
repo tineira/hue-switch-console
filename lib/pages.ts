@@ -157,6 +157,8 @@ const CIRCLE_FOLD_EXTRA: Record<string, string> = {
 /**
  * What the Round can draw: ASCII and ROUND_CIRCLE_CHARS stay; other accented letters lose
  * the accent (Á → A, Ł → L); anything else (emoji, other scripts) is dropped.
+ * Spaces stay, also at the ends, so the name field keeps a space you just typed;
+ * normalizePageName trims when the name is saved.
  */
 export function foldForCircle(input: string): string {
   let out = "";
@@ -168,12 +170,12 @@ export function foldForCircle(input: string): string {
     const base = CIRCLE_FOLD_EXTRA[ch] ?? ch.normalize("NFD").replace(/\p{M}/gu, "");
     out += base.replace(/[^ -~]/g, "");
   }
-  return out.trim();
+  return out;
 }
 
 /** Circle fold + 12-character disk limit. Empty after fold → "Page". */
 export function normalizePageName(input: string): string {
-  const folded = foldForCircle(input).slice(0, PAGE_NAME_MAX).trim();
+  const folded = foldForCircle(input).trim().slice(0, PAGE_NAME_MAX).trim();
   return folded || "Page";
 }
 

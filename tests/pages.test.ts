@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   computeDim,
   deviceRoundConfig,
+  foldForCircle,
   isScreenTimeoutSec,
   normalizePageName,
   planRoundWrite,
@@ -133,6 +134,13 @@ describe("page names", () => {
     expect(normalizePageName("Málaga")).toBe("Málaga");
     expect(normalizePageName("  Living room upstairs ")).toBe("Living room");
     expect(normalizePageName("Kitchen 🍳")).toBe("Kitchen");
+  });
+
+  it("keeps spaces while typing and trims them only on save (TIN-1578)", () => {
+    expect(foldForCircle("Dormitori ")).toBe("Dormitori ");
+    expect(foldForCircle(" Kitchen 🍳")).toBe(" Kitchen ");
+    expect(normalizePageName("Dormitori ")).toBe("Dormitori");
+    expect(normalizePageName("   Dormitori P")).toBe("Dormitori P");
   });
 
   it("falls back to Page when nothing is left", () => {
