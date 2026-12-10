@@ -69,7 +69,16 @@ const ROLE_HELP: Record<WifiRole, string> = {
     "Turn the hotspot on when the home network fails: the switches come back to the console, and you can fix their Wi-Fi from here.",
 };
 
-export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { round: string; simple: string } }) {
+export function HomeWifi({
+  bridgeid,
+  label,
+  latest,
+}: {
+  bridgeid: string;
+  /** The Bridge's console-only display name, if it has one. */
+  label: string | null;
+  latest: { round: string; simple: string };
+}) {
   const [home, setHome] = useState<HomeNetworks | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
@@ -222,7 +231,7 @@ export function HomeWifi({ bridgeid, latest }: { bridgeid: string; latest: { rou
         <Link href="/switches" className="hover:text-filament">
           Switches
         </Link>{" "}
-        / Bridge <span className="font-mono">{bridgeid}</span> /{" "}
+        / {label ? label : <>Bridge <span className="font-mono">{bridgeid}</span></>} /{" "}
         {panel ? (
           <button type="button" className="hover:text-filament" onClick={() => open(null)}>
             Wi-Fi networks

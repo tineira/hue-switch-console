@@ -9,9 +9,16 @@ export function BridgeContext({ bridge }: { bridge: LoadedBridge }) {
   const age = minutesSince(bridge.updatedAt);
   return (
     <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-muted">
-      <span>
-        Bridge <span className="font-mono text-foreground">{bridge.bridgeid}</span>
-      </span>
+      {bridge.label ? (
+        <span>
+          <span className="font-medium text-foreground">{bridge.label}</span>{" "}
+          <span className="font-mono text-xs">{bridge.bridgeid}</span>
+        </span>
+      ) : (
+        <span>
+          Bridge <span className="font-mono text-foreground">{bridge.bridgeid}</span>
+        </span>
+      )}
       {bridge.bridgeIp ? <span className="font-mono">{bridge.bridgeIp}</span> : null}
       <span>
         {plural(snapshot.lights.length, "light")} · {plural(rooms, "room")} ·{" "}

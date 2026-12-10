@@ -56,7 +56,14 @@ function BridgeMeta({ model }: { model: LightsModel }) {
       className="m-0 flex flex-wrap items-baseline text-[13px] text-muted lg:text-sm"
       style={{ columnGap: 12, rowGap: 4 }}
     >
-      <span className="font-mono text-foreground">{model.bridge.bridgeid}</span>
+      {model.bridge.label ? (
+        <span>
+          <span className="font-medium text-foreground">{model.bridge.label}</span>{" "}
+          <span className="font-mono text-xs">{model.bridge.bridgeid}</span>
+        </span>
+      ) : (
+        <span className="font-mono text-foreground">{model.bridge.bridgeid}</span>
+      )}
       <span className="lg:hidden">{countsText(model, false)}</span>
       <span className="hidden lg:inline">{countsText(model, true)}</span>
       <span className="hidden lg:inline" suppressHydrationWarning>
@@ -86,7 +93,7 @@ function EmptyLights() {
 function BridgeLights({ model, withMeta }: { model: LightsModel; withMeta: boolean }) {
   const nLights = Object.keys(model.lights).length;
   return (
-    <section aria-label={`Bridge ${model.bridge.bridgeid}`} className="flex flex-col gap-6">
+    <section aria-label={model.bridge.label ? `${model.bridge.label} (Bridge ${model.bridge.bridgeid})` : `Bridge ${model.bridge.bridgeid}`} className="flex flex-col gap-6">
       {withMeta ? <BridgeMeta model={model} /> : null}
       <div className="hidden lg:block">
         <StaleBanner model={model} compact />

@@ -21,6 +21,7 @@ import {
   supportsChannelTypes,
 } from "@/lib/simple-channels";
 import { BridgeContext } from "@/app/switches/bridge-context";
+import { BRIDGE_LABEL_MAX } from "@/lib/bridge-label";
 import {
   SEEN_CLOCK_MS,
   offlineFoldOpen,
@@ -357,6 +358,10 @@ export function SwitchesWorkspace({
     Object.fromEntries(switches.map((item) => [item.mac, item.label])),
   );
   const [editingMac, setEditingMac] = useState<string | null>(null);
+  // Bridge display names saved on this page (TIN-1581), and the Bridge whose name form is open.
+  // Only names saved here are kept; the others come from the props.
+  const [bridgeLabels, setBridgeLabels] = useState<Record<string, string | null>>({});
+  const [editingBridge, setEditingBridge] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   // The switch saved last on this page and the rev it got, until the switch runs it.
   const [savedAt, setSavedAt] = useState<{ mac: string; rev: number | null } | null>(null);
@@ -1024,7 +1029,11 @@ export function SwitchesWorkspace({
         ) : null,
       )}
 
-      {bridges.map((bridge) => {
+      {bridges.map((loaded) => {
+        // A name saved here wins, also a cleared one (null), until the refreshed props agree.
+        const label = loaded.bridgeid in bridgeLabels ? bridgeLabels[loaded.bridgeid] : loaded.label;
+        const bridge = { ...loaded, label };
+        const bridgeTitle = bridge.label ? `${bridge.label} (Bridge ${bridge.bridgeid})` : `Bridge ${bridge.bridgeid}`;
         const onBridge = sortSwitchesBySavedName(
           switches.filter((item) => item.bridgeid === bridge.bridgeid),
           (item) => ({ mac: item.mac, name: names[item.mac] }),
@@ -1041,11 +1050,21 @@ export function SwitchesWorkspace({
         return (
           <section
             key={bridge.bridgeid}
-            aria-label={`Bridge ${bridge.bridgeid}`}
+            aria-label={bridgeTitle}
             className="flex flex-col gap-2"
           >
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <BridgeContext bridge={bridge} />
+              <div className="flex min-w-0 items-baseline gap-1">
+                <BridgeContext bridge={bridge} />
+                <button
+                  type="button"
+                  className="shrink-0 self-center rounded-md p-1 text-muted hover:bg-filament-soft hover:text-filament"
+                  aria-label={`Rename ${bridgeTitle}`}
+                  onClick={() => setEditingBridge(bridge.bridgeid)}
+                >
+                  <PencilIcon />
+                </button>
+              </div>
               <div className="flex flex-wrap items-center gap-2">
               {onBridge.length > 0 ? <WifiBridgeLink bridgeid={bridge.bridgeid} /> : null}
               {(() => {
@@ -1064,6 +1083,27 @@ export function SwitchesWorkspace({
               })()}
               </div>
             </div>
+            {editingBridge === bridge.bridgeid ? (
+              <div className="rounded-xl border border-line bg-cream">
+                <RenameForm
+                  key={`rename-bridge:${bridge.bridgeid}`}
+                  id={`rename-bridge-${bridge.bridgeid}`}
+                  url={`/api/bridges/${encodeURIComponent(bridge.bridgeid)}`}
+                  initial={bridge.label ?? ""}
+                  placeholder={bridge.bridgeid}
+                  maxLength={BRIDGE_LABEL_MAX}
+                  hint="Shown only in this console. The switches keep using the Bridge ID."
+                  failText="Could not rename Bridge"
+                  onCancel={() => setEditingBridge(null)}
+                  onSaved={(label) => {
+                    setBridgeLabels((current) => ({ ...current, [bridge.bridgeid]: label }));
+                    setEditingBridge(null);
+                    router.refresh();
+                  }}
+                  onError={setError}
+                />
+              </div>
+            ) : null}
             {empty ? (
               <p className="text-sm text-muted">
                 No lights yet. A switch paired with this Bridge sends its rooms,
@@ -1086,14 +1126,14 @@ export function SwitchesWorkspace({
             {onBridge.length === 0 ? (
               removeAsk === `bridge:${bridge.bridgeid}` ? (
                 <RemoveConfirm
-                  question={`Remove Bridge ${bridge.bridgeid}?`}
+                  question={`Remove ${bridgeTitle}?`}
                   detail="Its rooms, lights and scenes leave the console. A switch paired with it brings it back when it checks in."
                   busy={removing}
                   onCancel={() => setRemoveAsk(null)}
                   onConfirm={() =>
                     removeFromConsole(
                       `/api/bridges/${encodeURIComponent(bridge.bridgeid)}`,
-                      `Bridge ${bridge.bridgeid}`,
+                      bridgeTitle,
                       "bridge",
                     )
                   }
@@ -1345,11 +1385,16 @@ export function SwitchesWorkspace({
             ) : null}
           </header>
           {editingMac === selected.mac ? (
-            <SwitchRenameForm
+            <RenameForm
               // Its own key: the editors below share this parent and use the bare mac.
               key={`rename:${selected.mac}`}
-              mac={selected.mac}
+              id={`rename-${selected.mac}`}
+              url={`/api/switches/${selected.mac}`}
               initial={(names[selected.mac] || "").trim()}
+              placeholder={formatMac(selected.mac)}
+              maxLength={80}
+              hint="Shown only in this console. The switch keeps using its MAC."
+              failText="Could not rename switch"
               onCancel={() => setEditingMac(null)}
               onSaved={(label) => {
                 setNames((current) => ({ ...current, [selected.mac]: label }));
@@ -1668,15 +1713,26 @@ function PencilIcon() {
   );
 }
 
-function SwitchRenameForm({
-  mac,
+/** The display name form of a switch or a Bridge: PATCHes `{ label }` to `url`. */
+function RenameForm({
+  id,
+  url,
   initial,
+  placeholder,
+  maxLength,
+  hint,
+  failText,
   onCancel,
   onSaved,
   onError,
 }: {
-  mac: string;
+  id: string;
+  url: string;
   initial: string;
+  placeholder: string;
+  maxLength: number;
+  hint: string;
+  failText: string;
   onCancel: () => void;
   onSaved: (label: string | null) => void;
   onError: (message: string | null) => void;
@@ -1690,19 +1746,19 @@ function SwitchRenameForm({
     onError(null);
     try {
       const label = value.trim() || null;
-      const res = await fetch(`/api/switches/${mac}`, {
+      const res = await fetch(url, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ label }),
       });
       const body = (await res.json()) as { error?: string; details?: string; label?: string | null };
       if (!res.ok) {
-        onError(body.details ?? body.error ?? "Could not rename switch");
+        onError(body.details ?? body.error ?? failText);
         return;
       }
-      onSaved(body.label ?? label);
+      onSaved(body.label === undefined ? label : body.label);
     } catch {
-      onError("Could not rename switch");
+      onError(failText);
     } finally {
       setPending(false);
     }
@@ -1712,12 +1768,12 @@ function SwitchRenameForm({
     <form onSubmit={save} className="flex flex-col gap-2 border-t border-line px-5 py-3">
       <label
         className="text-xs font-medium uppercase tracking-[0.12em] text-muted"
-        htmlFor={`rename-${mac}`}
+        htmlFor={id}
       >
         Display name
       </label>
       <input
-        id={`rename-${mac}`}
+        id={id}
         value={value}
         onChange={(event) => setValue(event.target.value)}
         onKeyDown={(event) => {
@@ -1726,13 +1782,13 @@ function SwitchRenameForm({
             onCancel();
           }
         }}
-        maxLength={80}
+        maxLength={maxLength}
         autoFocus
-        placeholder={formatMac(mac)}
+        placeholder={placeholder}
         className="rounded-md border border-line bg-background px-3 py-1.5 text-sm outline-none focus:border-filament"
         disabled={pending}
       />
-      <p className="text-xs text-muted">Shown only in this console. The switch keeps using its MAC.</p>
+      <p className="text-xs text-muted">{hint}</p>
       <div className="flex gap-2">
         <button
           type="submit"

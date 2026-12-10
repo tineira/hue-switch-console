@@ -58,6 +58,8 @@ create index if not exists switches_user_bridge_idx
 alter table switches add column if not exists product text not null default 'simple';
 alter table switches add column if not exists page_swipe_axis text not null default 'horizontal';
 alter table switches add column if not exists page_seq integer not null default 1;
+-- A Bridge's display name, set in the console only (TIN-1581). Null shows the Bridge ID.
+alter table bridges add column if not exists label text;
 alter table switches add column if not exists screen_timeout_sec integer not null default 30;
 alter table switches add column if not exists applied_rev integer;
 alter table switches add column if not exists served_rev integer;

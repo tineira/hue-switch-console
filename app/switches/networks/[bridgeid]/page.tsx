@@ -31,5 +31,5 @@ export default async function BridgeWifiPage({ params }: PageProps<"/switches/ne
     );
   }
 
-  return <HomeWifi bridgeid={bridge.bridgeid} latest={latest} />;
+  return <HomeWifi bridgeid={bridge.bridgeid} label={bridge.label} latest={latest} />;
 }

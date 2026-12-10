@@ -34,6 +34,8 @@ export type BridgeSwitch = SwitchPublic & {
 export type LoadedBridge = {
   bridgeid: string;
   bridgeIp: string | null;
+  /** Console-only display name; null shows the Bridge ID. */
+  label: string | null;
   updatedAt: string;
   snapshot: TopologySnapshot;
 };
@@ -55,6 +57,7 @@ export const loadSwitchesView = cache(
     const bridges: LoadedBridge[] = bridgeRows.map((row) => ({
       bridgeid: row.bridgeid,
       bridgeIp: row.bridge_ip,
+      label: row.label,
       updatedAt: row.updated_at,
       snapshot: snapshotFromJson(row.snapshot) ?? {
         receivedAt: row.updated_at,

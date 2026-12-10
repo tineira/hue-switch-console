@@ -80,6 +80,8 @@ export type BridgeRow = {
   user_id: string;
   bridgeid: string;
   bridge_ip: string | null;
+  /** Display name set in the console only; null shows the Bridge ID. */
+  label: string | null;
   snapshot: TopologySnapshot;
   updated_at: string;
 };
@@ -175,6 +177,7 @@ function mapBridge(row: Record<string, unknown>): BridgeRow {
     user_id: String(row.user_id),
     bridgeid: String(row.bridgeid),
     bridge_ip: row.bridge_ip ? String(row.bridge_ip) : null,
+    label: typeof row.label === "string" && row.label ? row.label : null,
     snapshot: asSnapshot(row.snapshot),
     updated_at: String(row.updated_at),
   };
@@ -322,7 +325,7 @@ export async function upsertBridge(row: {
         else excluded.snapshot
       end,
       updated_at = now()
-    returning id, user_id, bridgeid, bridge_ip, snapshot, updated_at,
+    returning id, user_id, bridgeid, bridge_ip, label, snapshot, updated_at,
       (snapshot->>'receivedAt') is distinct from ${row.snapshot.receivedAt} as kept
   `;
   const r = rows[0] as Record<string, unknown>;
@@ -331,7 +334,7 @@ export async function upsertBridge(row: {
 
 export async function getBridge(userId: string, bridgeid: string) {
   const rows = await sql()`
-    select id, user_id, bridgeid, bridge_ip, snapshot, updated_at
+    select id, user_id, bridgeid, bridge_ip, label, snapshot, updated_at
     from bridges
     where user_id = ${userId} and bridgeid = ${bridgeid}
     limit 1
@@ -340,9 +343,21 @@ export async function getBridge(userId: string, bridgeid: string) {
   return mapBridge(rows[0] as Record<string, unknown>);
 }
 
+/** Sets or clears the console-only name of one of the account's Bridges; null when it has none by that id. */
+export async function updateBridgeLabel(userId: string, bridgeid: string, label: string | null) {
+  const rows = await sql()`
+    update bridges
+    set label = ${label}
+    where user_id = ${userId} and bridgeid = ${bridgeid}
+    returning bridgeid, label
+  `;
+  const row = rows[0] as { bridgeid: string; label: string | null } | undefined;
+  return row ? { bridgeid: row.bridgeid, label: row.label } : null;
+}
+
 export async function listBridges(userId: string) {
   const rows = await sql()`
-    select id, user_id, bridgeid, bridge_ip, snapshot, updated_at
+    select id, user_id, bridgeid, bridge_ip, label, snapshot, updated_at
     from bridges
     where user_id = ${userId}
     order by updated_at desc

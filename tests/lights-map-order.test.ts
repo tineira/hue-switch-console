@@ -7,6 +7,7 @@ function bridgeWith(rooms: LoadedBridge["snapshot"]["rooms"]): LoadedBridge {
   return {
     bridgeid: "bridge",
     bridgeIp: null,
+    label: null,
     updatedAt: "2026-11-30T00:00:00.000Z",
     snapshot: {
       receivedAt: "2026-11-30T00:00:00.000Z",
