@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { PasswordInput } from "@/app/password-input";
 import {
   huenetRemovalLine,
   planNetworkSends,
@@ -140,9 +141,9 @@ export function MoreNetworks({
           </label>
           <label className="flex flex-col gap-1">
             <span className="text-sm text-muted">{passwordLabel}</span>
-            <input
-              type="password"
+            <PasswordInput
               value={password[role]}
+              aria-label={passwordLabel}
               disabled={open[role]}
               onChange={(event) => {
                 const value = event.target.value;

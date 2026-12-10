@@ -104,6 +104,7 @@ import {
   type StepState,
 } from "@/app/setup/guide-parts";
 import { MoreNetworks, type SendOutcome } from "@/app/setup/more-networks";
+import { PasswordInput } from "@/app/password-input";
 import {
   type ReactNode,
   useEffect,
@@ -371,8 +372,7 @@ function WifiSaveForm({
       {secured ? (
         <label className="flex min-w-48 flex-1 flex-col gap-1">
           <span className="font-medium">Password</span>
-          <input
-            type="password"
+          <PasswordInput
             value={password}
             onChange={(event) => onPassword(event.target.value)}
             aria-label={passwordLabel}

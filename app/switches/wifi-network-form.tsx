@@ -3,12 +3,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { MAX_PASSWORD_BYTES, utf8Length } from "@/lib/wifi-seal";
 
-export const PRIMARY_BUTTON =
-  "shrink-0 rounded-md bg-filament px-3 py-1.5 text-sm font-medium text-filament-ink disabled:opacity-50";
-export const SECONDARY_BUTTON =
-  "shrink-0 rounded-md border border-line px-3 py-1.5 text-sm text-muted hover:border-filament/50 hover:text-filament disabled:opacity-50";
-export const DANGER_BUTTON =
-  "shrink-0 rounded-md bg-danger px-3 py-1.5 text-sm font-medium text-background disabled:opacity-50";
+export { DANGER_BUTTON, PRIMARY_BUTTON, SECONDARY_BUTTON } from "@/app/button-styles";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "@/app/button-styles";
 
 /**
  * A Wi-Fi password form. The password lives only in the (uncontrolled) input: it is read when
