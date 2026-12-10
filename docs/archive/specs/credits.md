@@ -21,7 +21,7 @@ The installer contract (firmware CI → console) gains one optional field. All c
 - `app/site-footer.tsx`, rendered once in `app/layout.tsx` after `{children}`. It is not in `Shell`, because half the pages do not use `Shell` (`/switches`, `/bridges`, `/devices`, `/install`, `/`, `/login`). `body` is already `min-h-full flex flex-col`, so `mt-auto` pins the footer to the bottom of short pages.
 - One line, small and muted, wrapping on narrow screens:
   `Built by Tomas Neira · [GitHub] · [X] · Credits · Changelog`
-  - GitHub → `https://github.com/tineira`, X → `https://x.com/tomneira`. Icons are inline SVG (no icon dependency). Each has an `aria-label` ("Tomas Neira on GitHub", "Tomas Neira on X") and `rel="me noopener noreferrer"`, and opens in a new tab.
+  - GitHub → `https://github.com/tineira`, X → `https://x.com/tineira`. Icons are inline SVG (no icon dependency). Each has an `aria-label` ("Tomas Neira on GitHub", "Tomas Neira on X") and `rel="me noopener noreferrer"`, and opens in a new tab.
   - Credits → `/credits`. Changelog → `/changelog`.
 - Colors come from the theme tokens (`text-muted`, `border-line`), so the footer follows the theme picker.
 - Width follows the page: the same horizontal padding as `Shell`, with max width `max-w-7xl`.

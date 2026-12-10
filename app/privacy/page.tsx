@@ -36,12 +36,12 @@ function Contact() {
       </a>{" "}
       or{" "}
       <a
-        href="https://x.com/tomneira"
+        href="https://x.com/tineira"
         target="_blank"
         rel="noopener noreferrer"
         className="underline underline-offset-4"
       >
-        @tomneira on X
+        @tineira on X
       </a>
     </>
   );

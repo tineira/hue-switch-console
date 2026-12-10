@@ -38,7 +38,7 @@ export function SiteFooter() {
             <GitHubIcon />
           </a>
           <a
-            href="https://x.com/tomneira"
+            href="https://x.com/tineira"
             target="_blank"
             rel="me noopener noreferrer"
             aria-label="Tomas Neira on X"
