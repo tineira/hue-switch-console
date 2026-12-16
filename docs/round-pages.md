@@ -122,6 +122,7 @@ Size 2 is not used for the scene (the title is the page). No second line.
 **Layout of the Ready state:**
 
 ```text
+        · battery sign — only at 20% or below, on battery (§7.1)
         · page name (size 2, max 12)
         · active scene (size 1, ellipsis) — only if one is set
         · page dots (2+ pages)
@@ -224,13 +225,30 @@ The disc in Ready has **no** help sentences. Only name, scene if any, dots, ring
 
 Page names > 12 characters: the console warns; the device truncates with an ellipsis. Scenes: §5.2. Characters: ASCII plus the circle set (ñ, á, é, í, ó, ú, ü, ç, ¿, ¡ and the other letters the built-in font has; list in `ROUND_CIRCLE_CHARS`, `lib/round-themes.ts`, and the archived [`round-accented-names.md`](archive/specs/round-accented-names.md) §2); other accented letters fold to the plain letter (Á → A, Ł → L), emoji are dropped. No line breaks.
 
-System states (English, one line): `Wi-Fi...`, `No Wi-Fi`, `No Bridge`, `Press Bridge button`, `Token rejected`. They are not pages.
+System states (English, one line): `Wi-Fi...`, `No Wi-Fi`, `No Bridge`, `Press Bridge button`, `Token rejected`, `Charge battery` (§7.1). They are not pages.
 
 - `No Bridge`: the Bridge does not answer. The switch retries by itself and reconnects after a short Bridge or Wi-Fi outage without asking for the Bridge button.
 - `Press Bridge button`: no saved key, a BOOT 3 s hold, or the Bridge rejected the saved key twice. The switch pairs again by itself once the button is pressed.
 - `Token rejected` (console 401): full screen only when the switch has no recipes. With recipes, Ready stays and works, and a small error-colored dot at 6 o'clock (in the dimmer ring's gap) marks the rejected token.
 - A failed command is not a screen: Ready stays on the page. There is no `Hue error` screen (firmware 0.5.27 and later).
 - **Command feedback (Round firmware 0.8.0 and later, both faces).** If the Bridge has not answered 400 ms after a gesture, a comet circles the rim until it does. Its colour is the theme colour with the best worst-case contrast against both `bg` and `fillOn`: `accent` if that reaches 3:1, otherwise the best of `ink`, white or black; it is drawn with a halo. A slow success ends with a thin confirm ring for 250 ms; a fast one shows nothing extra. On failure the page goes back to its state before the gesture and the rim turns the theme's `error` colour for about 4 s; the next tap retries. Older firmware instead flashes the ring in the `error` colour for about 0.7 s on failure, with no comet or confirm ring.
+
+### 7.1 Battery (Round firmware 0.12.0 and later)
+
+A Round can run on a 3.7 V LiPo on the Round Display's JST 1.25 connector. The Round Display's own chip charges it over USB; the firmware cannot change charging and cannot tell whether the battery is charging. The firmware reads the battery voltage on `D0` (the Round Display's divider; the v1.1 slide switch for `D6` must be ON), averaged and smoothed, and maps it to 0–100% with calibrated empty and full voltages. On USB, or with no battery, it reads full and nothing is shown.
+
+| Level | Ready (Classic and Fill) |
+| --- | --- |
+| Above 20% | Nothing. Ready is unchanged |
+| 20% to 11% | A small battery outline above the page name, centered at the top of the inner disc, filled to the level, in `ink` |
+| 10% to 4% | The same outline in `error` |
+| 3% and below | The `Charge battery` system state |
+
+The sign is not text and not instruction copy, and it does not move the name, the scene line, the dots or the ring. It shows only while the screen is awake; screen sleep (rule 25) is unchanged. About 2 points of hysteresis keep it from flickering while Wi-Fi load sags the voltage.
+
+`Charge battery` is full screen: an empty battery outline with a sliver in `error`, and that line. After about 5 s the Round deep-sleeps to protect the cell. A touch or a 5-minute timer wakes it. A timer wake reads the battery with the screen dark; a touch wake shows `Charge battery` again for about 5 s. Either way, if the battery is back to about 8% or more (USB is charging it), the Round starts normally; otherwise it sleeps again. No gesture acts while it is shown.
+
+The console does not show the battery level; the device API carries no battery field.
 
 ---
 
@@ -518,6 +536,7 @@ Limits the server validates:
 - NVS stores `rev`, axis, `screenTimeoutSec`, pages (id, name, theme, group, `dim`), recipes (scene lists with `rid` + `name` folded for the circle, stored as UTF-8), active page index, last scene `rid` per gesture (cache).
 - The poll's `dim` is authoritative. `dim: null` = no ring. The firmware does not infer the set from recipes.
 - Screen sleep (firmware design: `hue-round-switch/docs/archive/specs/idle-display.md`). Backlight off after the timeout; the first touch wakes and does not act.
+- Battery (§7.1, 0.12.0 and later): `D0` sampled in the background every 30–60 s and at boot, never during a touch; low sign in the frame; `Charge battery` then deep sleep with touch and timer wake.
 - Ring `mode: lights`: GET those rids + PUT to the ones that are on (or turn the set on if all are off). Do not put those GETs on the loop's stack.
 - Rotating scenes: next rid from NVS (last local PUT) + PUT (LAN). `status.active` GET only for the name. A 404 in `targets[]` is skipped. A local off clears the rid. Does not call the console.
 - On page change: paint immediately, GET the new target's Hue state (on/brightness) in the background. A swipe never blocks on the network. Unknown = off; the first tap sends **on**.
@@ -567,3 +586,4 @@ Numbered rules the console and the firmware rely on. Code and the Round repo cit
 24. **Tap = light A and double = light B** (two different `light`s): the disc fill is split (left = tap, right = double). The touch area and gestures do not change. Each side keeps the on state of its `rid`; the toggle does not use a single per-page bit. Any other layout: whole disc. "Two different lights" means both slots have a recipe whose target is a `light` with action `toggle`, `on` or `off`, and the two `rid`s differ; an empty double tap, a scene list or a `grouped_light` is not split. A page with `face: "fill"` and this layout draws this classic split face (Round firmware 0.9.0 and later; 0.8.0 draws one fill). Its `face` stays `fill` in the console and in the poll, and when the recipes change to any other layout the page draws Fill again. The console's previews draw the split face for it and the page editor says why next to the face selector.
 25. **Screen sleep:** per-device timeout in the console (default 30 s, 0 = always on). Black disc; the first touch only wakes.
 26. **A Fill page forces a horizontal swipe.** On Fill a vertical drag dims, so if any page of a switch has `face: "fill"`, its `pageSwipeAxis` is `horizontal`. The console never stores `vertical` with a Fill page (a save that would do so stores `horizontal`) and sends `horizontal` in the poll whenever a page is Fill. A firmware that knows `face` also treats the axis as horizontal in that case, so an inconsistent config cannot make a page unreachable.
+27. **Battery sign only when low.** Hidden above 20%; an outline above the name at 20% (`ink`) and 10% (`error`); `Charge battery` and deep sleep at 3% (§7.1). No percentage on the circle.
