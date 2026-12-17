@@ -187,6 +187,8 @@ export async function GET(req: Request) {
       pollSec,
       firmware: reportedFirmware,
       otaError,
+      // The release this poll offers: what a failure reported now was for (TIN-1791).
+      otaErrorVersion: image?.version ?? null,
       otaDone,
       // A guarded offer is withdrawn, not left armed (it would show "Updating to …" for good).
       otaWithdrawn: wifiLoss && Boolean(sw.ota_offered_at),

@@ -75,16 +75,17 @@ export async function POST(_req: Request, context: { params: Promise<{ mac: stri
         details: wifiDowngradeText(sw.product, latest),
       });
     }
-    await setOtaOffer(userId, [sw.id], true);
+    // Keeps the last failure of this release (TIN-1791): Switches still says when it retries.
+    await setOtaOffer(userId, [sw.id], latest);
     await markSwitchEditing(sw.id, EDITING_WINDOW_MIN);
     return reply(userId, sw.mac, latest);
   });
 }
 
-/** Cancels the offer: the next poll no longer carries `ota`. */
+/** Cancels the offer: the next poll no longer carries `ota`. The last failure is kept. */
 export async function DELETE(_req: Request, context: { params: Promise<{ mac: string }> }) {
   return withSwitch(context, async (userId, sw) => {
-    await setOtaOffer(userId, [sw.id], false);
+    await setOtaOffer(userId, [sw.id], null);
     return reply(userId, sw.mac, (await currentVersion(sw.product)) ?? "");
   });
 }

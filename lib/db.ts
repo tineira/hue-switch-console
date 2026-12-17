@@ -513,6 +513,11 @@ export async function recordConfigPoll(input: {
   /** The `firmware` the poll reported; null keeps the stored one (docs/archive/specs/ota.md §2.1). */
   firmware: string | null;
   otaError: string | null;
+  /**
+   * The release this poll offers (the current one), stored with a new `otaError` as the release
+   * that failed; null when none is offered. Kept across re-offers of it (setOtaOffer).
+   */
+  otaErrorVersion?: string | null;
   /** The switch runs the current release: the offer is done (§3.2). */
   otaDone: boolean;
   /**
@@ -544,6 +549,11 @@ export async function recordConfigPoll(input: {
           when ${input.otaError}::text is null then ota_error_at
           else now()
         end,
+        ota_error_version = case
+          when ${input.otaDone} then null
+          when ${input.otaError}::text is null then ota_error_version
+          else ${input.otaErrorVersion ?? null}::text
+        end,
         applied_rev = coalesce(${input.reported}::integer, applied_rev),
         apply_failed = case
           when ${input.reported}::integer is null then apply_failed
@@ -555,14 +565,39 @@ export async function recordConfigPoll(input: {
   `;
 }
 
-/** Offers the current release to these switches, or cancels their offers (docs/archive/specs/ota.md §2.4). */
-export async function setOtaOffer(userId: string, switchIds: string[], offered: boolean) {
+/**
+ * Offers `version` (the product's current release) to these switches, or cancels their offers
+ * with null (docs/archive/specs/ota.md §2.4). The last failure (`ota_error`, `ota_error_at`) is
+ * kept across both (TIN-1791): the switch waits out its hour, or a restart, whatever the console
+ * offers, so Switches still says when it tries again. An offer of a different release than the
+ * one that failed clears it, since the switch starts a new version at once. A failure stored
+ * without its release (before TIN-1791, or with no offer) counts as the same release.
+ */
+export async function setOtaOffer(userId: string, switchIds: string[], version: string | null) {
   if (switchIds.length === 0) return;
+  if (version === null) {
+    await sql()`
+      update switches
+      set ota_offered_at = null
+      where user_id = ${userId} and id = any(${switchIds}::uuid[])
+    `;
+    return;
+  }
   await sql()`
     update switches
-    set ota_offered_at = case when ${offered} then now() else null end,
-        ota_error = null,
-        ota_error_at = null
+    set ota_offered_at = now(),
+        ota_error = case
+          when ota_error_version is null or ota_error_version = ${version}::text then ota_error
+          else null
+        end,
+        ota_error_at = case
+          when ota_error_version is null or ota_error_version = ${version}::text then ota_error_at
+          else null
+        end,
+        ota_error_version = case
+          when ota_error_version is null or ota_error_version = ${version}::text then ota_error_version
+          else null
+        end
     where user_id = ${userId} and id = any(${switchIds}::uuid[])
   `;
 }

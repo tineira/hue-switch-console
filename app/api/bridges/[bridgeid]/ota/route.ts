@@ -28,7 +28,11 @@ export async function POST(
     const behind = onBridge.filter(
       (sw) => otaCapable(sw) && otaStatus(sw, latest[sw.product]) === "behind",
     );
-    await setOtaOffer(user.id, behind.map((sw) => sw.id), true);
+    // One offer per product: each keeps a failure only of its own release (TIN-1791).
+    for (const product of ["round", "simple"] as const) {
+      const ids = behind.filter((sw) => sw.product === product).map((sw) => sw.id);
+      if (ids.length > 0) await setOtaOffer(user.id, ids, latest[product]);
+    }
     return jsonOk({ offered: behind.map((sw) => sw.mac) });
   } catch (err) {
     return databaseError(err);
