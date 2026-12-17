@@ -293,8 +293,9 @@ export function HomeWifi({
         <p>
           {targets.length === 0
             ? "No switch on this Bridge can receive it yet."
-            : `It goes to ${plural(targets.length, "switch", "switches")}, each with its own sealed copy.`}
+            : `It goes to ${plural(targets.length, "switch", "switches")}, each with its own sealed copy:`}
         </p>
+        <TargetList switches={switchesOf(home, targets)} />
         {left.length > 0 ? (
           <div className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2">
             <p className="font-medium">
@@ -369,15 +370,20 @@ export function HomeWifi({
   } else if (panel?.kind === "reenter") {
     const item = { id: panel.id, role: panel.role, ssid: panel.ssid };
     const switches = home.switches.filter((sw) => panel.macs.includes(sw.mac));
-    const usable = sealTargets(switches).targets.length;
+    const { targets: usableTargets, left: unusable } = sealTargets(switches);
+    const usable = usableTargets.length;
     body = (
       <section className="max-w-2xl rounded-xl border border-line bg-cream p-5">
         <WifiNetworkForm
           heading={`Re-enter the password of ${panel.ssid}`}
           intro={
-            <p>
-              {ROLE_LABEL[panel.role]} network. It goes to {switches.map(switchName).join(", ")}, sealed again for each.
-            </p>
+            <>
+              <p>
+                {ROLE_LABEL[panel.role]} network.{" "}
+                {usable > 0 ? "It goes to these switches, sealed again for each:" : "None of these switches can receive it now."}
+              </p>
+              <TargetList switches={switchesOf(home, usableTargets)} />
+            </>
           }
           ssid={panel.ssid}
           ssidEditable={false}
@@ -387,7 +393,9 @@ export function HomeWifi({
           canSubmit={usable > 0 && !busy}
           onSubmit={(_ssid, password, isCurrent) => sendReenter(item, panel.macs, password, isCurrent)}
           onCancel={() => open(null)}
-        />
+        >
+          {unusable.length > 0 ? <NotSentList left={unusable} role={panel.role} sending /> : null}
+        </WifiNetworkForm>
       </section>
     );
   } else if (panel?.kind === "missing") {
@@ -402,15 +410,12 @@ export function HomeWifi({
               <p>
                 {ROLE_LABEL[panel.role]} network.{" "}
                 {missing.length > 0
-                  ? `It goes to ${missing
-                      .map((target) => home.switches.find((sw) => sw.mac === target.mac))
-                      .filter((sw): sw is HomeSwitch => sw !== undefined)
-                      .map(switchName)
-                      .join(", ")}, sealed for each. The switches that have it already are not touched.`
+                  ? "It goes to these switches, sealed for each. The switches that have it already are not touched."
                   : item
                     ? "No switch is waiting for it now."
                     : "It changed while this form was open: it is no longer this home's current network, or a change of it is prepared."}
               </p>
+              {missing.length > 0 ? <TargetList switches={switchesOf(home, missing)} /> : null}
               {replaces.length > 0 ? (
                 <p className="mt-1">
                   Replaces the current {ROLE_LABEL[panel.role].toLowerCase()} network on{" "}
@@ -495,7 +500,11 @@ export function HomeWifi({
     <div className="flex flex-col gap-5">
       {header}
       {messages}
-      {loadError ? <p className="text-sm text-warn">{loadError}. Showing what loaded last.</p> : null}
+      {loadError ? (
+        <p role="status" className="text-sm text-warn">
+          {loadError}. Showing what loaded last.
+        </p>
+      ) : null}
       {body}
       {total === 0 ? null : <SwitchesTable home={home} latest={latest} />}
     </div>
@@ -775,6 +784,28 @@ function NetworkCard({
         </div>
       )}
     </article>
+  );
+}
+
+/** The switches of `targets`, in the page's order. */
+function switchesOf(home: HomeNetworks, targets: { mac: string }[]): HomeSwitch[] {
+  return home.switches.filter((sw) => targets.some((target) => target.mac === sw.mac));
+}
+
+/**
+ * Who gets a sealed copy, each with its key state (TIN-1551 #3): a key trusted on first use was
+ * never confirmed over USB, and the owner sees that before sending.
+ */
+function TargetList({ switches }: { switches: HomeSwitch[] }) {
+  if (switches.length === 0) return null;
+  return (
+    <ul aria-label="Switches that get it" className="mt-1 flex flex-col gap-0.5 text-sm">
+      {switches.map((sw) => (
+        <li key={sw.mac}>
+          {switchName(sw)} <span className="text-muted">— {keyText(sw)}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 

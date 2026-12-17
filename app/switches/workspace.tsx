@@ -5,7 +5,7 @@ import {
   type RoundDraft,
 } from "@/app/switches/round-pages-editor";
 import { SimpleChannelsEditor } from "@/app/switches/simple-channels-editor";
-import { formatMac } from "@/lib/mac";
+import { formatMac, setupHref } from "@/lib/mac";
 import {
   DEFAULT_SCREEN_TIMEOUT_SEC,
   clearStaleRoundRecipes,
@@ -32,7 +32,9 @@ import {
   sortSwitchesBySavedName,
 } from "@/lib/list-order";
 import { SYNC_REFRESH_MS } from "@/lib/config-sync";
-import { nextCheckIn, nextCheckInLine } from "@/lib/check-in";
+import { formatWhen, nextCheckIn } from "@/lib/check-in";
+import { replyOrder } from "@/lib/reply-order";
+import { CheckInRows, OnlineDot } from "@/app/switches/check-in-row";
 import type { BridgeSwitch, LoadedBridge } from "@/lib/bridge-switches";
 import type {
   RoundRecipe,
@@ -53,7 +55,7 @@ import { holdsWifiKey } from "@/lib/wifi-home";
 import { UpdateNotes } from "@/app/update-notes";
 import {
   BackupBanner,
-  StaleNote,
+  WifiStaleNote,
   SwitchWifiPanel,
   WifiBridgeLink,
   useHomeWifi,
@@ -154,18 +156,6 @@ function emptySceneList(draft: RoundDraft): string | null {
     }
   }
   return null;
-}
-
-function formatWhen(iso: string | null | undefined): string {
-  if (!iso) return "Unknown";
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return iso;
-  const min = Math.round((Date.now() - then) / 60000);
-  if (min < 1) return "just now";
-  if (min < 60) return `${min} min ago`;
-  const hr = Math.round(min / 60);
-  if (hr < 48) return `${hr} h ago`;
-  return new Date(iso).toLocaleString();
 }
 
 /** The browser clock, for effects and event handlers only (never during render). */
@@ -340,6 +330,9 @@ export function SwitchesWorkspace({
   const [sync, setSync] = useState<Record<string, SyncInfo>>(() =>
     Object.fromEntries(switches.map((item) => [item.mac, syncOf(item)])),
   );
+  // Every sync request gets a number; an answer older than the last one applied is dropped, so a
+  // slow interval refresh never rewinds the snapshot a post-save refresh just showed (TIN-1363).
+  const [syncOrder] = useState(replyOrder);
   const [replacing, setReplacing] = useState(false);
   // Each Bridge's home Wi-Fi state (networks, keys, alerts); empty until it loads or if it fails.
   const { homes: wifiHomes, stale: wifiStale, reload: reloadWifi } = useHomeWifi(bridges.map((bridge) => bridge.bridgeid));
@@ -412,6 +405,13 @@ export function SwitchesWorkspace({
     setLiveNow(browserNow());
   }
 
+  /** A sync refresh whose answer is null when it failed or a newer one was already applied. */
+  async function latestSync(): Promise<Awaited<ReturnType<typeof fetchSync>>> {
+    const n = syncOrder.start();
+    const next = await fetchSync();
+    return next && syncOrder.accept(n) ? next : null;
+  }
+
   useEffect(() => {
     function tick() {
       setLiveNow(Date.now());
@@ -426,9 +426,10 @@ export function SwitchesWorkspace({
     let alive = true;
     async function refresh() {
       if (document.visibilityState !== "visible") return;
+      const n = syncOrder.start();
       const next = await fetchSync();
-      // Same as applySync, inline so the effect has no function dependency.
-      if (alive && next) {
+      // Same as applySync and latestSync, inline so the effect has no function dependency.
+      if (alive && next && syncOrder.accept(n)) {
         setSync(next);
         setLiveNow(Date.now());
       }
@@ -441,7 +442,7 @@ export function SwitchesWorkspace({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, []);
+  }, [syncOrder]);
 
   // Once the switch runs the saved rev, "On the switch" shows briefly, then the chip goes.
   const savedInfo = savedAt ? sync[savedAt.mac] : undefined;
@@ -699,7 +700,7 @@ export function SwitchesWorkspace({
       showNotice(
         items.length > 1 ? `Saved ${items.length} switches.` : `Saved · rev ${lastRev}.`,
       );
-      const next = await fetchSync();
+      const next = await latestSync();
       if (next) applySync(next);
       // Refresh the server data so Back and the overview show what was saved. The
       // switches layout keeps this component mounted, so drafts on other switches stay.
@@ -723,7 +724,7 @@ export function SwitchesWorkspace({
         setError(body.details ?? body.error ?? "Could not replace the switch's config");
         return;
       }
-      const next = await fetchSync();
+      const next = await latestSync();
       if (next) applySync(next);
     } catch {
       setError("Could not replace the switch's config");
@@ -739,12 +740,12 @@ export function SwitchesWorkspace({
       case "current":
         return null;
       case "pending": {
-        const saved = info.rev_changed_at ? `Saved ${formatWhen(info.rev_changed_at)}` : "Saved";
+        const saved = info.rev_changed_at ? `Saved ${formatWhen(info.rev_changed_at, now)}` : "Saved";
         const until = checkInUntil(item);
         return {
           text: until
             ? `${saved}, not on the switch yet. It checks in ${until}.`
-            : `${saved}, not on the switch yet. It has not checked in since ${formatWhen(info.last_seen_at)}.`,
+            : `${saved}, not on the switch yet. It has not checked in since ${formatWhen(info.last_seen_at, now)}.`,
           tone: "muted",
         };
       }
@@ -842,7 +843,7 @@ export function SwitchesWorkspace({
         setError(body.details ?? body.error ?? failed);
         return;
       }
-      const next = await fetchSync();
+      const next = await latestSync();
       if (next) applySync(next);
     } catch {
       setError(failed);
@@ -953,20 +954,7 @@ export function SwitchesWorkspace({
             <span className={`shrink-0 rounded-full px-1.5 py-px text-[11px] ${badge.tone}`}>{badge.text}</span>
           ) : null;
         })()}
-        {!state && syncFor(item).last_seen_at && notSeenMin(item) === null ? (
-          (() => {
-            const next = nextCheckInFor(item);
-            const label = next ? `Online · next check-in ${next.text}` : "Online";
-            return (
-              <span
-                className="h-2 w-2 shrink-0 rounded-full bg-ok"
-                role="img"
-                aria-label={label}
-                title={label}
-              />
-            );
-          })()
-        ) : null}
+        {!state && syncFor(item).last_seen_at && notSeenMin(item) === null ? <OnlineDot next={nextCheckInFor(item)} /> : null}
         {!state && update ? (
           <span className="shrink-0 text-filament" title={`Update to ${update} available`}>
             <UpdateIcon label={`Update to ${update} available`} />
@@ -1018,7 +1006,7 @@ export function SwitchesWorkspace({
         </p>
       ) : null}
 
-      {Object.values(wifiStale).some(Boolean) ? <StaleNote /> : null}
+      <WifiStaleNote homes={wifiHomes} stale={wifiStale} onRetry={reloadWifi} />
 
       {bridges.map((bridge) =>
         wifiHomes[bridge.bridgeid] ? (
@@ -1253,7 +1241,7 @@ export function SwitchesWorkspace({
                 Offline for {notSeenText(notSeenMin(selected) as number)}. Changes and
                 updates reach it when it checks in again. If it&apos;s stuck,{" "}
                 <Link
-                  href={`/setup?mac=${selected.mac}`}
+                  href={setupHref(selected.mac)}
                   className="font-medium underline underline-offset-2"
                 >
                   fix it over USB
@@ -1315,21 +1303,7 @@ export function SwitchesWorkspace({
                     ) : null;
                   })()}
                 </dd>
-                <dt className="text-muted">Last check-in</dt>
-                <dd>{syncFor(selected).last_seen_at ? formatWhen(syncFor(selected).last_seen_at) : "Never"}</dd>
-                {syncFor(selected).last_seen_at
-                  ? (() => {
-                      const next = nextCheckInFor(selected);
-                      return (
-                        <>
-                          <dt className="text-muted">Next check-in</dt>
-                          <dd className={next?.ahead ? undefined : "text-muted"}>
-                            {next ? nextCheckInLine(next) : "Not known yet"}
-                          </dd>
-                        </>
-                      );
-                    })()
-                  : null}
+                <CheckInRows lastSeenAt={syncFor(selected).last_seen_at} next={nextCheckInFor(selected)} nowMs={now} />
                 <dt className="text-muted">Board</dt>
                 <dd>
                   {round ? "Round" : "Simple"} · <span className="font-mono">{formatMac(selected.mac)}</span>
@@ -1346,7 +1320,7 @@ export function SwitchesWorkspace({
                 <dt className="text-muted">USB</dt>
                 <dd>
                   <Link
-                    href={`/setup?mac=${selected.mac}`}
+                    href={setupHref(selected.mac)}
                     className="text-filament underline underline-offset-2"
                   >
                     Fix or reinstall over USB
@@ -1615,7 +1589,7 @@ function UpdatePanel({
               {busy ? "Offering…" : "Update now"}
             </button>
           ) : (
-            <Link href={`/setup?mac=${mac}`} className={PRIMARY_BUTTON}>
+            <Link href={setupHref(mac)} className={PRIMARY_BUTTON}>
               Open Setup
             </Link>
           )}

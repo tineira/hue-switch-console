@@ -1,5 +1,6 @@
 "use client";
 
+import { setupHref } from "@/lib/mac";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { DANGER_BUTTON, SECONDARY_BUTTON } from "@/app/switches/wifi-network-form";
@@ -20,9 +21,48 @@ export function wifiNetworksHref(bridgeid: string): string {
   return `/switches/networks/${encodeURIComponent(bridgeid)}`;
 }
 
-/** The notice for Wi-Fi data that is older than the last refresh: the panel and the Switches table. */
-export function StaleNote() {
-  return <p className="text-xs text-warn">Couldn&apos;t refresh the Wi-Fi state: showing what loaded last.</p>;
+/**
+ * The notice for Wi-Fi data that is older than the last refresh: the panel and the Switches
+ * table. `loaded: false`: a Bridge's Wi-Fi state never loaded at all, so nothing older is shown;
+ * the note says so and offers to try again (TIN-1552 #2).
+ */
+export function StaleNote({ loaded = true, onRetry }: { loaded?: boolean; onRetry?: () => void }) {
+  if (!loaded) {
+    return (
+      <p role="status" className="text-xs text-warn">
+        Couldn&apos;t load the Wi-Fi state.{" "}
+        {onRetry ? (
+          <button type="button" className="font-medium underline underline-offset-2" onClick={onRetry}>
+            Try again
+          </button>
+        ) : null}
+      </p>
+    );
+  }
+  return (
+    <p role="status" className="text-xs text-warn">
+      Couldn&apos;t refresh the Wi-Fi state: showing what loaded last.
+    </p>
+  );
+}
+
+/**
+ * The Switches page's one note for every Bridge whose last Wi-Fi refresh failed (`useHomeWifi`).
+ * Nothing when none failed. A Bridge that never loaded has nothing older on screen: the note says
+ * it couldn't load, not "showing what loaded last".
+ */
+export function WifiStaleNote({
+  homes,
+  stale,
+  onRetry,
+}: {
+  homes: Record<string, HomeNetworks>;
+  stale: Record<string, boolean>;
+  onRetry: () => void;
+}) {
+  const failed = Object.keys(stale).filter((id) => stale[id]);
+  if (failed.length === 0) return null;
+  return <StaleNote loaded={failed.every((id) => homes[id] !== undefined)} onRetry={onRetry} />;
 }
 
 /**
@@ -233,7 +273,7 @@ export function SwitchWifiPanel({
     onChanged();
   }
 
-  const setupHref = `/setup?mac=${item.mac}`;
+  const setupLink = setupHref(item.mac);
   const since = sinceText(item.net_in_use_since, nowMs);
   const blockConfirm = ask ? (
     <div role="alertdialog" aria-label={`Block ${name}`} className="flex flex-col gap-2 rounded-md border border-danger/30 bg-background px-3 py-2.5">
@@ -281,7 +321,7 @@ export function SwitchWifiPanel({
               <button type="button" className={DANGER_BUTTON} onClick={() => setAsk(true)}>
                 Block this switch
               </button>
-              <Link href={setupHref} className={SECONDARY_BUTTON}>
+              <Link href={setupLink} className={SECONDARY_BUTTON}>
                 It was me: confirm with Setup
               </Link>
             </div>
@@ -313,7 +353,7 @@ export function SwitchWifiPanel({
                   {busy ? "Dismissing…" : "It was me: dismiss"}
                 </button>
               ) : null}
-              <Link href={setupHref} className={SECONDARY_BUTTON}>
+              <Link href={setupLink} className={SECONDARY_BUTTON}>
                 Confirm with Setup
               </Link>
             </div>
@@ -333,7 +373,7 @@ export function SwitchWifiPanel({
               <button type="button" className={DANGER_BUTTON} onClick={() => setAsk(true)}>
                 Block this switch
               </button>
-              <Link href={setupHref} className={SECONDARY_BUTTON}>
+              <Link href={setupLink} className={SECONDARY_BUTTON}>
                 It was me: confirm with Setup
               </Link>
             </div>
@@ -352,7 +392,7 @@ export function SwitchWifiPanel({
             console. Its settings stay. Set it up again over USB to bring it back.
           </p>
           <div>
-            <Link href={setupHref} className={SECONDARY_BUTTON}>
+            <Link href={setupLink} className={SECONDARY_BUTTON}>
               Set up over USB
             </Link>
           </div>

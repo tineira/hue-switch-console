@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   SPLIT_FACE_NOTE,
   drawnPageFace,
+  fillDimNote,
   pageHasTwoLights,
   showsSplitFaceNote,
 } from "@/lib/pages";
@@ -17,7 +18,8 @@ function page(face: SwitchPage["face"], id = "p1"): Pick<SwitchPage, "id" | "fac
   return { id, face };
 }
 
-// Mirrors recipesTwoChildLights() in hue-round-switch recipes.h (rule 24).
+// Rule 24 in docs/round-pages.md is the one definition of "two different lights": this console
+// and the Round firmware's recipesTwoChildLights() (hue-round-switch recipes.h) both implement it.
 describe("pageHasTwoLights", () => {
   it("is true for two different child lights with toggle, on or off", () => {
     expect(pageHasTwoLights(twoLights, "p1")).toBe(true);
@@ -61,6 +63,13 @@ describe("pageHasTwoLights", () => {
     expect(pageHasTwoLights([light("short", ""), light("double_click", "b")], "p1")).toBe(false);
   });
 
+  it("with two recipes for the same event, the first one counts, as on the board", () => {
+    // The second tap recipe names another light: ignored, so the page is still two lights.
+    expect(pageHasTwoLights([light("short", "a"), light("short", "b"), light("double_click", "b")], "p1")).toBe(true);
+    // The first double tap is the same light as the tap: not split, whatever comes after it.
+    expect(pageHasTwoLights([light("short", "a"), light("double_click", "a"), light("double_click", "b")], "p1")).toBe(false);
+  });
+
   it("only looks at the asked page", () => {
     expect(pageHasTwoLights(twoLights, "p2")).toBe(false);
     expect(pageHasTwoLights([light("short", "a"), light("double_click", "b", "toggle", "p2")], "p1")).toBe(false);
@@ -79,6 +88,15 @@ describe("split face on a Fill page", () => {
     expect(drawnPageFace(page("fill"), twoLights)).toBe("classic");
     expect(drawnPageFace(page("fill"), [light("short", "a")])).toBe("fill");
     expect(drawnPageFace(page("classic"), twoLights)).toBe("classic");
+  });
+
+  it("says in one sentence where each face dims, never 'dims the dimmer' then 'the ring instead'", () => {
+    expect(fillDimNote(true, false)).toBe("Up and down dims the page's dimmer.");
+    expect(fillDimNote(true, true)).toBe(
+      `${SPLIT_FACE_NOTE} Up and down dims the page's dimmer on the Fill face; on the split face the ring dims.`,
+    );
+    expect(fillDimNote(false, false)).toBe("This page has no dimmer, so up and down does nothing.");
+    expect(fillDimNote(false, true)).toBe(`This page has no dimmer, so up and down does nothing. ${SPLIT_FACE_NOTE}`);
   });
 
   it("names the firmware version, since 0.8.0 boards still draw Fill", () => {

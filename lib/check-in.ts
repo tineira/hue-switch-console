@@ -4,8 +4,10 @@
 /**
  * The fast poll (POLL_FAST_SEC). `last_seen_at` and `next_poll_at` are written in the same
  * statement (recordConfigPoll), so their gap is the X-Poll-Sec that poll got. An idle delay is
- * at least 30 s and rounded up to whole seconds, so it is never exactly 30 s; the tolerance only absorbs
- * timestamp precision.
+ * whole seconds and never exactly 30 s (alignedPollSec answers 31 for a slot exactly 30 s away),
+ * so a gap of 30 s is the fast poll; the tolerance only absorbs timestamp precision. A
+ * re-registration moves `last_seen_at` alone, so one that lands exactly 30 s before a stored
+ * idle deadline reads as fast until the next check-in (display only; TIN-1363 note).
  */
 const FAST_POLL_SEC = 30;
 const FAST_POLL_TOLERANCE_MS = 500;
@@ -55,4 +57,17 @@ export function nextCheckIn(
 /** The details row: the time, and why it is every 30 s when it is. */
 export function nextCheckInLine(next: NextCheckIn): string {
   return next.fast ? `${next.text} (every 30 s right now)` : next.text;
+}
+
+/** "12 min ago", read against `nowMs`: the page's shared clock, so server render and hydration agree. */
+export function formatWhen(iso: string | null | undefined, nowMs: number): string {
+  if (!iso) return "Unknown";
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return iso;
+  const min = Math.round((nowMs - then) / 60000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  const hr = Math.round(min / 60);
+  if (hr < 48) return `${hr} h ago`;
+  return new Date(iso).toLocaleString();
 }

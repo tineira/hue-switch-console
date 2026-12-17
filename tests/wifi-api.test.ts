@@ -30,15 +30,58 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+type Row = { id: string; role: string; next: boolean; ssid: string };
+const swWith = (...networks: Row[]) => ({ mac: "aabbccddee01", networks });
+const row = (id: string, role: string, ssid: string, next = false): Row => ({ id, role, next, ssid });
+
 describe("home networks", () => {
-  it("takes the SSID most switches hold for each role", () => {
-    expect(homeFromBody(DOC_BODY)).toEqual({
+  it("takes the console-named SSID most switches hold for each role", () => {
+    const body = {
+      ...DOC_BODY,
+      switches: [
+        swWith(row("c1", "primary", "Casa"), row("c2", "backup", "Tomas’s iPhone")),
+        swWith(row("c1", "primary", "Casa"), row("c2", "backup", "Tomas’s iPhone")),
+        swWith(row("c3", "primary", "Casa-old")),
+      ],
+    };
+    expect(homeFromBody(body)).toEqual({
       bridgeid: "001788FFFE123456",
       primary: "Casa",
       secondary: null,
       backup: "Tomas’s iPhone",
     });
     expect(homeFromBody({ error: "not_found" })).toBeNull();
+  });
+
+  it("never names an SSID only boards reported (u rows): a stolen device key could choose it", () => {
+    // The roles summary lists the u names too; Setup must not read them from there.
+    const body = {
+      ...DOC_BODY,
+      switches: [
+        swWith(row("u1", "primary", "Casa"), row("u2", "secondary", "Evil\u202Ename"), row("u3", "backup", "Hotspot")),
+        swWith(row("u1", "primary", "Casa")),
+      ],
+    };
+    expect(homeFromBody(body)).toEqual({ bridgeid: "001788FFFE123456", primary: null, secondary: null, backup: null });
+  });
+
+  it("a console item wins over boards' own rows, and a prepared change (next) is not a name", () => {
+    const body = {
+      ...DOC_BODY,
+      switches: [
+        swWith(row("u1", "primary", "Board"), row("c9", "primary", "Nuevo", true)),
+        swWith(row("u1", "primary", "Board")),
+        swWith(row("c4", "primary", "Casa"), row("c9", "primary", "Nuevo", true)),
+      ],
+    };
+    expect(homeFromBody(body)?.primary).toBe("Casa");
+  });
+
+  it("a body without switches (or with odd entries) names nothing, and does not throw", () => {
+    const { switches: _omit, ...noSwitches } = DOC_BODY;
+    void _omit;
+    expect(homeFromBody(noSwitches)).toEqual({ bridgeid: "001788FFFE123456", primary: null, secondary: null, backup: null });
+    expect(homeFromBody({ ...DOC_BODY, switches: [null, 3, { networks: "x" }, { networks: [null, { id: 4 }] }] })?.primary).toBeNull();
   });
 
   it("picks the board's own Bridge; the account's only one only for an unpaired board", () => {

@@ -69,7 +69,12 @@ export async function pinWifiKey(
   }
 }
 
-/** The SSIDs a home already uses, one per role (the one most of its switches hold). */
+/**
+ * The SSIDs a home already uses, one per role: names the console itself set (a console item, not
+ * a board's own `u` row), the one most switches hold. A name only boards reported (set over USB,
+ * sent in `wifi_list`) is null: a stolen device key could choose it, so Setup never fills it in
+ * or tags a network with it (TIN-1533 #5).
+ */
 export type HomeNetworks = {
   bridgeid: string;
   primary: string | null;
@@ -77,32 +82,40 @@ export type HomeNetworks = {
   backup: string | null;
 };
 
-function mostUsedSsid(role: unknown): string | null {
-  if (!role || typeof role !== "object") return null;
-  const current = (role as { current?: unknown }).current;
-  if (!Array.isArray(current)) return null;
-  let best: { ssid: string; switches: number } | null = null;
-  for (const item of current) {
-    if (!item || typeof item !== "object") continue;
-    const { ssid, switches } = item as { ssid?: unknown; switches?: unknown };
-    if (typeof ssid !== "string" || !ssid) continue;
-    const count = typeof switches === "number" ? switches : 0;
-    if (!best || count > best.switches) best = { ssid, switches: count };
+/** The console-named SSID of `role` that most switches hold as current, or null. */
+function consoleSsid(switches: unknown[], role: "primary" | "secondary" | "backup"): string | null {
+  const counts = new Map<string, number>();
+  for (const sw of switches) {
+    if (!sw || typeof sw !== "object") continue;
+    const networks = (sw as { networks?: unknown }).networks;
+    if (!Array.isArray(networks)) continue;
+    const held = new Set<string>();
+    for (const row of networks) {
+      if (!row || typeof row !== "object") continue;
+      const { id, role: rowRole, next, ssid } = row as { id?: unknown; role?: unknown; next?: unknown; ssid?: unknown };
+      if (rowRole !== role || next !== false) continue;
+      if (typeof id !== "string" || !id || id.startsWith("u")) continue;
+      if (typeof ssid !== "string" || !ssid) continue;
+      held.add(ssid);
+    }
+    for (const ssid of held) counts.set(ssid, (counts.get(ssid) ?? 0) + 1);
   }
+  let best: { ssid: string; switches: number } | null = null;
+  for (const [ssid, switches] of counts) if (!best || switches > best.switches) best = { ssid, switches };
   return best?.ssid ?? null;
 }
 
 /** Reads `GET /api/bridges/{bridgeid}/networks`. Null when the body isn't that shape. */
 export function homeFromBody(body: unknown): HomeNetworks | null {
   if (!body || typeof body !== "object") return null;
-  const { bridgeid, roles } = body as { bridgeid?: unknown; roles?: unknown };
+  const { bridgeid, roles, switches } = body as { bridgeid?: unknown; roles?: unknown; switches?: unknown };
   if (typeof bridgeid !== "string" || !roles || typeof roles !== "object") return null;
-  const r = roles as Record<string, unknown>;
+  const list = Array.isArray(switches) ? switches : [];
   return {
     bridgeid,
-    primary: mostUsedSsid(r.primary),
-    secondary: mostUsedSsid(r.secondary),
-    backup: mostUsedSsid(r.backup),
+    primary: consoleSsid(list, "primary"),
+    secondary: consoleSsid(list, "secondary"),
+    backup: consoleSsid(list, "backup"),
   };
 }
 
