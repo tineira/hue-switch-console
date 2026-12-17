@@ -58,6 +58,7 @@ import {
   BackupBanner,
   WifiStaleNote,
   SwitchWifiPanel,
+  SwitchWifiRows,
   WifiBridgeLink,
   useHomeWifi,
   wifiBadge,
@@ -1252,9 +1253,7 @@ export function SwitchesWorkspace({
                 <SwitchWifiPanel
                   item={wifi}
                   name={boardName(selected)}
-                  bridgeid={selected.bridgeid}
                   latest={latestFirmware}
-                  nowMs={now}
                   stale={wifiStale[selected.bridgeid] ?? false}
                   onChanged={reloadWifi}
                 />
@@ -1301,6 +1300,12 @@ export function SwitchesWorkspace({
                   })()}
                 </dd>
                 <CheckInRows lastSeenAt={syncFor(selected).last_seen_at} next={nextCheckInFor(selected)} nowMs={now} />
+                {(() => {
+                  const wifi = wifiFor(selected);
+                  return wifi && selected.bridgeid ? (
+                    <SwitchWifiRows item={wifi} bridgeid={selected.bridgeid} nowMs={now} />
+                  ) : null;
+                })()}
                 <dt className="text-muted">Board</dt>
                 <dd>
                   {round ? "Round" : "Simple"} · <span className="font-mono">{formatMac(selected.mac)}</span>

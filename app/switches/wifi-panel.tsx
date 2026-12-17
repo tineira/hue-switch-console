@@ -200,30 +200,26 @@ function useFingerprint(wifiPk: string | null | undefined): string | null {
 }
 
 /**
- * The selected switch's Wi-Fi: its alert (unusual key, blocked, old firmware), the network it is
- * on, the networks it knows, its key.
+ * What needs action about the selected switch's Wi-Fi, on the switch page above the editor: its
+ * alert (unusual key, blocked, old firmware), the one-network notice, a stale-data note and the
+ * results of Block and Dismiss. Nothing when none applies; the normal state (the network it is on,
+ * the networks it knows, how it was set up) is `SwitchWifiRows`, in the ⓘ details (TIN-1790).
  */
 export function SwitchWifiPanel({
   item,
   name,
-  bridgeid,
   latest,
-  nowMs,
   stale = false,
   onChanged,
 }: {
   item: HomeSwitch;
   name: string;
-  bridgeid: string;
   latest: { round: string; simple: string };
-  nowMs: number;
   /** The last refresh failed: this is the last good data. */
   stale?: boolean;
   onChanged: () => void;
 }) {
   const alert = keyAlert(item);
-  const computed = useFingerprint(item.fingerprint ? null : item.wifi_pk);
-  const print = item.fingerprint ?? computed;
   const [ask, setAsk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -276,7 +272,6 @@ export function SwitchWifiPanel({
   }
 
   const setupLink = setupHref(item.mac);
-  const since = sinceText(item.net_in_use_since, nowMs);
   const blockConfirm = ask ? (
     <div role="alertdialog" aria-label={`Block ${name}`} className="flex flex-col gap-2 rounded-md border border-danger/30 bg-background px-3 py-2.5">
       <p>
@@ -293,6 +288,8 @@ export function SwitchWifiPanel({
       </div>
     </div>
   ) : null;
+
+  if (!stale && !blocked && !error && alert === null && item.wifi_capable) return null;
 
   return (
     <div className="flex flex-col gap-3">
@@ -411,56 +408,78 @@ export function SwitchWifiPanel({
         </div>
       ) : null}
 
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 rounded-lg bg-background px-3.5 py-3 text-xs">
-        <dt className="text-muted">On now</dt>
-        <dd>
-          {item.net_in_use ? (
-            <>
-              <span
-                className={`inline-block rounded-full px-2 py-0.5 ${
-                  item.net_in_use.role === "backup" ? "bg-warn-soft text-warn" : "bg-ok-soft text-ok"
-                }`}
-              >
-                {networkText(item.net_in_use)}
-              </span>
-              {since ? ` ${since}` : ""}
-            </>
-          ) : (
-            <span className="text-muted">{item.wifi_capable ? "Not known yet" : "Not reported by this firmware"}</span>
-          )}
-        </dd>
-        <dt className="text-muted">Wi-Fi</dt>
-        <dd>
-          {item.wifi_capable && item.networks.length > 0
-            ? item.networks
-                .filter((network) => !network.next)
-                .map((network) => `${ROLE_LABEL[network.role]} ${visibleSsid(network.ssid)}`)
-                .join(" · ")
-            : "One network, set up over USB"}
-          {item.networks.some((network) => network.next) ? " · new password prepared" : ""}
-          {" · "}
-          <Link href={wifiNetworksHref(bridgeid)} className="text-filament underline underline-offset-2">
-            Manage
-          </Link>
-        </dd>
-        <dt className="text-muted">Wi-Fi key</dt>
-        <dd>
-          {print ? <span className="font-mono">{print}</span> : null}
-          {print ? " · " : ""}
-          {item.blocked
-            ? "blocked"
-            : item.conflict
-              ? "under review"
-              : item.key === "confirmed"
-                ? "confirmed over USB"
-                : item.key === "trusted"
-                  ? "trusted on first use"
-                  : item.key === "pending"
-                    ? "not confirmed"
-                    : "none yet"}
-        </dd>
-      </dl>
     </div>
+  );
+}
+
+/** How the switch's Wi-Fi key was accepted, for the "Set up" row; null when it has no key yet. */
+function setupText(item: HomeSwitch): string | null {
+  if (item.blocked) return "Blocked";
+  if (item.conflict) return "Wi-Fi key under review";
+  if (item.key === "confirmed") return "Confirmed over USB";
+  if (item.key === "trusted") return "Trusted on first use";
+  if (item.key === "pending") return "Wi-Fi key not confirmed";
+  return null;
+}
+
+/**
+ * The selected switch's Wi-Fi in its normal state, as rows of the ⓘ details (a `<dl>` fragment,
+ * like `CheckInRows`): the network it is on, the networks it knows with Manage, and how it was set
+ * up, with its Wi-Fi key fingerprint as secondary text. What needs action stays in
+ * `SwitchWifiPanel` (TIN-1790).
+ */
+export function SwitchWifiRows({ item, bridgeid, nowMs }: { item: HomeSwitch; bridgeid: string; nowMs: number }) {
+  const computed = useFingerprint(item.fingerprint ? null : item.wifi_pk);
+  const print = item.fingerprint ?? computed;
+  const since = sinceText(item.net_in_use_since, nowMs);
+  const setup = setupText(item);
+  return (
+    <>
+      <dt className="text-muted">On now</dt>
+      <dd>
+        {item.net_in_use ? (
+          <>
+            <span
+              className={`inline-block rounded-full px-2 py-0.5 ${
+                item.net_in_use.role === "backup" ? "bg-warn-soft text-warn" : "bg-ok-soft text-ok"
+              }`}
+            >
+              {networkText(item.net_in_use)}
+            </span>
+            {since ? ` ${since}` : ""}
+          </>
+        ) : (
+          <span className="text-muted">{item.wifi_capable ? "Not known yet" : "Not reported by this firmware"}</span>
+        )}
+      </dd>
+      <dt className="text-muted">Wi-Fi</dt>
+      <dd>
+        {item.wifi_capable && item.networks.length > 0
+          ? item.networks
+              .filter((network) => !network.next)
+              .map((network) => `${ROLE_LABEL[network.role]} ${visibleSsid(network.ssid)}`)
+              .join(" · ")
+          : "One network, set up over USB"}
+        {item.networks.some((network) => network.next) ? " · new password prepared" : ""}
+        {" · "}
+        <Link href={wifiNetworksHref(bridgeid)} className="text-filament underline underline-offset-2">
+          Manage
+        </Link>
+      </dd>
+      {setup ? (
+        <>
+          <dt className="text-muted">Set up</dt>
+          <dd>
+            {setup}
+            {print ? (
+              <span className="block text-muted">
+                Wi-Fi key <span className="font-mono">{print}</span>
+              </span>
+            ) : null}
+          </dd>
+        </>
+      ) : null}
+    </>
   );
 }
 
