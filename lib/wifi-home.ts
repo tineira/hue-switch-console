@@ -285,9 +285,9 @@ export function missingText(reason: MissingReason, role: WifiRole): string {
  * at its next poll): it is not touched. A switch with only a board's (`u`) row or an older
  * console item of the role does not hold it. A switch with a "re-enter the password" mark for
  * the item is left to that banner. Of the rest, `targets` are those `sealTargets` would seal to;
- * `left` names the others with the reason. The seals route (lib/wifi.ts addSeals) drops a
- * target's other current row of the role without a `net_in_use` check, so a switch joined on
- * another network of the role right now is left out too (`in_use`).
+ * `left` names the others with the reason. A switch joined on another network of the role right
+ * now is left out too (`in_use`): the page does not offer to replace the network a switch is on
+ * (the seals route, lib/wifi.ts addSeals, also refuses a backup or the only row of a role then).
  *
  * `replaces`: the targets that hold another current network of the role, with its SSID; the
  * seals route drops that row for them.

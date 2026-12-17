@@ -95,7 +95,8 @@ export async function applyDeviceKeyEvent(
 
 /**
  * Setup's pin (exit a), in one transaction with its audit row. Works without a switch row.
- * A pin of a different key (the board ran `HUECLR`, which erases its networks and its key) voids
+ * A pin of a different key (usually after `HUECLR`, which erases the board's networks and its key;
+ * Simple 0.9.0 can also replace a key it could not read, keeping its networks) voids
  * the old identity: its `u` rows go, every console row is marked "re-enter the password", and the
  * recorded u counter resets. A pin of the same key (Detect) changes no row and keeps the counter.
  * Only `link` (Setup's Link to console) ends a Block.

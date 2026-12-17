@@ -104,28 +104,62 @@ describe("the Origin check in proxy.ts", () => {
 
 describe("inventory: every route that can change something is behind the check or is a bearer route", () => {
   const root = path.resolve(__dirname, "..");
-  const walk = (dir: string): string[] =>
+  const walk = (dir: string, keep: (name: string) => boolean): string[] =>
     readdirSync(dir).flatMap((name) => {
       const p = path.join(dir, name);
-      return statSync(p).isDirectory() ? walk(p) : name === "route.ts" ? [p] : [];
+      return statSync(p).isDirectory() ? walk(p, keep) : keep(name) ? [p] : [];
     });
-  const routes = walk(path.join(root, "app/api")).map((file) => {
-    const text = readFileSync(file, "utf8");
-    const methods = [...text.matchAll(/export (?:async function|const) (POST|PUT|PATCH|DELETE)\b/g)].map((m) => m[1]);
-    // app/api/switches/[mac]/route.ts → /api/switches/x
-    const rel = path.relative(path.join(root, "app"), path.dirname(file)).split(path.sep);
-    const urlPath = "/" + rel.map((part) => (part.startsWith("[") ? "x" : part)).join("/");
-    return { file: path.relative(root, file), text, methods, urlPath };
-  });
+  /** The non-GET methods a handler file exports: `export async function`, `export function`, `export const`, `export { x as POST }`. */
+  function methodsOf(text: string): string[] {
+    const out = [...text.matchAll(/export\s+(?:async\s+)?(?:function|const|let)\s+(POST|PUT|PATCH|DELETE)\b/g)].map((m) => m[1]);
+    for (const block of text.matchAll(/export\s*\{([^}]*)\}/g)) {
+      for (const part of block[1].split(",")) {
+        const name = part.trim().split(/\s+as\s+/).pop()?.trim() ?? "";
+        if (/^(POST|PUT|PATCH|DELETE)$/.test(name)) out.push(name);
+      }
+    }
+    return out;
+  }
+  /** app/api/switches/[mac]/route.ts → /api/switches/x, with a dynamic last segment as `x.png`. */
+  function urlOf(dir: string, base: string): string {
+    const parts = path.relative(base, dir).split(path.sep).filter((p) => p && !/^\(.*\)$/.test(p));
+    return "/" + parts.map((part, i) => (part.startsWith("[") ? (i === parts.length - 1 ? "x.png" : "x") : part)).join("/");
+  }
+  const appRoutes = walk(path.join(root, "app"), (name) => /^route\.(ts|tsx|js)$/.test(name)).map((file) => ({
+    file: path.relative(root, file),
+    text: readFileSync(file, "utf8"),
+    urlPath: urlOf(path.dirname(file), path.join(root, "app")),
+  }));
+  const pagesApi = path.join(root, "pages", "api");
+  const pageRoutes = walk(pagesApi, (name) => /\.(ts|tsx|js)$/.test(name)).map((file) => ({
+    file: path.relative(root, file),
+    text: readFileSync(file, "utf8"),
+    urlPath: urlOf(file.replace(/\.(ts|tsx|js)$/, ""), path.join(root, "pages")),
+  }));
+  const routes = [...appRoutes, ...pageRoutes].map((r) => ({ ...r, methods: methodsOf(r.text) }));
 
-  it("finds the routes", () => {
+  it("finds the routes, and reads every export form", () => {
     expect(routes.filter((r) => r.methods.length > 0).length).toBeGreaterThan(20);
+    expect(methodsOf("export function POST() {}\nexport { handler as DELETE, GET };")).toEqual(["POST", "DELETE"]);
   });
 
-  it("each non-GET export: the proxy runs on its path, and the check applies to a cookie request", () => {
+  it("no route outside /api changes something (the check covers only /api)", () => {
+    for (const route of routes) {
+      if (route.urlPath.startsWith("/api/")) continue;
+      expect(route.methods, route.file).toEqual([]);
+    }
+  });
+
+  it("pages/api handlers take no session (they are outside the app router's routes)", () => {
+    for (const route of pageRoutes) {
+      expect(route.text, route.file).not.toMatch(/getSessionUser|withMac|withBridge/);
+    }
+  });
+
+  it("each non-GET export: the proxy runs on its path, even ending in an image extension, and the check applies", () => {
     for (const route of routes) {
       for (const method of route.methods) {
-        expect(unstable_doesMiddlewareMatch({ config, url: route.urlPath }), route.file).toBe(true);
+        expect(unstable_doesMiddlewareMatch({ config, url: route.urlPath }), `${route.file} ${route.urlPath}`).toBe(true);
         const inScope = needsSameOrigin({ method, pathname: route.urlPath, cookieNames: ["__Secure-hsw.session_token"] });
         if (inScope) continue;
         // Outside the check: only Better Auth's handler, which checks origins itself and reads no
@@ -135,6 +169,15 @@ describe("inventory: every route that can change something is behind the check o
         expect(route.text).not.toMatch(/getSessionUser|withMac|withBridge/);
       }
     }
+  });
+
+  it("a session write to an /api path ending in .png is still refused", async () => {
+    expect(unstable_doesMiddlewareMatch({ config, url: "/api/switches/aabbccddeeff.png" })).toBe(true);
+    const res = call("https://hue.example.org/api/switches/aabbccddeeff.png", {
+      method: "DELETE",
+      headers: { cookie: COOKIE, "sec-fetch-site": "same-site" },
+    });
+    expect(await refused(res)).toBe(true);
   });
 });
 

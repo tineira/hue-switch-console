@@ -224,6 +224,12 @@ describe("pin", () => {
     expect(voids?.text).toMatch(/set sealed = null, reenter = true, sent_rev = null, delivered_at = null, moved_at = null/);
     expect(voids?.text).toMatch(/and id not like 'u%' and not reenter\s*$/);
     expect(voids?.text).not.toMatch(/delivered_at is null|sealed is not null/);
+    // The credential in use is forgotten until the next poll (Gemini P3-4).
+    for (const column of ["net_in_use", "net_in_use_since"]) {
+      const m = new RegExp(`${column} = case when \\$(\\d+) then null else ${column} end`).exec(guard?.text ?? "");
+      expect(m, column).not.toBeNull();
+      expect(guard?.values[Number(m![1]) - 1], column).toBe(true);
+    }
     expect(tx.some((q) => /insert into wifi_key_pins/.test(q.text))).toBe(true);
     expect(tx.some((q) => /insert into wifi_key_events/.test(q.text))).toBe(true);
   });
@@ -243,6 +249,9 @@ describe("pin", () => {
     // The last wifi_list is still cleared (diagnostics only), and net_version still moves.
     const list = /net_wifi_list = case when \$(\d+) then null/.exec(guard?.text ?? "");
     expect(guard?.values[Number(list![1]) - 1]).toBe(true);
+    // The credential in use is kept.
+    const inUse = /net_in_use = case when \$(\d+) then null/.exec(guard?.text ?? "");
+    expect(guard?.values[Number(inUse![1]) - 1]).toBe(false);
   });
 });
 

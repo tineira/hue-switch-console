@@ -30,7 +30,7 @@ import {
   type HomeSwitch,
   type NetRow,
 } from "@/lib/wifi";
-import { missingTargets, roleCounts, roleItem } from "@/lib/wifi-home";
+import { heldRoles, missingTargets, roleCounts, roleItem } from "@/lib/wifi-home";
 
 const T0 = Date.parse("2026-12-08T12:00:00Z");
 const AT = new Date(T0).toISOString();
@@ -694,6 +694,17 @@ describe("seals over a credential a switch is on: role-aware (TIN-1547 item 1, T
     expect(out.ok && out.rows.get("s1")?.[0]).toMatchObject({ id: "c5", next: false, reenter: false });
   });
 
+  it("with every row of the item marked re-enter, the template prefers the current one (Gemini P3-3)", () => {
+    // s1 failed c5 while it was a change; s0 had it promoted, then a voiding pin marked it too.
+    const h: HomeSwitch[] = [
+      { switchId: "s1", mac: "aaaaaaaaaaa1", netInUse: null, rows: [row({ id: "c5", role: "primary", next: true, reenter: true, deliveredAt: null })] },
+      { switchId: "s0", mac: "aaaaaaaaaaa0", netInUse: null, rows: [row({ id: "c5", role: "primary", reenter: true, deliveredAt: null })] },
+    ];
+    const out = addSeals(h, "c5", new Map([["s0", SEALED], ["s1", SEALED2]]));
+    expect(out.ok && out.rows.get("s0")?.[0]).toMatchObject({ id: "c5", next: false, reenter: false });
+    expect(out.ok && out.rows.get("s1")?.[0]).toMatchObject({ id: "c5", next: false, reenter: false });
+  });
+
   it("a backup re-seal over the backup a switch is on: that switch is left out (in_use), the others are stored", () => {
     const h: HomeSwitch[] = [
       { switchId: "s0", mac: "aaaaaaaaaaa0", netInUse: "c1", rows: [row({ id: "c1", role: "primary" }), row({ id: "c5", role: "backup", ssid: "Phone" })] },
@@ -779,10 +790,32 @@ describe("the role's newest item counts re-enter rows and skips Blocked-only ite
     const c3 = row({ id: "c3", role: "backup", ssid: "Phone" });
     const c7 = row({ id: "c7", role: "backup", ssid: "Phone", reenter: true, deliveredAt: null });
     const v = view([[{ ...c7 }], [{ ...c7 }], [c3]]);
-    expect(v.roles.backup.current).toEqual([]);
+    // The role still has its network (the card keeps Replace and Remove), but no switch counts.
+    expect(v.roles.backup.current).toEqual([{ ssid: "Phone", switches: 0, delivered: 0 }]);
+    expect(roleCounts(v, "backup")).toEqual({ assigned: 0, delivered: 0, waiting: 0 });
     expect(roleItem(v, "backup")).toEqual({ id: "c7", role: "backup", ssid: "Phone" });
     // So "Send to more switches" never offers the older c3 (addSeals would swap c7 for it).
     expect(missingTargets(v, "c3").item).toBeNull();
+  });
+
+  it("Gemini P2-1: replace backup c3 → c7 (new SSID), the c7 holders re-enter: the card shows c7, Replace works, s2 is not received", () => {
+    const c3 = row({ id: "c3", role: "backup", ssid: "Phone" });
+    const c7 = row({ id: "c7", role: "backup", ssid: "Phone 2", reenter: true, deliveredAt: null });
+    const v = view([[{ ...c7 }], [{ ...c7 }], [c3]]);
+    expect(v.roles.backup.current).toEqual([{ ssid: "Phone 2", switches: 0, delivered: 0 }]);
+    expect(heldRoles(v, v.switches[2])).toEqual({ held: 1, received: 0, of: 1 });
+    // The card's Replace (PUT …/backup) is accepted; Add would be refused, and is not offered.
+    const home: HomeSwitch[] = [[{ ...c7 }], [{ ...c7 }], [c3]].map((rows, i) => ({ switchId: `s${i}`, mac: `aaaaaaaaaaa${i}`, netInUse: null, rows }));
+    const seals = new Map([["s0", SEALED], ["s1", SEALED], ["s2", SEALED2]]);
+    expect(addNetwork(home, { mode: "replace", id: "c9", role: "backup", ssid: "Phone 3", seals }).ok).toBe(true);
+    expect(addNetwork(home, { mode: "create", id: "c9", role: "backup", ssid: "Phone 3", seals })).toEqual({ ok: false, error: "use_replace" });
+    // Remove (DELETE …/backup) is accepted too.
+    expect(removeRole(home, "backup").ok).toBe(true);
+  });
+
+  it("a voided secondary (every holder re-enters, nobody else holds one) still shows its SSID with no switch", () => {
+    const v = view([[row({ id: "c4", role: "secondary", ssid: "Up", reenter: true, deliveredAt: null })]]);
+    expect(v.roles.secondary.current).toEqual([{ ssid: "Up", switches: 0, delivered: 0 }]);
   });
 
   it("a newer item only on a Blocked switch that never got it does not hide the role's network", () => {

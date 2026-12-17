@@ -246,7 +246,8 @@ type Tag = (strings: TemplateStringsArray, ...values: unknown[]) => { text: stri
  * last `wifi_list` (kept for diagnostics; the old identity's list is never read) and moves
  * net_version (a list write that read before the pin must retry). `keyChanged` (a pin of another
  * key): the recorded u counter resets, since only `HUECLR` resets the board's counter and it also
- * erases the key; and the list revision moves, since the old identity's rows are voided. A pin of
+ * erases the key; the list revision moves, since the old identity's rows are voided; and the
+ * credential in use is forgotten until the board's next poll reports it again. A pin of
  * the same key keeps the counter, so a stale `wifi_list` can never bring back a dropped `u` row.
  */
 function guardedKeyUpdate(
@@ -277,6 +278,8 @@ function guardedKeyUpdate(
         net_u_high = case when ${pin && keyChanged} then 0 else net_u_high end,
         net_version = case when ${pin} then net_version + 1 else net_version end,
         net_wifi_list = case when ${pin} then null else net_wifi_list end,
+        net_in_use = case when ${pin && keyChanged} then null else net_in_use end,
+        net_in_use_since = case when ${pin && keyChanged} then null else net_in_use_since end,
         net_rev = case when ${keyChanged} then net_rev + 1 else net_rev end
       where id = ${switchId} and user_id = ${userId} and wifi_state_version = ${expectedVersion}
       returning 1
@@ -305,7 +308,8 @@ function isCasMiss(err: unknown): boolean {
  * key state (guarded). A pin of a different key also voids the old identity (invariant I5): the
  * switch's `u` rows are deleted (the next register creates them fresh), the u counter resets, and
  * every console row is marked "re-enter the password" (no blob, not sent, not delivered, not
- * moved): the board that ran `HUECLR` holds none of them. false: the key state moved under us
+ * moved): a board that ran `HUECLR` holds none of them (a Simple 0.9.0 that replaced a key it could
+ * not read still does; it gets them again when the owner re-enters them). false: the key state moved under us
  * (re-read, retry).
  */
 export async function writePin(input: {

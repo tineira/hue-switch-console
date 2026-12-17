@@ -642,12 +642,16 @@ libsodium refuses: 0, 1, the two points of order 8, p − 1, p and p + 1, with o
 without bit 255 set) is never accepted, at register or at a pin.
 
 **Pins.** Setup's pin (`PUT /api/switches/{mac}/wifi-key`) is written together
-with its audit row. A pin of a key different from the one held (the board ran
-`HUECLR`, which erases its key and its networks) voids the old identity: the
+with its audit row. A pin of a key different from the one held voids the old
+identity. Usually the board ran `HUECLR`, which erases its key and its networks;
+Simple 0.9.0 also makes a new key when it cannot read the stored one, and then
+keeps its networks, so the networks the console sent must be re-entered (Simple
+0.9.1 and later never replace a key they cannot read). Voiding means: the
 switch's `u` rows are deleted, the `u` counter the console recorded for it is
 reset (§ "Register: `wifi_list`"), and every console item of that switch,
-delivered or not, is dropped and marked "re-enter the password". A pin of the
-same key (Detect) changes no row and keeps the counter. A pin ends a conflict
+delivered or not, is dropped and marked "re-enter the password"; the
+credential the switch reported in `wifi` is forgotten until its next poll. A
+pin of the same key (Detect) changes no row and keeps the counter. A pin ends a conflict
 (exit 1 below), but it ends a Block only when Setup sends it from Link to
 console (`link: true`).
 

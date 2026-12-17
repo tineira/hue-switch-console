@@ -846,7 +846,11 @@ export function addSeals(
   // A `u` credential lives only on its board: the console has no password to seal for it. The
   // role and SSID come from a row the switches hold, before a re-enter mark of the same item.
   const all = home.flatMap((sw) => sw.rows);
-  const template = isBoardId(id) ? undefined : (all.find((r) => r.id === id && !r.reenter) ?? all.find((r) => r.id === id));
+  const template = isBoardId(id)
+    ? undefined
+    : (all.find((r) => r.id === id && !r.reenter) ??
+      all.find((r) => r.id === id && !r.next) ??
+      all.find((r) => r.id === id));
   if (!template) return { ok: false, error: "no_network" };
   const out = cloneHome(home);
   const skipped: string[] = [];
@@ -939,6 +943,13 @@ export function homeView(bridgeid: string, switches: HomeViewSwitch[], now: numb
         const count = bySsid.get(ssid) ?? { switches: 0, delivered: 0 };
         bySsid.set(ssid, { switches: count.switches + 1, delivered: count.delivered + (delivered ? 1 : 0) });
       }
+    }
+    // The newest item exists but no switch holds it now (every holder must re-enter its password,
+    // or a pin voided it): the role still has that network. It is listed with its SSID and no
+    // switch, so the card keeps offering Replace and Remove and nothing counts as received.
+    if (newest !== null && bySsid.size === 0) {
+      const named = switches.flatMap((sw) => sw.rows).find((r) => r.id === newest);
+      if (named) bySsid.set(named.ssid, { switches: 0, delivered: 0 });
     }
     const holders = switches
       .map((sw) => ({ sw, row: sw.rows.find((r) => !r.reenter && r.role === role && r.next) }))

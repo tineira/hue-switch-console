@@ -52,5 +52,8 @@ export function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    // Every API path, even one ending in an image extension (a MAC like `aabbccddeeff.png` still
+    // parses), so the Origin check above never skips a session route.
+    "/api/:path*",
   ],
 };
