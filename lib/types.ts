@@ -173,4 +173,6 @@ export type SwitchPublic = {
   ota_offered_at: string | null;
   ota_error: string | null;
   ota_error_at: string | null;
+  /** The release `ota_error` was for (TIN-1791); null when not known. */
+  ota_error_version: string | null;
 };

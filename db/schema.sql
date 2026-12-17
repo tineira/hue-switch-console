@@ -72,6 +72,8 @@ alter table switches add column if not exists firmware_seen_at timestamptz;
 alter table switches add column if not exists ota_offered_at timestamptz;
 alter table switches add column if not exists ota_error text;
 alter table switches add column if not exists ota_error_at timestamptz;
+-- The release the last ota_error was for (TIN-1791): an offer of that release again keeps the failure.
+alter table switches add column if not exists ota_error_version text;
 alter table switches drop constraint if exists switches_product_check;
 alter table switches add constraint switches_product_check check (product in ('simple', 'round'));
 alter table switches drop constraint if exists switches_page_swipe_axis_check;

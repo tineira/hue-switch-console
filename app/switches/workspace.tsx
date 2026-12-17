@@ -36,6 +36,7 @@ import { formatWhen, nextCheckIn } from "@/lib/check-in";
 import { replyOrder } from "@/lib/reply-order";
 import { removeErrorText } from "@/lib/remove-text";
 import { CheckInRows, OnlineDot } from "@/app/switches/check-in-row";
+import { OtaLine } from "@/app/switches/ota-line";
 import type { BridgeSwitch, LoadedBridge } from "@/lib/bridge-switches";
 import type {
   RoundRecipe,
@@ -46,8 +47,6 @@ import type {
 } from "@/lib/types";
 import {
   otaCapable,
-  otaErrorText,
-  otaRetryText,
   otaStatus,
   otaWifiBlockText,
   type OtaStatus,
@@ -93,6 +92,7 @@ type SyncInfo = Pick<
   | "ota_offered_at"
   | "ota_error"
   | "ota_error_at"
+  | "ota_error_version"
 >;
 
 function syncOf(item: SyncInfo): SyncInfo {
@@ -108,6 +108,7 @@ function syncOf(item: SyncInfo): SyncInfo {
     ota_offered_at: item.ota_offered_at,
     ota_error: item.ota_error,
     ota_error_at: item.ota_error_at,
+    ota_error_version: item.ota_error_version,
   };
 }
 
@@ -867,34 +868,6 @@ export function SwitchesWorkspace({
     );
   }
 
-  // One line on a pending or failed Wi-Fi update.
-  function otaLine(item: WorkspaceSwitch): { text: string; tone: "muted" | "warn" } | null {
-    const status = otaFor(item);
-    const latest = latestFor(item);
-    if (status === "offered") {
-      const until = checkInUntil(item);
-      return {
-        text:
-          `The switch installs ${latest} when it next checks in` +
-          `${until ? ` (${until})` : ""}, then restarts. ` +
-          (isRoundItem(item)
-            ? "It shows the update on its screen while it installs."
-            : "Its buttons keep working until then."),
-        tone: "muted",
-      };
-    }
-    if (status === "failed") {
-      return {
-        text:
-          `The update to ${latest} didn't finish: ${otaErrorText(syncFor(item).ota_error)}. ` +
-          `The switch still runs ${syncFor(item).firmware ?? "its old firmware"} and ` +
-          `${otaRetryText(syncFor(item).ota_error)}.`,
-        tone: "warn",
-      };
-    }
-    return null;
-  }
-
   function wifiFor(item: WorkspaceSwitch) {
     return wifiHomes[item.bridgeid ?? ""]?.switches.find((sw) => sw.mac === item.mac);
   }
@@ -1225,15 +1198,18 @@ export function SwitchesWorkspace({
                 </p>
               );
             })()}
-            {(() => {
-              const line = otaLine(selected);
-              if (!line) return null;
-              return (
-                <p className={`text-sm ${line.tone === "warn" ? "text-warn" : "text-muted"}`}>
-                  {line.text}
-                </p>
-              );
-            })()}
+            <OtaLine
+              status={otaFor(selected)}
+              latest={latestFor(selected)}
+              firmware={syncFor(selected).firmware}
+              error={syncFor(selected).ota_error}
+              errorAt={syncFor(selected).ota_error_at}
+              errorVersion={syncFor(selected).ota_error_version}
+              nowMs={now}
+              mounted={liveNow !== null}
+              checkInUntil={checkInUntil(selected)}
+              round={isRoundItem(selected)}
+            />
             {notSeenMin(selected) !== null ? (
               <p className="text-sm text-warn">
                 Offline for {notSeenText(notSeenMin(selected) as number)}. Changes and

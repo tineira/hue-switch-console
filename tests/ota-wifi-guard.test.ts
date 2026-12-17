@@ -25,7 +25,7 @@ const world = vi.hoisted(() => ({
   switches: [] as unknown[],
   wifi: null as unknown,
   latest: { simple: "", round: "" } as Record<string, string>,
-  offers: [] as { ids: string[]; on: boolean }[],
+  offers: [] as { ids: string[]; version: string | null }[],
   polls: [] as Record<string, unknown>[],
 }));
 
@@ -51,8 +51,8 @@ vi.mock("@/lib/wifi-flow", () => ({ wifiOnPoll: async () => null }));
 vi.mock("@/lib/db", () => ({
   getSwitchByMac: async () => world.switches[0] ?? null,
   listSwitches: async () => world.switches,
-  setOtaOffer: async (_user: string, ids: string[], on: boolean) => {
-    world.offers.push({ ids, on });
+  setOtaOffer: async (_user: string, ids: string[], version: string | null) => {
+    world.offers.push({ ids, version });
   },
   markSwitchEditing: async () => {},
   toSwitchPublic: (sw: Sw) => ({ mac: sw.mac, firmware: sw.firmware }),
@@ -187,14 +187,14 @@ describe("POST /api/switches/{mac}/ota", () => {
     world.latest.simple = "0.9.1";
     const res = await call();
     expect(res.status).toBe(200);
-    expect(world.offers).toEqual([{ ids: ["id-simple"], on: true }]);
+    expect(world.offers).toEqual([{ ids: ["id-simple"], version: "0.9.1" }]);
   });
 
   it("still offers an Update to a keyless switch below the feature version", async () => {
     world.switches = [sw("simple", "0.8.0")];
     world.latest.simple = "0.8.3";
     expect((await call()).status).toBe(200);
-    expect(world.offers).toEqual([{ ids: ["id-simple"], on: true }]);
+    expect(world.offers).toEqual([{ ids: ["id-simple"], version: "0.8.3" }]);
   });
 });
 
@@ -238,6 +238,24 @@ describe("GET /api/device/config (the poll)", () => {
     expect(res.status).toBe(200);
     expect((await res.json()).ota.version).toBe("0.8.3");
   });
+
+  it("stores a reported failure with the release it offers (TIN-1791)", async () => {
+    world.switches = [sw("simple", "0.9.0", { ota_offered_at: OFFERED })];
+    world.latest.simple = "0.9.1";
+    await poll(new Request(`http://x/api/device/config?mac=${MAC}&firmware=0.9.0&rev=1&ota_error=connect`));
+    expect(world.polls[0]).toMatchObject({ otaError: "connect", otaErrorVersion: "0.9.1", otaDone: false });
+  });
+
+  it("knows the release of a failure that arrives with no offer pending", async () => {
+    world.switches = [sw("simple", "0.9.0")];
+    world.latest.simple = "0.9.1";
+    const res = await poll(
+      new Request(`http://x/api/device/config?mac=${MAC}&firmware=0.9.0&rev=1&ota_error=boot`),
+    );
+    expect(world.polls[0]).toMatchObject({ otaError: "boot", otaErrorVersion: "0.9.1" });
+    // No offer: still no `ota`.
+    expect(res.status === 204 || !("ota" in (await res.json()))).toBe(true);
+  });
 });
 
 describe("POST /api/bridges/{bridgeid}/ota (Update all)", () => {
@@ -253,7 +271,8 @@ describe("POST /api/bridges/{bridgeid}/ota (Update all)", () => {
       params: Promise.resolve({ bridgeid: "B1" }),
     });
     expect(await res.json()).toEqual({ offered: ["AA0000000004"] });
-    expect(world.offers).toEqual([{ ids: ["d"], on: true }]);
+    // Each product is offered its own release, so each keeps only its own release's failure.
+    expect(world.offers).toEqual([{ ids: ["d"], version: "0.8.3" }]);
   });
 });
 

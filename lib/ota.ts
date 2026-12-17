@@ -98,12 +98,23 @@ export function otaWifiBlockText(input: {
     : null;
 }
 
+/**
+ * The last failure is for another release than `latest` (TIN-1791): both firmwares' ota.h hold a
+ * failure against its version only, so the switch takes `latest` at its next check-in. A failure
+ * whose release is not known counts as `latest`'s.
+ */
+export function otaFailureSuperseded(errorVersion: string | null | undefined, latest: string): boolean {
+  return Boolean(errorVersion) && errorVersion !== latest;
+}
+
 /** Badge for a switch against the product's current release (§3.1). `latest` "" = no release. */
 export function otaStatus(
   row: {
     firmware: string | null;
     ota_offered_at: string | null;
     ota_error_at: string | null;
+    /** The release that failed; a failure of an older release is not this one's (TIN-1791). */
+    ota_error_version?: string | null;
   },
   latest: string,
 ): OtaStatus {
@@ -112,28 +123,121 @@ export function otaStatus(
   if (cmp === 0) return "current";
   if (row.ota_offered_at) {
     const failed =
-      row.ota_error_at !== null && Date.parse(row.ota_error_at) > Date.parse(row.ota_offered_at);
+      row.ota_error_at !== null &&
+      Date.parse(row.ota_error_at) > Date.parse(row.ota_offered_at) &&
+      !otaFailureSuperseded(row.ota_error_version, latest);
     return failed ? "failed" : "offered";
   }
   return cmp === -1 ? "behind" : "ahead";
 }
 
 /**
- * When the switch tries the same update again after a failure, as both firmwares' ota.h do:
- * `sha` and a wrong announced length (`size`) block the version until the switch restarts;
- * every other failure, and a `size` from a download that was cut off, retries at the first check-in
- * an hour or more later: up to about 90 minutes with 30-minute idle slots.
- * `size` alone does not say which, so its text names both.
+ * Both firmwares' `kOtaRetryMs` (ota.h): after a failure the switch tries the same release again
+ * at most once an hour, counted on the switch from the failure. The state is in RAM only, so a
+ * restart clears it and the switch tries at its next check-in.
  */
-export function otaRetryText(code: string | null): string {
-  switch (code) {
-    case "sha":
-      return "tries again after it restarts (turn its power off and on)";
-    case "size":
-      return "tries again after it restarts, or within about 90 minutes if the download was cut off";
-    default:
-      return "tries again within about 90 minutes";
+export const OTA_RETRY_MS = 60 * 60 * 1000;
+
+/** When the switch tries the same release again after a failure (otaRetry). */
+export type OtaRetry = {
+  /** Follows "The switch still runs 0.9.0 and" / "The switch": "tries again at …". */
+  text: string;
+  /**
+   * The switch waits on its own, inside its hour or until a restart: offering the update again
+   * can't make it try sooner.
+   */
+  waiting: boolean;
+};
+
+/** "after about 14:05", or before the page knows the viewer's time zone, without the time. */
+function afterText(retryAtMs: number, clock: ((ms: number) => string) | null): string {
+  return clock ? `after about ${clock(retryAtMs)}` : "about an hour after it failed";
+}
+
+/**
+ * When the switch tries the same release again after failing with `code`, as both firmwares'
+ * ota.h decide (otaShouldStart): `sha` and a wrong announced length (`size`) block the release
+ * until the switch restarts; every other failure, and a `size` from a download that was cut off,
+ * waits an hour, then the next check-in starts it. `size` alone does not say which, so its text
+ * names both. The hour counts on the switch from its failure; the console only knows when the
+ * error arrived (`errorAt`, the first check-in after it), hence "about". `clock` formats a time of
+ * day in the viewer's time zone; null on the server render, which leaves the time out.
+ */
+export function otaRetry(
+  code: string | null,
+  errorAt: string | null,
+  nowMs: number,
+  clock: ((ms: number) => string) | null,
+): OtaRetry {
+  if (code === "sha") {
+    return {
+      text: "tries again only after it restarts: turn its power off for a few seconds",
+      waiting: true,
+    };
   }
+  const failedMs = errorAt ? Date.parse(errorAt) : Number.NaN;
+  if (Number.isNaN(failedMs)) {
+    return { text: "tries again at its first check-in an hour or more after it failed", waiting: false };
+  }
+  const retryAtMs = failedMs + OTA_RETRY_MS;
+  const inHour = nowMs < retryAtMs;
+  const when = inHour ? `at its first check-in ${afterText(retryAtMs, clock)}` : "at its next check-in";
+  if (code === "size") {
+    return {
+      text:
+        `tries again ${when} if the download was cut off, ` +
+        "or only after it restarts if the image was the wrong size",
+      // Blocked until a restart in the second case, whatever the time.
+      waiting: true,
+    };
+  }
+  return { text: `tries again ${when}`, waiting: inHour };
+}
+
+/**
+ * The line under a switch's name while it waits (OtaRetry.waiting): `lead` (the control that was
+ * or would be pressed) can't make it try sooner, and a restart does.
+ */
+export function otaWaitText(code: string | null, lead: string): string {
+  return code === "sha"
+    ? `${lead} can't make it try sooner. After a restart it tries at its next check-in.`
+    : `${lead} can't make it try sooner. A restart makes it try at its next check-in: ` +
+        "turn its power off for a few seconds.";
+}
+
+/**
+ * What Switches says about the last failed update of `latest` (TIN-1791), or null when there is
+ * nothing to say: `failed` always; `offered` (Try again was pressed, or the update offered again,
+ * and the failure kept) only while the switch still waits. Never for a failure of an older
+ * release: the switch takes `latest` at its next check-in, with no wait and no restart.
+ */
+export function otaFailureText(input: {
+  status: OtaStatus | null;
+  latest: string;
+  firmware: string | null;
+  code: string | null;
+  errorAt: string | null;
+  /** `ota_error_version`: a failure of another release than `latest` says nothing about it. */
+  errorVersion: string | null;
+  nowMs: number;
+  clock: ((ms: number) => string) | null;
+}): string | null {
+  if (!input.code || otaFailureSuperseded(input.errorVersion, input.latest)) return null;
+  const retry = otaRetry(input.code, input.errorAt, input.nowMs, input.clock);
+  if (input.status === "failed") {
+    return (
+      `The update to ${input.latest} didn't finish: ${otaErrorText(input.code)}. ` +
+      `The switch still runs ${input.firmware ?? "its old firmware"} and ${retry.text}.` +
+      (retry.waiting ? ` ${otaWaitText(input.code, "Try again")}` : "")
+    );
+  }
+  if (input.status === "offered" && retry.waiting) {
+    return (
+      `The last try at ${input.latest} didn't finish: ${otaErrorText(input.code)}. ` +
+      `The switch ${retry.text}. ${otaWaitText(input.code, "Offering it again")}`
+    );
+  }
+  return null;
 }
 
 /** Readable text for an `ota_error` code. */

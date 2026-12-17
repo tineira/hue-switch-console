@@ -522,11 +522,19 @@ export function receivedCell(received: number, of: number): string {
   return received >= of ? `${received} of ${of}` : `${received} of ${of} received`;
 }
 
+/**
+ * A clock time in the viewer's locale and time zone: "14:05" on the day of `nowMs`, else
+ * "Dec 18 14:05". Switches' times of day all use it (sinceText, the OTA retry time).
+ */
+export function clockText(at: Date, nowMs: number): string {
+  const sameDay = new Date(nowMs).toDateString() === at.toDateString();
+  const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return sameDay ? time : `${at.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${time}`;
+}
+
 export function sinceText(iso: string | null, nowMs: number): string | null {
   if (!iso) return null;
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return null;
-  const sameDay = new Date(nowMs).toDateString() === at.toDateString();
-  const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  return sameDay ? `since ${time}` : `since ${at.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${time}`;
+  return `since ${clockText(at, nowMs)}`;
 }
