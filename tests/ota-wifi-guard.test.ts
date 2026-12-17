@@ -74,6 +74,8 @@ import { POST as offerBridge } from "@/app/api/bridges/[bridgeid]/ota/route";
 import { POST as offerOne } from "@/app/api/switches/[mac]/ota/route";
 import { otaWifiBlockText, wifiDowngradeBlocked, WIFI_DOWNGRADE_BLOCKED } from "@/lib/ota";
 import { holdsWifiKey } from "@/lib/wifi-home";
+import { alignedPollSec } from "@/lib/config-sync";
+import { normalizeMac } from "@/lib/mac";
 
 function sw(product: "simple" | "round", firmware: string | null, extra: Partial<Sw> = {}): Sw {
   return {
@@ -341,6 +343,27 @@ describe("the Switches page's rule (wifiBlockFor) is the server's (TIN-1546 item
       const server = Boolean(wifiPk || pendingPk);
       const page = holdsWifiKey(summary(wifiPk ? "fp" : null, pendingPk ? "fp2" : null));
       expect(page).toBe(server);
+    }
+  });
+});
+
+describe("the poll's idle delay uses the normalized MAC (TIN-1360 #3)", () => {
+  it("passes normalizeMac of the query's mac to pollSecFor, so the switch keeps its slot offset", async () => {
+    // Firmware below 0.3.0 always has a config, so the poll is idle and its delay comes from the MAC.
+    world.switches = [sw("simple", "0.2.0")];
+    const now = Date.parse("2026-12-03T10:07:13.000Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    try {
+      const raw = "AA:BB:CC:DD:EE:FF";
+      const normalized = normalizeMac(raw)!;
+      // The two spellings fall in different seconds of the slot, so the test can tell them apart.
+      expect(alignedPollSec(now, normalized)).not.toBe(alignedPollSec(now, raw));
+      await poll(new Request(`http://x/api/device/config?mac=${encodeURIComponent(raw)}&firmware=0.2.0&rev=1`));
+      expect(world.polls).toHaveLength(1);
+      expect(world.polls[0].pollSec).toBe(alignedPollSec(now, normalized));
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

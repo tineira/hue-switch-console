@@ -3,6 +3,7 @@
 // The Simple editor on Switches: the board picture, the switches the user wired (BOOT first),
 // an add flow, and one editor for the selected switch. Spec: docs/archive/specs/simple-editor-v2.md.
 
+import { setupHref } from "@/lib/mac";
 import {
   GesturePicker,
   choiceClass,
@@ -225,7 +226,7 @@ export function SimpleChannelsEditor({
           <p className="mt-1 text-muted">
             It needs Simple firmware {SIMPLE_MIN_FIRMWARE} or later. Until then it does
             nothing on the wall. Plug it in over USB and install from{" "}
-            <Link href={`/setup?mac=${mac}`} className="text-filament underline underline-offset-2">
+            <Link href={setupHref(mac)} className="text-filament underline underline-offset-2">
               Setup
             </Link>
             .

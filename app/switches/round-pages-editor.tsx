@@ -29,7 +29,7 @@ import {
   pageHasTwoLights,
   pageNameFromGroup,
   pickableGroups,
-  SPLIT_FACE_NOTE,
+  fillDimNote,
   showsSplitFaceNote,
 } from "@/lib/pages";
 import { sortRoomsThenZones } from "@/lib/list-order";
@@ -461,11 +461,7 @@ export function RoundPagesEditor({
               </div>
               {page.face === "fill" ? (
                 <p className="text-xs text-pretty text-muted">
-                  {FILL_FIRMWARE_NOTE}{" "}
-                  {dim ? "Up and down dims the page's dimmer." : "This page has no dimmer, so up and down does nothing."}
-                  {showsSplitFaceNote(page, recipes)
-                    ? ` ${SPLIT_FACE_NOTE}${dim ? " On the split face the ring dims instead." : ""}`
-                    : null}
+                  {FILL_FIRMWARE_NOTE} {fillDimNote(Boolean(dim), showsSplitFaceNote(page, recipes))}
                 </p>
               ) : null}
               <button

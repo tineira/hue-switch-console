@@ -42,6 +42,10 @@ describe("nextCheckIn", () => {
     expect(nextCheckIn(iso(21), iso(-10), NOW)?.fast).toBe(false);
     expect(nextCheckIn(iso(22), iso(-10), NOW)?.fast).toBe(false);
     expect(nextCheckIn(iso(40), iso(-10), NOW)?.fast).toBe(false);
+    // The boundary: exactly 30.000 s is the fast poll (an idle delay is never 30 s, see
+    // tests/poll-slots.test.ts); 31 s, the idle delay for a slot exactly 30 s away, is idle.
+    expect(nextCheckIn(new Date(NOW + 20_000).toISOString(), new Date(NOW - 10_000).toISOString(), NOW)?.fast).toBe(true);
+    expect(nextCheckIn(new Date(NOW + 21_000).toISOString(), new Date(NOW - 10_000).toISOString(), NOW)?.fast).toBe(false);
     // A next time before the last check-in (re-registered) is not fast.
     expect(nextCheckIn(iso(20), iso(50), NOW)?.fast).toBe(false);
   });

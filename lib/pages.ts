@@ -130,6 +130,22 @@ export function drawnPageFace(
 export const SPLIT_FACE_NOTE =
   "This page controls two lights, so the switch shows the classic split face (Round 0.9.0 and later).";
 
+/**
+ * The dimmer sentence and, on a page that draws the split face, its note, shown under the face
+ * selector of a Fill page. One sentence says where each face dims, so the two never read as
+ * contradicting each other (TIN-1515 C1). Checked against hue-round-switch 0.11.0: the split face
+ * is the classic face (`uiFillFace` is false), whose ring drag dims.
+ */
+export function fillDimNote(hasDimmer: boolean, split: boolean): string {
+  if (!hasDimmer) {
+    const none = "This page has no dimmer, so up and down does nothing.";
+    return split ? `${none} ${SPLIT_FACE_NOTE}` : none;
+  }
+  return split
+    ? `${SPLIT_FACE_NOTE} Up and down dims the page's dimmer on the Fill face; on the split face the ring dims.`
+    : "Up and down dims the page's dimmer.";
+}
+
 /** The editor's "two lights, so classic split face" note: only a Fill page with that layout. */
 export function showsSplitFaceNote(
   page: Pick<SwitchPage, "id" | "face">,

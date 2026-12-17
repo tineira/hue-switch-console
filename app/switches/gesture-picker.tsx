@@ -21,7 +21,8 @@ export type GestureOption = {
 
 const TARGET_ACTIONS: GestureAction[] = ["toggle", "on", "off", "dim", "onoff"];
 
-// Switches resend the Bridge's scenes when they boot and about hourly after that.
+// Switches resend the Bridge's scenes when they boot and then within about 90 minutes: idle
+// switches check in on the shared :00 and :30 slots (TIN-1359), not on their own hourly timer.
 const SCENE_REFRESH =
   "New scenes show up here within about 90 minutes, or right away if you unplug the switch and plug it back in.";
 

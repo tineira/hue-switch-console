@@ -54,6 +54,13 @@ describe("alignedPollSec", () => {
     expect(alignedPollSec(slot, MAC)).toBe(POLL_SLOT_SEC);
   });
 
+  it("is never exactly the fast poll: a slot exactly 30 s away waits 31 s", () => {
+    const slot = at("2026-12-03T10:30:00Z") + slotOffsetSec(MAC) * 1000;
+    expect(alignedPollSec(slot - 30_000, MAC)).toBe(POLL_FAST_SEC + 1);
+    expect(alignedPollSec(slot - 30_001, MAC)).toBe(31);
+    expect(alignedPollSec(slot - 29_999, MAC)).toBe(POLL_SLOT_SEC + 30);
+  });
+
   it("always answers a whole number the firmware accepts (30–3600 s)", () => {
     const start = at("2026-12-03T00:00:00Z");
     for (let s = 0; s < 2 * POLL_SLOT_SEC; s += 7) {

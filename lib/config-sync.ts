@@ -39,14 +39,17 @@ export function slotOffsetSec(mac: string): number {
 
 /**
  * Seconds until the switch's next idle slot (slot start + its offset) that is at least
- * POLL_MIN_SEC away: 30 to 1830 s. Each poll recomputes it, so the board's clock drift
- * never adds up.
+ * POLL_MIN_SEC away: 31 to 1830 s. Each poll recomputes it, so the board's clock drift
+ * never adds up. Never exactly POLL_FAST_SEC: Switches tells a fast poll from an idle one by
+ * that exact gap between `last_seen_at` and `next_poll_at` (lib/check-in.ts), so an idle slot
+ * exactly 30 s away waits one second more (TIN-1363).
  */
 export function alignedPollSec(nowMs: number, mac: string): number {
   const nowSec = nowMs / 1000;
   let target = Math.floor(nowSec / POLL_SLOT_SEC) * POLL_SLOT_SEC + slotOffsetSec(mac);
   while (target - nowSec < POLL_MIN_SEC) target += POLL_SLOT_SEC;
-  return Math.ceil(target - nowSec);
+  const sec = Math.ceil(target - nowSec);
+  return sec === POLL_FAST_SEC ? sec + 1 : sec;
 }
 
 export function pollSecFor(input: {

@@ -17,7 +17,7 @@ import {
   wifiKeyFingerprint,
   type NetForm,
 } from "@/lib/web-setup/huenet";
-import { hueBoot, hueClear, nextHueLine } from "@/lib/web-setup/huecmd";
+import { hueBoot, hueClear, hueGet, huePair, nextHueLine } from "@/lib/web-setup/huecmd";
 import type { BytePort } from "@/lib/web-setup/serial";
 import { keyFingerprint as consoleFingerprint } from "@/lib/wifi";
 
@@ -353,6 +353,27 @@ describe("over the port", () => {
     await done;
     expect(log).toEqual(["TX HUECLR", "RX HUEOK clear"]);
     expect(log.join("|")).not.toContain("hunter22");
+  });
+
+  it("hueGet and huePair skip a HUENET echo without logging it; only their own answer is logged", async () => {
+    const built = buildHuenetLine("backup", "Casa", "hunter22");
+    if (!built.ok) throw new Error(built.message);
+    const huesta = "HUESTA mac=aabbccddeeff product=simple ver=0.9.0 chip=c6 ssid=Casa wifi=up ip=10.0.0.5 bid= bip= url= token=1 key=1";
+    const get = new FakePort((line) => (line === "HUEGET" ? [built.line, huesta] : []));
+    const getLog: string[] = [];
+    const card = hueGet(get as unknown as BytePort, 2000, (l) => getLog.push(l));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await card).not.toBeNull();
+    expect(getLog).toEqual(["TX HUEGET", `RX ${huesta}`]);
+    expect(getLog.join("|")).not.toContain("hunter22");
+
+    const pair = new FakePort((line) => (line === "HUEPAIR" ? [built.line, "HUEOK pair"] : []));
+    const pairLog: string[] = [];
+    const paired = huePair(pair as unknown as BytePort, (l) => pairLog.push(l));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await paired).toBe("ok");
+    expect(pairLog).toEqual(["TX HUEPAIR", "RX HUEOK pair"]);
+    expect(pairLog.join("|")).not.toContain("hunter22");
   });
 
   it("hueBoot logs HUEOK boot, and only a fixed word for any other answer", async () => {

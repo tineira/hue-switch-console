@@ -29,7 +29,6 @@ import {
   hueGet,
   hueGetSettled,
   huePair,
-  PORT_LOST,
 } from "@/lib/web-setup/huecmd";
 import {
   HueOkTimeoutError,
@@ -104,6 +103,7 @@ import {
   type StepState,
 } from "@/app/setup/guide-parts";
 import { MoreNetworks, type SendOutcome } from "@/app/setup/more-networks";
+import { saveNetworkLines } from "@/lib/web-setup/save-networks";
 import { PasswordInput } from "@/app/password-input";
 import {
   type ReactNode,
@@ -420,7 +420,8 @@ function liveChecks(
         ? "warn"
         : "error";
   const linked = huesta.token && huesta.url.length > 0;
-  // Boards check in at start-up and then about once an hour, so allow a margin.
+  // Boards check in at start-up and then on the shared :00 and :30 slots (every 30 minutes when
+  // idle); CONSOLE_QUIET_MIN leaves a margin over that.
   const consoleQuiet = seenMin === null || seenMin > CONSOLE_QUIET_MIN;
   const consoleState: CheckState = !linked
     ? "todo"
@@ -510,6 +511,9 @@ export function SetupPanel({
   const sessionRef = useRef<BytePort | null>(null);
   const portRef = useRef<SerialPort | null>(null);
   const detectGen = useRef(0);
+  // Counts Detect runs, as state: the secondary and backup form remounts (its typed passwords
+  // gone) on every Detect, also of the same board. A ref read during render would not re-render.
+  const [detectRound, setDetectRound] = useState(0);
   const manifestGen = useRef(0);
 
   function appendUsbLog(line: string) {
@@ -558,6 +562,7 @@ export function SetupPanel({
   async function detect(all = false) {
     if (blocked) return;
     const gen = ++detectGen.current;
+    setDetectRound((n) => n + 1);
     setBusy(true);
     setError(null);
     setStatus(PICK_PORT);
@@ -824,32 +829,16 @@ export function SetupPanel({
       setError("Connect the board again.");
       return { sent: false, reason: "no-board" };
     }
-    const current = () => sessionRef.current === session && !session.dead;
     setBusy(true);
     setError(null);
-    const done: string[] = [];
-    try {
-      for (const { role, line, removes } of items) {
-        if (!current()) throw new Error(PORT_LOST);
-        setStatus(removes ? `Removing the ${role} network…` : `Saving the ${role} network…`);
-        await hueNet(session, role, line, appendUsbLog);
-        if (!current()) return { sent: true };
-        done.push(removes ? `The ${role} network was removed.` : `The ${role} network is stored.`);
-        if (role === "backup") setBackupSaved(!removes);
-      }
-      setStatus(done.join(" "));
-    } catch (err) {
-      if (sessionRef.current === session) {
-        setError(errorMessage(err));
-        setStatus(done.length ? done.join(" ") : null);
-      }
-    } finally {
-      // Only the session that started the save clears `busy`: after a swap, Detect (or Disconnect)
-      // on the new session owns it.
-      // Session identity only: a port that died mid-save is still this session, and must not leave busy on.
-      if (sessionRef.current === session) setBusy(false);
-    }
-    return { sent: true };
+    return saveNetworkLines({
+      items,
+      send: (role, line) => hueNet(session, role, line, appendUsbLog),
+      owns: () => sessionRef.current === session,
+      live: () => sessionRef.current === session && !session.dead,
+      ui: { setStatus, setError, setBusy, setBackupSaved },
+      errorText: errorMessage,
+    });
   }
 
   async function reread(session: BytePort) {
@@ -913,6 +902,8 @@ export function SetupPanel({
     const manifest = detected.manifest;
     setBusy(true);
     setError(null);
+    // The board is about to be rewritten: a Wi-Fi password typed for it goes now.
+    setPassword("");
     setPanel("flash");
     setOpenStep(null);
     setPercent(null);
@@ -1117,6 +1108,10 @@ export function SetupPanel({
         mac = fresh.mac;
         const key = await confirmWifiKey(session, mac, () => sessionRef.current === session, true);
         // Firmware that answered HUEPUB at Detect must be confirmed now, or the link stops here.
+        // `unavailable` is NOT a confirmed pin: the console answered 404/405 to the pin route,
+        // which only a console from before TIN-1525 does. It is let through for compatibility
+        // with such a self-hosted console; drop it once every console has the route (TIN-1533
+        // #2 note, TIN-1783 decides the fail-closed change).
         const confirmed = key?.kind === "key" && (key.pin === "pinned" || key.pin === "unavailable");
         if (wifiKey?.kind === "key" && !confirmed) {
           throw new Error(
@@ -1236,6 +1231,8 @@ export function SetupPanel({
     setBusy(true);
     setError(null);
     setStatus("Clearing saved data…");
+    // The board's networks are erased: a Wi-Fi password typed for it goes too.
+    setPassword("");
     try {
       await hueClear(session, appendUsbLog);
       const card = await hueGetSettled(session, appendUsbLog);
@@ -1983,7 +1980,7 @@ export function SetupPanel({
           </details>
           {moreNetworks ? (
             <MoreNetworks
-              key={card?.mac ?? "board"}
+              key={`${card?.mac ?? "board"}-${detectRound}`}
               homeSecondary={home?.secondary ?? null}
               homeBackup={home?.backup ?? null}
               busy={busy}

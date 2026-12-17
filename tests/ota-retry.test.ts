@@ -13,7 +13,7 @@ describe("otaRetryText", () => {
     );
   });
 
-  it("keeps the hour for failures the switch retries on its own", () => {
+  it("says about 90 minutes for failures the switch retries on its own", () => {
     for (const code of ["heap", "connect", "http", "write", "boot", "other", null]) {
       expect(otaRetryText(code)).toBe("tries again within about 90 minutes");
     }
