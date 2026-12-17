@@ -15,15 +15,21 @@ const FAILED_AT = "2026-12-17T13:05:00.000Z";
 const FAILED_MS = Date.parse(FAILED_AT);
 const OFFERED_AT = "2026-12-17T12:00:00.000Z";
 
-function line(offeredAt: string, nowMs: number, mounted = true, error = "connect") {
-  const row = { firmware: "0.9.0", ota_offered_at: offeredAt, ota_error_at: FAILED_AT };
+function line(offeredAt: string, nowMs: number, mounted = true, error = "connect", latest = "0.9.1") {
+  const row = {
+    firmware: "0.9.0",
+    ota_offered_at: offeredAt,
+    ota_error_at: FAILED_AT,
+    ota_error_version: "0.9.1",
+  };
   const { container } = render(
     <OtaLine
-      status={otaStatus(row, "0.9.1")}
-      latest="0.9.1"
+      status={otaStatus(row, latest)}
+      latest={latest}
       firmware="0.9.0"
       error={error}
       errorAt={FAILED_AT}
+      errorVersion={row.ota_error_version}
       nowMs={nowMs}
       mounted={mounted}
       checkInUntil="in under a minute"
@@ -65,6 +71,16 @@ describe("OtaLine", () => {
       "The switch installs 0.9.1 when it next checks in (in under a minute), then restarts. " +
         "Its buttons keep working until then.",
     );
+  });
+
+  it("once a newer release is current, a failure of the older one neither waits nor names it", () => {
+    // 0.9.1 failed (sha, blocked until restart for 0.9.1 only); 0.9.2 is now current and offered.
+    for (const error of ["connect", "sha"]) {
+      expect(line(OFFERED_AT, FAILED_MS + 60_000, true, error, "0.9.2")).toBe(
+        "The switch installs 0.9.2 when it next checks in (in under a minute), then restarts. " +
+          "Its buttons keep working until then.",
+      );
+    }
   });
 
   it("the server render leaves the time of day out", () => {

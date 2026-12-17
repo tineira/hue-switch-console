@@ -92,6 +92,7 @@ type SyncInfo = Pick<
   | "ota_offered_at"
   | "ota_error"
   | "ota_error_at"
+  | "ota_error_version"
 >;
 
 function syncOf(item: SyncInfo): SyncInfo {
@@ -107,6 +108,7 @@ function syncOf(item: SyncInfo): SyncInfo {
     ota_offered_at: item.ota_offered_at,
     ota_error: item.ota_error,
     ota_error_at: item.ota_error_at,
+    ota_error_version: item.ota_error_version,
   };
 }
 
@@ -1202,6 +1204,7 @@ export function SwitchesWorkspace({
               firmware={syncFor(selected).firmware}
               error={syncFor(selected).ota_error}
               errorAt={syncFor(selected).ota_error_at}
+              errorVersion={syncFor(selected).ota_error_version}
               nowMs={now}
               mounted={liveNow !== null}
               checkInUntil={checkInUntil(selected)}

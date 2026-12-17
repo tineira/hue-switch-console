@@ -73,6 +73,8 @@ export type SwitchRow = {
   ota_offered_at: string | null;
   ota_error: string | null;
   ota_error_at: string | null;
+  /** The release `ota_error` was for (TIN-1791); null when not known. */
+  ota_error_version: string | null;
 };
 
 export type BridgeRow = {
@@ -162,6 +164,7 @@ function mapSwitch(row: Record<string, unknown>): SwitchRow {
     ota_offered_at: row.ota_offered_at ? String(row.ota_offered_at) : null,
     ota_error: row.ota_error ? String(row.ota_error) : null,
     ota_error_at: row.ota_error_at ? String(row.ota_error_at) : null,
+    ota_error_version: row.ota_error_version ? String(row.ota_error_version) : null,
   };
 }
 
@@ -218,6 +221,7 @@ export function toSwitchPublic(row: SwitchRow): SwitchPublic {
     ota_offered_at: row.ota_offered_at,
     ota_error: row.ota_error,
     ota_error_at: row.ota_error_at,
+    ota_error_version: row.ota_error_version,
   };
 }
 
@@ -370,7 +374,8 @@ export async function getSwitchByMac(userId: string, mac: string) {
     select id, user_id, mac, label, firmware, bridgeid, bridge_ip, channels,
            api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
            screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
-           editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at
+           editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
+           ota_error_version
     from switches
     where user_id = ${userId} and mac = ${mac}
     limit 1
@@ -384,7 +389,8 @@ export async function listSwitches(userId: string) {
     select id, user_id, mac, label, firmware, bridgeid, bridge_ip, channels,
            api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
            screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
-           editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at
+           editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
+           ota_error_version
     from switches
     where user_id = ${userId}
     order by last_seen_at desc nulls last
@@ -463,7 +469,8 @@ export async function upsertSwitch(row: {
     returning id, user_id, mac, label, firmware, bridgeid, bridge_ip, channels,
               api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
               screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
-              editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at
+              editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
+              ota_error_version
   `;
   const sw = mapSwitch(rows[0] as Record<string, unknown>);
   if (sw.product === "round") {
@@ -485,7 +492,8 @@ export async function updateSwitchLabel(
     returning id, user_id, mac, label, firmware, bridgeid, bridge_ip, channels,
               api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
               screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
-              editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at
+              editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
+              ota_error_version
   `;
   if (!rows[0]) return null;
   return mapSwitch(rows[0] as Record<string, unknown>);
@@ -571,7 +579,8 @@ export async function recordConfigPoll(input: {
  * kept across both (TIN-1791): the switch waits out its hour, or a restart, whatever the console
  * offers, so Switches still says when it tries again. An offer of a different release than the
  * one that failed clears it, since the switch starts a new version at once. A failure stored
- * without its release (before TIN-1791, or with no offer) counts as the same release.
+ * without its release (before TIN-1791) counts as the release offered now, and takes it as its
+ * release, so a later offer of another release clears it.
  */
 export async function setOtaOffer(userId: string, switchIds: string[], version: string | null) {
   if (switchIds.length === 0) return;
@@ -595,7 +604,8 @@ export async function setOtaOffer(userId: string, switchIds: string[], version: 
           else null
         end,
         ota_error_version = case
-          when ota_error_version is null or ota_error_version = ${version}::text then ota_error_version
+          when ota_error is null then null
+          when ota_error_version is null or ota_error_version = ${version}::text then ${version}::text
           else null
         end
     where user_id = ${userId} and id = any(${switchIds}::uuid[])

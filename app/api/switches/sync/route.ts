@@ -36,6 +36,7 @@ export async function POST() {
         ota_offered_at: item.ota_offered_at,
         ota_error: item.ota_error,
         ota_error_at: item.ota_error_at,
+        ota_error_version: item.ota_error_version,
       })),
     });
   } catch (err) {

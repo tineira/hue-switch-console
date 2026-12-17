@@ -84,7 +84,7 @@ describe("otaRetry", () => {
 });
 
 describe("otaFailureText", () => {
-  const base = { latest: "0.9.1", firmware: "0.9.0", errorAt: FAILED_AT, clock: utc };
+  const base = { latest: "0.9.1", firmware: "0.9.0", errorAt: FAILED_AT, errorVersion: "0.9.1", clock: utc };
 
   it("failed, inside the hour: the time, and that Try again can't make it sooner", () => {
     expect(otaFailureText({ ...base, status: "failed", code: "connect", nowMs: FAILED_MS })).toBe(
@@ -125,6 +125,23 @@ describe("otaFailureText", () => {
     expect(otaFailureText({ ...base, status: "offered", code: "write", nowMs: at })).toBeNull();
   });
 
+  it("a failure stored without its release counts as the current release's", () => {
+    expect(
+      otaFailureText({ ...base, errorVersion: null, status: "failed", code: "connect", nowMs: FAILED_MS }),
+    ).toContain("The update to 0.9.1 didn't finish");
+  });
+
+  it("a failure of an older release says nothing once a newer one is current", () => {
+    // 0.9.1 failed; 0.9.2 is now current. ota.h holds a failure against its version only, so the
+    // switch takes 0.9.2 at its next check-in: no wait, no restart, and 0.9.2 did not fail.
+    for (const status of ["failed", "offered"] as const) {
+      expect(
+        otaFailureText({ ...base, latest: "0.9.2", status, code: "connect", nowMs: FAILED_MS }),
+      ).toBeNull();
+      expect(otaFailureText({ ...base, latest: "0.9.2", status, code: "sha", nowMs: FAILED_MS })).toBeNull();
+    }
+  });
+
   it("nothing without a failure", () => {
     expect(otaFailureText({ ...base, status: "offered", code: null, nowMs: FAILED_MS })).toBeNull();
   });
@@ -152,7 +169,7 @@ describe("Try again keeps the failure", () => {
     expect(text).toMatch(/set ota_offered_at = now\(\)/);
     // Never cleared unconditionally, as before TIN-1791.
     expect(text).not.toMatch(/ota_error(_at)? = null/);
-    for (const column of ["ota_error", "ota_error_at", "ota_error_version"]) {
+    for (const column of ["ota_error", "ota_error_at"]) {
       const m = text.match(
         new RegExp(
           `\\b${column} = case\\s*when ota_error_version is null or ota_error_version = \\$(\\d+)::text then ${column}\\s*else null\\s*end`,
@@ -162,6 +179,14 @@ describe("Try again keeps the failure", () => {
       // The release compared is the one offered now.
       expect(values[Number(m![1]) - 1]).toBe("0.9.1");
     }
+    // A kept failure takes the release offered now, so one stored without it (before TIN-1791)
+    // counts as the same release only until another release is offered.
+    const v = text.match(
+      /ota_error_version = case\s*when ota_error is null then null\s*when ota_error_version is null or ota_error_version = \$(\d+)::text then \$(\d+)::text\s*else null\s*end/,
+    );
+    expect(v).not.toBeNull();
+    expect(values[Number(v![1]) - 1]).toBe("0.9.1");
+    expect(values[Number(v![2]) - 1]).toBe("0.9.1");
   });
 
   it("Cancel withdraws only the offer", async () => {
@@ -191,6 +216,18 @@ describe("Try again keeps the failure", () => {
     expect(values[Number(m![1]) - 1]).toBe(false);
     expect(values[Number(m![2]) - 1]).toBe("connect");
     expect(values[Number(m![3]) - 1]).toBe("0.9.1");
+  });
+
+  it("a failure of an older release is not `failed` once a newer release is current", () => {
+    const row = {
+      firmware: "0.9.0",
+      ota_offered_at: "2026-12-17T12:00:00.000Z",
+      ota_error_at: FAILED_AT,
+      ota_error_version: "0.9.1",
+    };
+    expect(otaStatus(row, "0.9.1")).toBe("failed");
+    expect(otaStatus(row, "0.9.2")).toBe("offered");
+    expect(otaStatus({ ...row, ota_error_version: null }, "0.9.2")).toBe("failed");
   });
 
   it("with the failure kept, the switch reads as offered after Try again, then failed again", () => {

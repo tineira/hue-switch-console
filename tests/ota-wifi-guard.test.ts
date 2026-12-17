@@ -245,6 +245,17 @@ describe("GET /api/device/config (the poll)", () => {
     await poll(new Request(`http://x/api/device/config?mac=${MAC}&firmware=0.9.0&rev=1&ota_error=connect`));
     expect(world.polls[0]).toMatchObject({ otaError: "connect", otaErrorVersion: "0.9.1", otaDone: false });
   });
+
+  it("knows the release of a failure that arrives with no offer pending", async () => {
+    world.switches = [sw("simple", "0.9.0")];
+    world.latest.simple = "0.9.1";
+    const res = await poll(
+      new Request(`http://x/api/device/config?mac=${MAC}&firmware=0.9.0&rev=1&ota_error=boot`),
+    );
+    expect(world.polls[0]).toMatchObject({ otaError: "boot", otaErrorVersion: "0.9.1" });
+    // No offer: still no `ota`.
+    expect(res.status === 204 || !("ota" in (await res.json()))).toBe(true);
+  });
 });
 
 describe("POST /api/bridges/{bridgeid}/ota (Update all)", () => {

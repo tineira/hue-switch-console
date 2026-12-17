@@ -98,12 +98,23 @@ export function otaWifiBlockText(input: {
     : null;
 }
 
+/**
+ * The last failure is for another release than `latest` (TIN-1791): both firmwares' ota.h hold a
+ * failure against its version only, so the switch takes `latest` at its next check-in. A failure
+ * whose release is not known counts as `latest`'s.
+ */
+export function otaFailureSuperseded(errorVersion: string | null | undefined, latest: string): boolean {
+  return Boolean(errorVersion) && errorVersion !== latest;
+}
+
 /** Badge for a switch against the product's current release (§3.1). `latest` "" = no release. */
 export function otaStatus(
   row: {
     firmware: string | null;
     ota_offered_at: string | null;
     ota_error_at: string | null;
+    /** The release that failed; a failure of an older release is not this one's (TIN-1791). */
+    ota_error_version?: string | null;
   },
   latest: string,
 ): OtaStatus {
@@ -112,7 +123,9 @@ export function otaStatus(
   if (cmp === 0) return "current";
   if (row.ota_offered_at) {
     const failed =
-      row.ota_error_at !== null && Date.parse(row.ota_error_at) > Date.parse(row.ota_offered_at);
+      row.ota_error_at !== null &&
+      Date.parse(row.ota_error_at) > Date.parse(row.ota_offered_at) &&
+      !otaFailureSuperseded(row.ota_error_version, latest);
     return failed ? "failed" : "offered";
   }
   return cmp === -1 ? "behind" : "ahead";
@@ -195,7 +208,8 @@ export function otaWaitText(code: string | null, lead: string): string {
 /**
  * What Switches says about the last failed update of `latest` (TIN-1791), or null when there is
  * nothing to say: `failed` always; `offered` (Try again was pressed, or the update offered again,
- * and the failure kept) only while the switch still waits.
+ * and the failure kept) only while the switch still waits. Never for a failure of an older
+ * release: the switch takes `latest` at its next check-in, with no wait and no restart.
  */
 export function otaFailureText(input: {
   status: OtaStatus | null;
@@ -203,10 +217,12 @@ export function otaFailureText(input: {
   firmware: string | null;
   code: string | null;
   errorAt: string | null;
+  /** `ota_error_version`: a failure of another release than `latest` says nothing about it. */
+  errorVersion: string | null;
   nowMs: number;
   clock: ((ms: number) => string) | null;
 }): string | null {
-  if (!input.code) return null;
+  if (!input.code || otaFailureSuperseded(input.errorVersion, input.latest)) return null;
   const retry = otaRetry(input.code, input.errorAt, input.nowMs, input.clock);
   if (input.status === "failed") {
     return (

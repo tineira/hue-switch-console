@@ -146,7 +146,8 @@ export async function GET(req: Request) {
     }
 
     // An offer is always the current release, looked up now (docs/archive/specs/ota.md §2.2, §3.2).
-    const pendingOta = Boolean(sw.ota_offered_at || sw.ota_error);
+    // A failure arriving now is stored with the release current now (TIN-1791), so look it up too.
+    const pendingOta = Boolean(sw.ota_offered_at || sw.ota_error || otaError);
     const image = pendingOta && otaCapable(sw) ? await currentAppImage(sw.product) : null;
     const otaDone = image !== null && image.version === sw.firmware;
     // Never offer a release below the home Wi-Fi feature version to a switch that holds networks:

@@ -11,6 +11,7 @@ export function OtaLine({
   firmware,
   error,
   errorAt,
+  errorVersion,
   nowMs,
   mounted,
   checkInUntil,
@@ -22,6 +23,8 @@ export function OtaLine({
   /** `ota_error` and `ota_error_at`: the last failure, kept when the update is offered again. */
   error: string | null;
   errorAt: string | null;
+  /** `ota_error_version`: the release that failed; null when not known. */
+  errorVersion: string | null;
   nowMs: number;
   /** After mount: times of day are in the viewer's time zone (the server render has none). */
   mounted: boolean;
@@ -35,6 +38,7 @@ export function OtaLine({
     firmware,
     code: error,
     errorAt,
+    errorVersion,
     nowMs,
     clock: mounted ? (ms) => clockText(new Date(ms), nowMs) : null,
   });
