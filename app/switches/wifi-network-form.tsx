@@ -25,7 +25,6 @@ export function WifiNetworkForm({
   heading,
   intro,
   ssid,
-  ssidChoices,
   ssidEditable,
   newSsidOption,
   confirmPassword = false,
@@ -40,8 +39,6 @@ export function WifiNetworkForm({
   intro: ReactNode;
   /** The current SSID: fixed unless `ssidEditable`, or the person ticks "the name changes too". */
   ssid: string;
-  /** When a role has several current SSIDs: the person picks the one being changed. */
-  ssidChoices?: string[];
   ssidEditable: boolean;
   /** Ask for the password twice (a re-send must match what the other switches got). */
   confirmPassword?: boolean;
@@ -69,7 +66,6 @@ export function WifiNetworkForm({
   const [name, setName] = useState(ssidEditable ? ssid : "");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [chosen, setChosen] = useState<string | null>(null);
 
   // Leaving the form (Cancel, another view, another page) clears the password and makes any
   // seal still running stale.
@@ -95,8 +91,9 @@ export function WifiNetworkForm({
     setProblem(null);
   }
 
-  const choosing = !ssidEditable && (ssidChoices?.length ?? 0) > 1;
-  const baseSsid = choosing ? (chosen ?? "") : ssid;
+  // A change of a role whose switches are on different SSIDs changes one of them, chosen by the
+  // page (lib/wifi-home.ts roleDivergence): the form shows no chooser.
+  const baseSsid = ssid;
   const editing = ssidEditable || newName;
   const sendSsid = editing ? name : baseSsid;
   const tooLong = bytes > MAX_PASSWORD_BYTES;
@@ -105,10 +102,6 @@ export function WifiNetworkForm({
     event.preventDefault();
     const input = passwordRef.current;
     if (!input || busy) return;
-    if (choosing && !chosen) {
-      setProblem("Pick the network you are changing.");
-      return;
-    }
     if (confirmPassword && repeatRef.current?.value !== input.value) {
       setProblem("The two passwords don't match. Type them again.");
       clearPasswords();
@@ -136,27 +129,6 @@ export function WifiNetworkForm({
     <form onSubmit={send} className="flex flex-col gap-4" autoComplete="off">
       <h2 className="text-lg font-medium">{heading}</h2>
       <div className="text-sm">{intro}</div>
-      {choosing ? (
-        <fieldset className="flex flex-col gap-1.5 text-sm" disabled={busy}>
-          <legend className="mb-1 font-medium">Which network are you changing?</legend>
-          {ssidChoices!.map((choice) => (
-            <label key={choice} className="flex cursor-pointer items-center gap-2">
-              <input
-                type="radio"
-                name={`${ids}-choice`}
-                checked={chosen === choice}
-                onChange={() => {
-                  changed();
-                  setChosen(choice);
-                }}
-                className="accent-filament"
-              />
-              {choice}
-            </label>
-          ))}
-          <span className="text-xs text-muted">The switches don&apos;t all report the same network name for this role.</span>
-        </fieldset>
-      ) : null}
       {editing ? (
         <div className="flex flex-col gap-1.5">
           <label htmlFor={`${ids}-ssid`} className="text-sm font-medium">
@@ -260,7 +232,7 @@ export function WifiNetworkForm({
         </p>
       ) : null}
       <div className="flex flex-wrap gap-2">
-        <button type="submit" disabled={busy || !canSubmit || tooLong || (choosing && !chosen)} className={PRIMARY_BUTTON}>
+        <button type="submit" disabled={busy || !canSubmit || tooLong} className={PRIMARY_BUTTON}>
           {busy ? busyLabel : submitLabel}
         </button>
         <button

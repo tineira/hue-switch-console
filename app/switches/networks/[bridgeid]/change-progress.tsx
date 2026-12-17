@@ -9,10 +9,12 @@ import {
   changeStage,
   changeStateOf,
   finishShown,
-  lateForChange,
+  lateEligible,
+  lateKept,
   reenterGroups,
   sealTargets,
   switchName,
+  visibleSsid,
   wasPromoted,
 } from "@/lib/wifi-home";
 
@@ -94,7 +96,10 @@ export function ChangeProgress({
   const canCancel = next.can_cancel && !routerChanged;
   const at = stage === "sending" ? 1 : stage === "ready" ? 2 : 3;
   const sealed = home.switches.filter((item) => changeStateOf(item, next) !== "none");
-  const late = lateForChange(home, next);
+  // Late copies follow the change's own rule (Tomas, 2026-12-17): only switches on the network it
+  // replaces, or with none of the role; the others keep theirs and are named.
+  const late = lateEligible(home, role, next);
+  const kept = lateKept(home, role, next);
   const pct = (part: number, whole: number) => `${whole > 0 ? Math.round((part / whole) * 100) : 0}%`;
 
   return (
@@ -201,6 +206,14 @@ export function ChangeProgress({
           <button type="button" onClick={onSendLate} className="font-medium underline underline-offset-2">
             Type it again to send it
           </button>
+        </p>
+      ) : null}
+
+      {kept.length > 0 ? (
+        <p className="rounded-lg border border-line bg-background px-3 py-2 text-sm">
+          {kept.map(({ item, ssid }) => `${switchName(item)} keeps ${visibleSsid(ssid)}`).join(", ")}: on another{" "}
+          {ROLE_LABEL[role].toLowerCase()} network, which this change doesn&apos;t replace. Give{" "}
+          {kept.length === 1 ? "it" : "them"} the new one over USB in Setup if needed.
         </p>
       ) : null}
 
