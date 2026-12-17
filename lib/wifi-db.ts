@@ -242,10 +242,12 @@ export async function writeKeyState(
 type Tag = (strings: TemplateStringsArray, ...values: unknown[]) => { text: string; values: unknown[] };
 
 /**
- * The key-state write as its own guard (see writeNetworks). `pin`: a Setup pin also resets the
- * recorded u counter, clears the last `wifi_list` (a `net_error=list` rebuild must never use the
- * old identity's list) and moves net_version (a list write that read before the pin must retry).
- * `keyChanged`: the list revision moves too, since blobs sealed to the old key are dropped.
+ * The key-state write as its own guard (see writeNetworks). `pin`: a Setup pin also clears the
+ * last `wifi_list` (kept for diagnostics; the old identity's list is never read) and moves
+ * net_version (a list write that read before the pin must retry). `keyChanged` (a pin of another
+ * key): the recorded u counter resets, since only `HUECLR` resets the board's counter and it also
+ * erases the key; and the list revision moves, since the old identity's rows are voided. A pin of
+ * the same key keeps the counter, so a stale `wifi_list` can never bring back a dropped `u` row.
  */
 function guardedKeyUpdate(
   tx: Tag,
@@ -272,7 +274,7 @@ function guardedKeyUpdate(
         wifi_blocked_at = ${key.blockedAt}::timestamptz,
         wifi_grandfathered = ${key.grandfathered},
         wifi_state_version = wifi_state_version + 1,
-        net_u_high = case when ${pin} then 0 else net_u_high end,
+        net_u_high = case when ${pin && keyChanged} then 0 else net_u_high end,
         net_version = case when ${pin} then net_version + 1 else net_version end,
         net_wifi_list = case when ${pin} then null else net_wifi_list end,
         net_rev = case when ${keyChanged} then net_rev + 1 else net_rev end
@@ -300,8 +302,11 @@ function isCasMiss(err: unknown): boolean {
 
 /**
  * Setup's pin, all or nothing: the pin row, the audit row and, when the switch row exists, its
- * key state (guarded), the u counter reset, and blobs sealed to a replaced key marked "re-enter
- * the password". false: the key state moved under us (re-read, retry).
+ * key state (guarded). A pin of a different key also voids the old identity (invariant I5): the
+ * switch's `u` rows are deleted (the next register creates them fresh), the u counter resets, and
+ * every console row is marked "re-enter the password" (no blob, not sent, not delivered, not
+ * moved): the board that ran `HUECLR` holds none of them. false: the key state moved under us
+ * (re-read, retry).
  */
 export async function writePin(input: {
   userId: string;
@@ -323,10 +328,14 @@ export async function writePin(input: {
         );
         if (input.sw.keyChanged) {
           queries.push(tx`
+            delete from switch_networks
+            where user_id = ${userId} and switch_id = ${input.sw.switchId} and id like 'u%'
+          `);
+          queries.push(tx`
             update switch_networks
             set sealed = null, reenter = true, sent_rev = null, delivered_at = null, moved_at = null
             where user_id = ${userId} and switch_id = ${input.sw.switchId}
-              and sealed is not null and delivered_at is null and not reenter
+              and id not like 'u%' and not reenter
           `);
         }
       }

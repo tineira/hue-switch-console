@@ -169,11 +169,12 @@ export async function POST(req: Request) {
       firmwareOk: firmwareSupportsWifi(product, firmware ?? null),
       now,
     });
-    // Only the switch's pinned device key, with a usable key, changes its network state.
+    // Only the switch's pinned device key, with a usable key, changes its network state (each
+    // step checks it again on the state it writes against).
     if (reportCounts(key, device.keyId, now)) {
-      if (wifiList) await mergeRegisterWifiList(device.userId, mac, wifiList, now);
+      if (wifiList) await mergeRegisterWifiList(device.userId, mac, device.keyId, wifiList, now);
       const fieldError = wifiPkError ?? wifiListError;
-      if (fieldError) await recordWifiListError(device.userId, mac, fieldError);
+      if (fieldError) await recordWifiListError(device.userId, mac, device.keyId, fieldError, now);
     }
 
     return jsonOk({

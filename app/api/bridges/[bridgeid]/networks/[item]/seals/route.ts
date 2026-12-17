@@ -18,6 +18,11 @@ export async function PUT(req: Request, context: { params: Promise<{ bridgeid: s
     const now = Date.now();
     const result = await runHomeOp(userId, bridgeid, { kind: "seals", id: item, seals: seals.seals }, now, nextNetworkId);
     if (!result.ok) return jsonError(result.status, result.error, result.switches ? { switches: result.switches } : undefined);
-    return jsonOk({ ...(await loadHomeView(userId, bridgeid, now)), skipped: result.skipped ?? [] });
+    return jsonOk({
+      ...(await loadHomeView(userId, bridgeid, now)),
+      skipped: result.skipped ?? [],
+      // Switches left out because the new row would drop the credential they are on right now.
+      in_use: result.inUse ?? [],
+    });
   });
 }

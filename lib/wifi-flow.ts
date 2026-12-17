@@ -95,8 +95,14 @@ export async function applyDeviceKeyEvent(
 
 /**
  * Setup's pin (exit a), in one transaction with its audit row. Works without a switch row.
- * Every pin resets the recorded u counter; a pin of a different key drops the blobs sealed to
- * the old one. Only `link` (Setup's Link to console) ends a Block.
+ * A pin of a different key (the board ran `HUECLR`, which erases its networks and its key) voids
+ * the old identity: its `u` rows go, every console row is marked "re-enter the password", and the
+ * recorded u counter resets. A pin of the same key (Detect) changes no row and keeps the counter.
+ * Only `link` (Setup's Link to console) ends a Block.
+ *
+ * Detect keeps the pinned device key (`keyId`) when the key is the same, so it does not repair a
+ * `keyId` that points at a device key rotated outside Setup; Link to console does (it clears
+ * `keyId`, and the next register with the pinned key sets it).
  */
 export async function pinWifiKey(userId: string, mac: string, wifiPk: string, link: boolean): Promise<void> {
   await withRetry(async () => {
@@ -169,30 +175,50 @@ export async function dismissWifiConflict(
 
 // ---------------------------------------------------------------- register: wifi_list
 
-export async function mergeRegisterWifiList(userId: string, mac: string, list: WifiItem[], now: number) {
+/**
+ * Register's `wifi_list`, from device key `keyId`. The report check runs again inside each try,
+ * on the state the write is guarded by: a pin, a Block or a conflict that lands after the route's
+ * check (and a retry after it) writes nothing.
+ */
+export async function mergeRegisterWifiList(
+  userId: string,
+  mac: string,
+  keyId: string,
+  list: WifiItem[],
+  now: number,
+) {
   await withRetry(async () => {
     const sw = await getWifiSwitch(userId, mac);
     if (!sw) return true;
+    if (!reportCounts(sw.key, keyId, now)) return true;
     const rows = stripFlags((await listNetRows(userId, [sw.switchId], true)).get(sw.switchId) ?? []);
     const merged = mergeWifiList(rows, sw.uHigh, list, now);
     const changed = !rowsEqual(rows, merged.rows);
     const change: NetChange = {
       switchId: sw.switchId,
       expectedVersion: sw.netVersion,
+      expectedStateVersion: sw.stateVersion,
       wifiList: list,
       uHigh: merged.uHigh,
-      ...(changed ? { rows: merged.rows, bump: listKey(rows) !== listKey(merged.rows) } : {}),
+      ...(changed ? { rows: merged.rows, bump: merged.bump || listKey(rows) !== listKey(merged.rows) } : {}),
     };
     return writeNetworks(userId, [change]);
   });
 }
 
-export async function recordWifiListError(userId: string, mac: string, message: string) {
+/** A malformed `wifi_pk` or `wifi_list` on register, recorded like mergeRegisterWifiList. */
+export async function recordWifiListError(userId: string, mac: string, keyId: string, message: string, now: number) {
   await withRetry(async () => {
     const sw = await getWifiSwitch(userId, mac);
     if (!sw) return true;
+    if (!reportCounts(sw.key, keyId, now)) return true;
     return writeNetworks(userId, [
-      { switchId: sw.switchId, expectedVersion: sw.netVersion, error: `wifi_list: ${message}`.slice(0, 120) },
+      {
+        switchId: sw.switchId,
+        expectedVersion: sw.netVersion,
+        expectedStateVersion: sw.stateVersion,
+        error: `wifi_list: ${message}`.slice(0, 120),
+      },
     ]);
   });
 }
@@ -278,12 +304,13 @@ export async function wifiOnPoll(
   if (!reportCounts(key, input.apiKeyId, input.now)) return null;
   const net = input.net;
 
-  // The report.
+  // The report. The report check runs again on the state the write is guarded by.
   const movedTo = await withRetry(async () => {
     const sw = await getWifiSwitch(userId, mac);
     if (!sw) return { next: null as string | null };
+    if (!reportCounts(sw.key, input.apiKeyId, input.now)) return { next: null as string | null };
     const rows = stripFlags((await listNetRows(userId, [sw.switchId], true)).get(sw.switchId) ?? []);
-    let after = input.netError ? applyNetError(rows, input.netError, sw.netWifiList, sw.uHigh, input.now) : rows;
+    let after = input.netError ? applyNetError(rows, input.netError) : rows;
     after = recordReport(after, { net, wifi: input.wifi, now: input.now });
     const nextRow = input.wifi ? rows.find((r) => r.id === input.wifi && r.next && !r.reenter) : undefined;
     const rowsChanged = !rowsEqual(rows, after);
@@ -295,6 +322,7 @@ export async function wifiOnPoll(
       {
         switchId: sw.switchId,
         expectedVersion: sw.netVersion,
+        expectedStateVersion: sw.stateVersion,
         appliedRev: net,
         ...(input.wifi !== null ? { inUse: input.wifi } : {}),
         ...(input.netError ? { error: netErrorText(input.netError) } : {}),
@@ -313,6 +341,7 @@ export async function wifiOnPoll(
   return withRetry(async () => {
     const sw = await getWifiSwitch(userId, mac);
     if (!sw) return null;
+    if (!reportCounts(sw.key, input.apiKeyId, input.now)) return null;
     const key = settleKeyState(sw.key, input.now);
     const rows = stripFlags((await listNetRows(userId, [sw.switchId], true)).get(sw.switchId) ?? []);
     const list = pollList(rows);
@@ -324,6 +353,7 @@ export async function wifiOnPoll(
         {
           switchId: sw.switchId,
           expectedVersion: sw.netVersion,
+          expectedStateVersion: sw.stateVersion,
           rows: marked,
           ...(served !== sw.netRev ? { past: served } : {}),
         },
@@ -347,7 +377,7 @@ export type HomeOp =
   | { kind: "remove"; role: WifiRole };
 
 export type HomeOpOutcome =
-  | { ok: true; skipped?: string[]; promoted?: string[]; notMoved?: string[] }
+  | { ok: true; skipped?: string[]; inUse?: string[]; promoted?: string[]; notMoved?: string[] }
   | { ok: false; error: string; switches?: string[]; status: number };
 
 /**
@@ -400,7 +430,7 @@ export async function runHomeOp(
   return withRetry(async () => {
     const { switches, rows } = await loadHomeRows(userId, bridgeid);
     const home = homeOf(switches, rows);
-    let result: HomeResult & { skipped?: string[] };
+    let result: HomeResult & { skipped?: string[]; inUse?: string[] };
     let skipped: string[] | undefined;
     // The key state each sealed switch was checked at: the store requires it unchanged.
     const checkedState = new Map<string, number>();
@@ -437,7 +467,13 @@ export async function runHomeOp(
         : change,
     );
     if (!(await writeNetworks(userId, changes))) return false;
-    return { ok: true, skipped, promoted: result.promoted, notMoved: result.notMoved };
+    return {
+      ok: true,
+      skipped,
+      ...(op.kind === "seals" ? { inUse: result.inUse ?? [] } : {}),
+      promoted: result.promoted,
+      notMoved: result.notMoved,
+    };
   });
 }
 

@@ -188,6 +188,8 @@ export async function GET(req: Request) {
       firmware: reportedFirmware,
       otaError,
       otaDone,
+      // A guarded offer is withdrawn, not left armed (it would show "Updating to …" for good).
+      otaWithdrawn: wifiLoss && Boolean(sw.ota_offered_at),
     });
 
     // Home Wi-Fi: nothing at all for a switch without a key that does not send `net`

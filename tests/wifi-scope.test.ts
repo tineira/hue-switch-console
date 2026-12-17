@@ -211,23 +211,38 @@ describe("pin", () => {
     const tx = captured.filter((q) => q.tx !== null);
     expect(new Set(tx.map((q) => q.tx)).size).toBe(1);
     const guard = tx.find((q) => GUARD.test(q.text));
-    expect(guard?.text).toMatch(/net_u_high = case when \$\d+ then 0/);
+    const reset = /net_u_high = case when \$(\d+) then 0/.exec(guard?.text ?? "");
+    expect(reset).not.toBeNull();
+    // The key changed: the u counter resets (NEW-1).
+    expect(guard?.values[Number(reset![1]) - 1]).toBe(true);
     expect(guard?.text).toMatch(/net_version = case when \$\d+ then net_version \+ 1/);
-    // The key changed: blobs sealed to the old key are marked "re-enter the password".
-    expect(tx.some((q) => /update switch_networks[\s\S]*reenter = true[\s\S]*delivered_at is null/.test(q.text))).toBe(true);
+    // The key changed: the old identity is voided (NEW-2). Its u rows go, and every console row,
+    // delivered or not, is marked "re-enter the password".
+    const del = tx.find((q) => /delete from switch_networks/.test(q.text));
+    expect(del?.text).toMatch(/where user_id = \$1 and switch_id = \$2 and id like 'u%'/);
+    const voids = tx.find((q) => /update switch_networks/.test(q.text));
+    expect(voids?.text).toMatch(/set sealed = null, reenter = true, sent_rev = null, delivered_at = null, moved_at = null/);
+    expect(voids?.text).toMatch(/and id not like 'u%' and not reenter\s*$/);
+    expect(voids?.text).not.toMatch(/delivered_at is null|sealed is not null/);
     expect(tx.some((q) => /insert into wifi_key_pins/.test(q.text))).toBe(true);
     expect(tx.some((q) => /insert into wifi_key_events/.test(q.text))).toBe(true);
   });
 
-  it("a pin of the same key resets the counter but drops no blobs; it does not unblock without link", async () => {
+  it("a pin of the same key (Detect) keeps the counter and every row; it does not unblock without link", async () => {
     respondWithSwitch(switchRow({ wifi_blocked_at: "2026-12-08T12:00:00Z" }));
     const flow = await import("@/lib/wifi-flow");
     await flow.pinWifiKey(USER_A, MAC, PK, false);
     const tx = captured.filter((q) => q.tx !== null);
-    expect(tx.some((q) => /update switch_networks/.test(q.text))).toBe(false);
+    expect(tx.some((q) => /switch_networks/.test(q.text))).toBe(false);
     const guard = tx.find((q) => GUARD.test(q.text));
-    // wifi_blocked_at keeps its value; the pin flag is true (counter reset), key not changed.
+    // wifi_blocked_at keeps its value.
     expect(guard?.values).toContain("2026-12-08T12:00:00.000Z");
+    // NEW-1: the u counter is not reset, so a stale wifi_list can't bring back a dropped u row.
+    const reset = /net_u_high = case when \$(\d+) then 0/.exec(guard?.text ?? "");
+    expect(guard?.values[Number(reset![1]) - 1]).toBe(false);
+    // The last wifi_list is still cleared (diagnostics only), and net_version still moves.
+    const list = /net_wifi_list = case when \$(\d+) then null/.exec(guard?.text ?? "");
+    expect(guard?.values[Number(list![1]) - 1]).toBe(true);
   });
 });
 
@@ -417,26 +432,139 @@ describe("TIN-1545 guards", () => {
   });
 });
 
-describe("DELETE /api/switches/{mac}: the Blocked check is in the delete (TIN-1545)", () => {
-  it("one statement deletes only an unblocked row; nothing deleted and Blocked reads as blocked", async () => {
-    const { removeSwitch } = await import("@/lib/db");
+describe("DELETE /api/switches/{mac}: one statement reads, deletes and revokes (TIN-1545, TIN-1547 item 2)", () => {
+  function answer(result: Record<string, unknown>, after: Record<string, unknown> | null = null) {
     fake.respond = (text) =>
-      /delete from switches/.test(text)
-        ? [{ removed: 0, revoked: 0 }]
-        : /wifi_blocked_at is not null as blocked/.test(text)
-          ? [{ blocked: true }]
-          : [];
-    expect(await removeSwitch(USER_A, MAC)).toEqual({ removed: false, keyRevoked: false, blocked: true });
+      /delete from switches/.test(text) ? [result] : /wifi_blocked_at is not null as blocked/.test(text) && after ? [after] : [];
+  }
+
+  it("the statement: seen, the guarded delete and the revoke in one, read from one snapshot", async () => {
+    const { removeSwitch } = await import("@/lib/db");
+    answer({ removed: 1, revoked: 1, seen: 1, blocked: false });
+    expect(await removeSwitch(USER_A, MAC)).toEqual({ outcome: "removed", keyRevoked: true });
     const del = captured.find((q) => /delete from switches/.test(q.text));
-    expect(del?.text).toMatch(/where user_id = \$1 and mac = \$2 and wifi_blocked_at is null/);
-    expect(del?.text).toMatch(/update device_api_keys/); // the revoke is in the same statement
+    expect(del?.text).toMatch(/with seen as \(\s*select wifi_blocked_at is not null as blocked from switches\s*where user_id = \$1 and mac = \$2/);
+    expect(del?.text).toMatch(/delete from switches\s*where user_id = \$\d+ and mac = \$\d+ and wifi_blocked_at is null/);
+    expect(del?.text).toMatch(/update device_api_keys/);
+    expect(del?.text).toMatch(/\(select count\(\*\) from seen\)/);
+    // A removed row is never read again.
+    expect(captured.filter((q) => /as blocked/.test(q.text))).toHaveLength(1);
   });
 
-  it("a removed row is never read back as blocked", async () => {
+  it("not there when the statement started: 404 outcome, no second read", async () => {
     const { removeSwitch } = await import("@/lib/db");
-    fake.respond = (text) => (/delete from switches/.test(text) ? [{ removed: 1, revoked: 1 }] : []);
-    expect(await removeSwitch(USER_A, MAC)).toEqual({ removed: true, keyRevoked: true, blocked: false });
-    expect(captured.some((q) => /as blocked/.test(q.text))).toBe(false);
+    answer({ removed: 0, revoked: 0, seen: 0, blocked: false });
+    expect(await removeSwitch(USER_A, MAC)).toEqual({ outcome: "not_found", keyRevoked: false });
+    expect(captured).toHaveLength(1);
+  });
+
+  it("Blocked when the statement started, even if a Link unblocks it right after: blocked, never not_found", async () => {
+    const { removeSwitch } = await import("@/lib/db");
+    // The Link committed after the snapshot: a later read would say "not blocked", but none runs.
+    answer({ removed: 0, revoked: 0, seen: 1, blocked: true }, { blocked: false });
+    expect(await removeSwitch(USER_A, MAC)).toEqual({ outcome: "blocked", keyRevoked: false });
+    expect(captured).toHaveLength(1);
+  });
+
+  it("a double submit: the other request deleted it first, so this one answers removed (no key revoked here)", async () => {
+    const { removeSwitch } = await import("@/lib/db");
+    answer({ removed: 0, revoked: 0, seen: 1, blocked: false }, null);
+    expect(await removeSwitch(USER_A, MAC)).toEqual({ outcome: "removed", keyRevoked: false });
+  });
+
+  it("a Block that committed while the delete waited: blocked; a row there and not Blocked: busy", async () => {
+    const { removeSwitch } = await import("@/lib/db");
+    answer({ removed: 0, revoked: 0, seen: 1, blocked: false }, { blocked: true });
+    expect(await removeSwitch(USER_A, MAC)).toEqual({ outcome: "blocked", keyRevoked: false });
+    captured.length = 0;
+    answer({ removed: 0, revoked: 0, seen: 1, blocked: false }, { blocked: false });
+    expect(await removeSwitch(USER_A, MAC)).toEqual({ outcome: "busy", keyRevoked: false });
+  });
+});
+
+describe("register and poll check the report again inside each step (TIN-1547 item 3)", () => {
+  const LIST = [{ id: "u5", role: "primary" as const, next: false, ssid: "Stale" }];
+
+  /** The first `n` key reads see the usable key; every later one sees `later`. */
+  function keyReads(n: number, later: Record<string, unknown>) {
+    let reads = 0;
+    fake.respond = (text) => {
+      if (/wifi_pk_status/.test(text) && /from switches/.test(text)) return [reads++ < n ? switchRow() : switchRow(later)];
+      return [];
+    };
+  }
+
+  it("a register's wifi_list write carries the key state it read (wifi_state_version)", async () => {
+    respondWithSwitch(switchRow());
+    const flow = await import("@/lib/wifi-flow");
+    await flow.mergeRegisterWifiList(USER_A, MAC, KEY, LIST, Date.now());
+    const guard = captured.find((q) => q.tx !== null && /jsonb_to_recordset/.test(q.text) && /update switches s/.test(q.text));
+    const control = JSON.parse(String(guard?.values.find((v) => typeof v === "string" && v.includes("state_expected"))));
+    expect(control).toEqual([expect.objectContaining({ switch_id: SWITCH, expected: 7, state_expected: 4 })]);
+  });
+
+  it("a pin, a Block or a conflict seen by the step: nothing written", async () => {
+    const flow = await import("@/lib/wifi-flow");
+    for (const later of [
+      { wifi_pk_key_id: null }, // a Link pin cleared the pinned device key
+      { wifi_blocked_at: "2026-12-08T12:00:00Z" },
+      { wifi_conflict: "key" },
+    ]) {
+      captured.length = 0;
+      keyReads(0, later);
+      await flow.mergeRegisterWifiList(USER_A, MAC, KEY, LIST, Date.now());
+      await flow.recordWifiListError(USER_A, MAC, KEY, "wifi_list must be an array", Date.now());
+      expect(captured.some((q) => q.tx !== null), JSON.stringify(later)).toBe(false);
+      expect(captured.some((q) => /switch_networks/.test(q.text)), JSON.stringify(later)).toBe(false);
+    }
+  });
+
+  it("another device key of the account writes nothing either", async () => {
+    respondWithSwitch(switchRow());
+    const flow = await import("@/lib/wifi-flow");
+    await flow.mergeRegisterWifiList(USER_A, MAC, OTHER_KEY, LIST, Date.now());
+    expect(captured.some((q) => q.tx !== null)).toBe(false);
+  });
+
+  it("a key state that moved between the step's read and its write stops the write (CAS on wifi_state_version)", async () => {
+    respondWithSwitch(switchRow());
+    const flow = await import("@/lib/wifi-flow");
+    const { WifiBusyError } = await import("@/lib/wifi-db");
+    fake.stateVersion = 5;
+    await expect(flow.mergeRegisterWifiList(USER_A, MAC, KEY, LIST, Date.now())).rejects.toBeInstanceOf(WifiBusyError);
+  });
+
+  it("a poll whose key is Blocked after the route's check: no report written, no networks", async () => {
+    // The key event reads the usable key; the report and answer steps see it Blocked.
+    keyReads(1, { wifi_blocked_at: "2026-12-08T12:00:00Z" });
+    const flow = await import("@/lib/wifi-flow");
+    const out = await flow.wifiOnPoll(USER_A, MAC, "001788FFFE123456", {
+      apiKeyId: KEY,
+      net: 2,
+      wifi: "c9",
+      netError: { kind: "list" },
+      firmwareOk: true,
+      now: Date.now(),
+    });
+    expect(out).toBeNull();
+    expect(captured.some((q) => q.tx !== null)).toBe(false);
+    expect(captured.some((q) => /switch_networks/.test(q.text))).toBe(false);
+  });
+
+  it("the poll's report write carries the key state it read", async () => {
+    respondWithSwitch(switchRow());
+    const flow = await import("@/lib/wifi-flow");
+    await flow.wifiOnPoll(USER_A, MAC, "001788FFFE123456", {
+      apiKeyId: KEY,
+      net: 2,
+      wifi: "u1",
+      netError: null,
+      firmwareOk: true,
+      now: Date.now(),
+    });
+    const guard = captured.find((q) => q.tx !== null && /jsonb_to_recordset/.test(q.text) && /update switches s/.test(q.text));
+    const control = JSON.parse(String(guard?.values.find((v) => typeof v === "string" && v.includes("state_expected"))));
+    expect(control[0]).toMatchObject({ applied_rev: 2, state_expected: 4 });
   });
 });
 

@@ -10,6 +10,7 @@ import {
   changeDone,
   finishChange,
   homeView,
+  inUseDropped,
   isSealed,
   isWifiPk,
   keyFingerprint,
@@ -152,11 +153,43 @@ describe("list replace with u and console ids", () => {
   it("a u id above the recorded counter replaces that role's current row, never the console next", () => {
     const out = mergeWifiList(base, 2, [
       { id: "u5", role: "primary", next: false, ssid: "New" },
+      { id: "c4", role: "primary", next: true, ssid: "Casa" },
       { id: "u2", role: "backup", next: false, ssid: "Phone" },
     ], T0);
     expect(out.uHigh).toBe(5);
     expect(out.rows.map((r) => r.id).sort()).toEqual(["c4", "u2", "u5"]);
     expect(out.rows.find((r) => r.id === "c4")).toEqual(base[1]);
+    expect(out.bump).toBe(false);
+  });
+
+  it("a USB write that erased a delivered console next un-delivers it, keeps its blob and bumps (TIN-1532 item 1)", () => {
+    const sent = [
+      row({ id: "u1", role: "primary" }),
+      row({ id: "c4", role: "primary", next: true, sealed: SEALED, sentRev: 3, deliveredAt: AT, movedAt: AT }),
+      row({ id: "c6", role: "secondary", next: true, sealed: SEALED2, sentRev: 3, deliveredAt: AT }),
+    ];
+    // Setup wrote a new primary (Improv): the board's list now has u5 and c6 only.
+    const out = mergeWifiList(sent, 1, [
+      { id: "u5", role: "primary", next: false, ssid: "New" },
+      { id: "c6", role: "secondary", next: true, ssid: "Casa" },
+    ], T0);
+    expect(out.bump).toBe(true);
+    expect(out.rows.find((r) => r.id === "c4")).toEqual({ ...sent[1], sentRev: null, deliveredAt: null, movedAt: null });
+    // The change still carried by the list is untouched.
+    expect(out.rows.find((r) => r.id === "c6")).toEqual(sent[2]);
+    // A promotion no longer counts this switch as holding c4.
+    const h: HomeSwitch[] = [{ switchId: "s1", mac: "aaaaaaaaaaa1", netInUse: "u5", rows: out.rows }];
+    expect(changeDone(h, "c4")).toBe(false);
+  });
+
+  it("a list that still carries every delivered change changes nothing on them; undelivered or re-enter rows are not touched", () => {
+    const rows = [
+      row({ id: "c4", role: "primary", next: true, sealed: SEALED, sentRev: 3, deliveredAt: AT }),
+      row({ id: "c6", role: "secondary", next: true, sealed: SEALED2, sentRev: null, deliveredAt: null }),
+      row({ id: "c7", role: "secondary", reenter: true, deliveredAt: null }),
+    ];
+    const out = mergeWifiList(rows, 0, [{ id: "c4", role: "primary", next: true, ssid: "Casa" }], T0);
+    expect(out).toEqual({ rows, uHigh: 0, bump: false });
   });
 
   it("a u id at or below the recorded counter with no row is ignored (no resurrection)", () => {
@@ -184,48 +217,39 @@ describe("net_error", () => {
   ];
 
   it("open:<id> drops only the named item and marks it re-enter", () => {
-    const out = applyNetError(rows, { kind: "open", id: "c4" }, null, 0, T0);
+    const out = applyNetError(rows, { kind: "open", id: "c4" });
     expect(out.find((r) => r.id === "c4")).toMatchObject({ reenter: true, sealed: null });
     expect(out.filter((r) => r.reenter).map((r) => r.id)).toEqual(["c4"]);
     expect(out.find((r) => r.id === "c6")).toEqual(rows[3]);
   });
 
   it("missing:<id> drops only the named item, even without a blob", () => {
-    const out = applyNetError(rows, { kind: "missing", id: "c5" }, null, 0, T0);
+    const out = applyNetError(rows, { kind: "missing", id: "c5" });
     expect(out.filter((r) => r.reenter).map((r) => r.id)).toEqual(["c5"]);
     expect(out.find((r) => r.id === "c4")).toEqual(rows[1]);
   });
 
-  it("list drops undelivered blobs only, keeps console rows, and rebuilds the u rows", () => {
-    const out = applyNetError(
-      rows,
-      { kind: "list" },
-      [
-        { id: "u7", role: "primary", next: false, ssid: "Usb" },
-        { id: "u2", role: "secondary", next: false, ssid: "Casa" },
-      ],
-      2,
-      T0,
-    );
+  it("list drops undelivered blobs only and keeps every other row, u rows included", () => {
+    const out = applyNetError(rows, { kind: "list" });
     expect(out.find((r) => r.id === "c4")?.reenter).toBe(true);
+    expect(out.filter((r) => r.reenter).map((r) => r.id)).toEqual(["c4"]);
     expect(out.find((r) => r.id === "c6")).toEqual(rows[3]);
-    expect(pollList(out)?.map((i) => i.id)).toEqual(["u7", "u2", "c6", "c5"]);
-    expect(new Set(out.map((r) => r.id)).size).toBe(out.length);
+    expect(pollList(out)?.map((i) => i.id)).toEqual(["u1", "u2", "c6", "c5"]);
   });
 
-  it("list never adds back a u id the console dropped (at or below the recorded counter)", () => {
-    const promoted = [row({ id: "c4", role: "primary" })];
-    const out = applyNetError(promoted, { kind: "list" }, [{ id: "u1", role: "primary", next: false, ssid: "Old" }], 1, T0);
-    expect(out.map((r) => r.id)).toEqual(["c4"]);
+  it("list after a promotion keeps the console's current rows: no rebuild from a stale wifi_list (TIN-1532 item 11)", () => {
+    // c4 was promoted on this switch; its last wifi_list (before the promotion) still named u1.
+    const promoted = [row({ id: "c4", role: "primary" }), row({ id: "c5", role: "backup", ssid: "Phone" })];
+    expect(applyNetError(promoted, { kind: "list" })).toEqual(promoted);
   });
 
   it("an unknown value changes nothing", () => {
-    expect(applyNetError(rows, { kind: "unknown", text: "x" }, null, 0, T0)).toEqual(rows);
+    expect(applyNetError(rows, { kind: "unknown", text: "x" })).toEqual(rows);
   });
 
   it("dropping the only primary leaves no list to send", () => {
     const only = [row({ id: "c9", role: "primary", sealed: SEALED, deliveredAt: null })];
-    expect(pollList(applyNetError(only, { kind: "open", id: "c9" }, null, 0, T0))).toBeNull();
+    expect(pollList(applyNetError(only, { kind: "open", id: "c9" }))).toBeNull();
   });
 });
 
@@ -308,7 +332,7 @@ describe("per-home promotion, cancel and finish", () => {
 
   it("seals: re-enter a dropped item; a u id cannot be sealed by the console", () => {
     const h = home();
-    h[1].rows = applyNetError(h[1].rows, { kind: "open", id: "c4" }, null, 0, T0);
+    h[1].rows = applyNetError(h[1].rows, { kind: "open", id: "c4" });
     const out = addSeals(h, "c4", new Map([["s1", SEALED], ["s2", SEALED2]]));
     expect(out.ok && out.skipped).toEqual(["aaaaaaaaaaa1"]);
     expect(out.ok && out.rows.get("s2")?.find((r) => r.id === "c4")).toMatchObject({ reenter: false, sealed: SEALED2 });
@@ -636,5 +660,172 @@ describe("Send to {n} more switches: the card count and n agree, and the seals m
     expect(missingTargets(after, "c5").targets).toEqual([]);
     // The switch on its own backup kept it: it was never sent to.
     expect(after.switches[5].networks.map((n) => n.id)).toEqual(["u1", "u2"]);
+  });
+});
+
+describe("seals over a credential a switch is on: role-aware (TIN-1547 item 1, TIN-1532 item 2)", () => {
+  const PK = "lOA59w7_o7azx_RmYCZMbnZFfvrhYtovmzI0u4XEaXM";
+
+  it("re-enter of a promoted primary on a switch on its own u1: it gets the item as current", () => {
+    // c5 was promoted on s0; s1 could not open it (re-enter) and is still on u1.
+    const h: HomeSwitch[] = [
+      { switchId: "s0", mac: "aaaaaaaaaaa0", netInUse: "c5", rows: [row({ id: "c5", role: "primary", ssid: "Casa 2" })] },
+      {
+        switchId: "s1",
+        mac: "aaaaaaaaaaa1",
+        netInUse: "u1",
+        rows: [row({ id: "u1", role: "primary" }), row({ id: "c5", role: "primary", next: true, ssid: "Casa 2", reenter: true, deliveredAt: null })],
+      },
+    ];
+    const out = addSeals(h, "c5", new Map([["s1", SEALED]]));
+    expect(out.ok && out.inUse).toEqual([]);
+    expect(out.ok && out.rows.get("s1")).toEqual([
+      expect.objectContaining({ id: "c5", role: "primary", next: false, ssid: "Casa 2", sealed: SEALED, reenter: false }),
+    ]);
+  });
+
+  it("the template is the item the switches hold, not a re-enter mark of it", () => {
+    // The re-enter mark comes first and still says next: the promoted row must win.
+    const h: HomeSwitch[] = [
+      { switchId: "s1", mac: "aaaaaaaaaaa1", netInUse: null, rows: [row({ id: "c5", role: "primary", next: true, reenter: true, deliveredAt: null })] },
+      { switchId: "s0", mac: "aaaaaaaaaaa0", netInUse: null, rows: [row({ id: "c5", role: "primary" })] },
+    ];
+    const out = addSeals(h, "c5", new Map([["s1", SEALED]]));
+    expect(out.ok && out.rows.get("s1")?.[0]).toMatchObject({ id: "c5", next: false, reenter: false });
+  });
+
+  it("a backup re-seal over the backup a switch is on: that switch is left out (in_use), the others are stored", () => {
+    const h: HomeSwitch[] = [
+      { switchId: "s0", mac: "aaaaaaaaaaa0", netInUse: "c1", rows: [row({ id: "c1", role: "primary" }), row({ id: "c5", role: "backup", ssid: "Phone" })] },
+      { switchId: "s1", mac: "aaaaaaaaaaa1", netInUse: "u2", rows: [row({ id: "c1", role: "primary" }), row({ id: "u2", role: "backup", ssid: "Hotspot" })] },
+      { switchId: "s2", mac: "aaaaaaaaaaa2", netInUse: "c1", rows: [row({ id: "c1", role: "primary" }), row({ id: "u3", role: "backup", ssid: "Hotspot" })] },
+    ];
+    const out = addSeals(h, "c5", new Map([["s1", SEALED], ["s2", SEALED2]]));
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.inUse).toEqual(["aaaaaaaaaaa1"]);
+    expect(out.skipped).toEqual(["aaaaaaaaaaa1"]);
+    expect(out.rows.get("s1")).toEqual(h[1].rows);
+    expect(out.rows.get("s2")?.map((r) => r.id).sort()).toEqual(["c1", "c5"]);
+    // The view of that write: the switch left out keeps its own backup.
+    const view = homeView(
+      "001788FFFE123456",
+      h.map((sw) => ({
+        switchId: sw.switchId,
+        mac: sw.mac,
+        label: null,
+        product: "simple",
+        firmware: "0.9.0",
+        key: { ...EMPTY_KEY_STATE, wifiPk: PK, status: "confirmed" as const },
+        netInUse: sw.netInUse,
+        netInUseSince: null,
+        rows: (out.rows.get(sw.switchId) ?? sw.rows).map(({ sealed, ...r }) => ({ ...r, hasSealed: sealed !== null })),
+      })),
+      T0,
+    );
+    expect(view.switches[1].networks.map((n) => n.id)).toEqual(["c1", "u2"]);
+  });
+
+  it("the only row of a role a switch is on is protected; a same-role replacement is not", () => {
+    const sw: HomeSwitch = { switchId: "s0", mac: "aaaaaaaaaaa0", netInUse: "u1", rows: [row({ id: "u1", role: "secondary" })] };
+    expect(inUseDropped([sw], new Map([["s0", []]]))).toEqual(["aaaaaaaaaaa0"]);
+    expect(inUseDropped([sw], new Map([["s0", [row({ id: "c9", role: "secondary" })]]]))).toEqual([]);
+    expect(inUseDropped([sw], new Map([["s0", [row({ id: "c9", role: "primary" })]]]))).toEqual(["aaaaaaaaaaa0"]);
+    // A re-enter row of the role is not a replacement.
+    expect(inUseDropped([sw], new Map([["s0", [row({ id: "c9", role: "secondary", reenter: true })]]]))).toEqual(["aaaaaaaaaaa0"]);
+    // The backup is always protected, even with another backup listed.
+    const onBackup: HomeSwitch = { switchId: "s0", mac: "aaaaaaaaaaa0", netInUse: "u2", rows: [row({ id: "u2", role: "backup" })] };
+    expect(inUseDropped([onBackup], new Map([["s0", [row({ id: "c9", role: "backup" })]]]))).toEqual(["aaaaaaaaaaa0"]);
+  });
+
+  it("net_in_use naming a voided (re-enter) row or no row at all does not hold anything back (after a pin of a new key)", () => {
+    // NEW-2: the pin voided c3 and deleted u1; net_in_use keeps the old id until the next poll.
+    const voided: HomeSwitch = { switchId: "s0", mac: "aaaaaaaaaaa0", netInUse: "c3", rows: [row({ id: "c3", role: "secondary", reenter: true, deliveredAt: null })] };
+    expect(removeRole([voided], "secondary")).toMatchObject({ ok: true });
+    const gone: HomeSwitch = { switchId: "s0", mac: "aaaaaaaaaaa0", netInUse: "u1", rows: [row({ id: "c3", role: "secondary", reenter: true, deliveredAt: null })] };
+    expect(removeRole([gone], "secondary")).toMatchObject({ ok: true });
+    const out = addSeals([voided], "c3", new Map([["s0", SEALED]]));
+    expect(out.ok && out.inUse).toEqual([]);
+  });
+
+  it("remove and Replace backup keep refusing the whole request", () => {
+    const h = home();
+    h[0].rows.push(row({ id: "c8", role: "secondary", ssid: "Up" }));
+    h[0].netInUse = "c8";
+    expect(removeRole(h, "secondary")).toEqual({ ok: false, error: "network_in_use", switches: ["aaaaaaaaaaa1"] });
+  });
+});
+
+describe("the role's newest item counts re-enter rows and skips Blocked-only items (TIN-1549)", () => {
+  function view(rowsBySwitch: NetRow[][], blocked: number[] = []) {
+    return homeView(
+      "001788FFFE123456",
+      rowsBySwitch.map((rows, i) => ({
+        switchId: `s${i}`,
+        mac: `aaaaaaaaaaa${i}`,
+        label: null,
+        product: "simple",
+        firmware: "0.9.0",
+        key: { ...EMPTY_KEY_STATE, blockedAt: blocked.includes(i) ? AT : null },
+        netInUse: null,
+        netInUseSince: null,
+        rows: rows.map(({ sealed, ...r }) => ({ ...r, hasSealed: sealed !== null })),
+      })),
+      T0,
+    );
+  }
+
+  it("Replace backup c3 → c7 with the same SSID, s2 skipped, s0 and s1 re-enter c7: s2's c3 is not received", () => {
+    const c3 = row({ id: "c3", role: "backup", ssid: "Phone" });
+    const c7 = row({ id: "c7", role: "backup", ssid: "Phone", reenter: true, deliveredAt: null });
+    const v = view([[{ ...c7 }], [{ ...c7 }], [c3]]);
+    expect(v.roles.backup.current).toEqual([]);
+    expect(roleItem(v, "backup")).toEqual({ id: "c7", role: "backup", ssid: "Phone" });
+    // So "Send to more switches" never offers the older c3 (addSeals would swap c7 for it).
+    expect(missingTargets(v, "c3").item).toBeNull();
+  });
+
+  it("a newer item only on a Blocked switch that never got it does not hide the role's network", () => {
+    const c3 = row({ id: "c3", role: "backup", ssid: "Phone" });
+    const v = view([[c3], [{ ...c3 }], [row({ id: "c7", role: "backup", ssid: "Phone 2", deliveredAt: null, sealed: SEALED })]], [2]);
+    expect(v.roles.backup.current).toEqual([{ ssid: "Phone", switches: 2, delivered: 2 }]);
+    expect(roleItem(v, "backup")).toEqual({ id: "c3", role: "backup", ssid: "Phone" });
+  });
+
+  it("a Blocked switch that did receive the newer item still makes it the newest", () => {
+    const c3 = row({ id: "c3", role: "backup", ssid: "Phone" });
+    const v = view([[c3], [row({ id: "c7", role: "backup", ssid: "Phone 2" })]], [1]);
+    expect(v.roles.backup.current).toEqual([{ ssid: "Phone 2", switches: 1, delivered: 1 }]);
+  });
+
+  it("re-enter entries carry next, so a re-enter mark of a prepared change is not a current item", () => {
+    const v = view([[row({ id: "c3", role: "primary" }), row({ id: "c9", role: "primary", next: true, reenter: true, deliveredAt: null })]]);
+    expect(v.switches[0].reenter).toEqual([{ id: "c9", role: "primary", next: true, ssid: "Casa" }]);
+    expect(roleItem(v, "primary")?.id).toBe("c3");
+  });
+});
+
+describe("a pin and the board's identity (NEW-1, NEW-2)", () => {
+  it("HUECLR, a new SSID, Link, register: u1 is the new SSID and the list is sendable (no `list` error)", () => {
+    // Before: the old identity's u1 ("Old"), a delivered console backup, counter at 1.
+    // The pin of the new key (writePin, tests/wifi-scope.test.ts) deletes u1, marks c3 re-enter and
+    // resets the counter to 0. The board, cleared, starts its ids again at u1.
+    const voided = [row({ id: "c3", role: "backup", ssid: "Phone", reenter: true, deliveredAt: null })];
+    const merged = mergeWifiList(voided, 0, [{ id: "u1", role: "primary", next: false, ssid: "New" }], T0);
+    expect(merged.rows.find((r) => r.id === "u1")).toMatchObject({ ssid: "New", reenter: false });
+    expect(pollList(merged.rows)).toEqual([{ id: "u1", role: "primary", next: false, ssid: "New" }]);
+  });
+
+  it("without the reset (the old code kept u1 and its counter) the new u1 would be ignored", () => {
+    const stale = [row({ id: "u1", role: "primary", ssid: "Old" })];
+    const merged = mergeWifiList(stale, 1, [{ id: "u1", role: "primary", next: false, ssid: "New" }], T0);
+    expect(merged.rows.find((r) => r.id === "u1")?.ssid).toBe("Old");
+  });
+
+  it("a same-key pin keeps the counter, so a stale wifi_list can't bring back a u row the console dropped", () => {
+    // c4 was promoted over u1 (counter 1). A register still carrying u1 arrives after a Detect pin.
+    const promoted = [row({ id: "c4", role: "primary" })];
+    const merged = mergeWifiList(promoted, 1, [{ id: "u1", role: "primary", next: false, ssid: "Old" }], T0);
+    expect(merged.rows.map((r) => r.id)).toEqual(["c4"]);
   });
 });

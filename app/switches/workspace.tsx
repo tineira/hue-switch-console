@@ -46,10 +46,10 @@ import {
   otaErrorText,
   otaRetryText,
   otaStatus,
-  wifiDowngradeBlocked,
-  wifiDowngradeText,
+  otaWifiBlockText,
   type OtaStatus,
 } from "@/lib/ota";
+import { holdsWifiKey } from "@/lib/wifi-home";
 import { UpdateNotes } from "@/app/update-notes";
 import {
   BackupBanner,
@@ -822,17 +822,14 @@ export function SwitchesWorkspace({
   // Why Update or Downgrade is not offered: the release is below the home Wi-Fi feature version
   // and the switch runs it or holds networks. The server refuses it too (`wifi_downgrade_blocked`).
   function wifiBlockFor(item: WorkspaceSwitch): string | null {
-    const status = otaFor(item);
-    if (status !== "ahead" && status !== "behind") return null;
-    const wifi = wifiFor(item);
-    const hasWifiKey = wifi ? wifi.key !== "none" || Boolean(wifi.wifi_pk) : false;
-    const latest = latestFor(item);
-    return wifiDowngradeBlocked(
-      { product: item.product, firmware: syncFor(item).firmware, hasWifiKey },
-      latest,
-    )
-      ? wifiDowngradeText(item.product, latest)
-      : null;
+    return otaWifiBlockText({
+      product: item.product,
+      firmware: syncFor(item).firmware,
+      status: otaFor(item),
+      // The server's rule: a held or pending key (a missing summary counts as none here).
+      hasWifiKey: holdsWifiKey(wifiFor(item)),
+      latest: latestFor(item),
+    });
   }
 
   async function otaRequest(key: string, url: string, method: "POST" | "DELETE", failed: string) {

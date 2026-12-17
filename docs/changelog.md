@@ -10,6 +10,17 @@ What changed in the console, the Round switch, and the Simple switch. Newest fir
 
 The console has no version number. Each heading is the day the change went live.
 
+### 2026-12-17
+
+- **Changes to your switches can only come from the console's own pages.** Every request that changes something with your sign-in (adding a network, Block, removing a switch, a new API key) must now come from a console page. A page on another site, or on a sibling address of the console, can no longer send one with your sign-in.
+- **Sending a network no longer cuts a switch off the network it is on.** **Send to {n} more switches** and **re-enter the password** may replace a primary or secondary network a switch is on (the switch keeps the old one until it joins the new one), but never the backup it is on, or its only network of that kind: that switch is left out and listed, and the others get the network.
+- **A switch you set up again from scratch starts clean.** After **Erase settings** and Setup give a switch a new Wi-Fi key, the console forgets the networks the switch had before: networks the console sent are marked to re-enter the password, and the networks you set over USB come back from the switch. Before, the switch could get stuck refusing every network list.
+- **A change you prepared reaches a switch again after Setup overwrote it.** When Setup writes a new Wi-Fi network over USB while a password change is prepared, the console sends the change to that switch again, and doesn't count it as received until it is.
+- **Wi-Fi networks counts the right network.** When every switch that has the newest network must re-enter its password, a switch left on an older one no longer counts as having it, and a network that only a blocked switch was given no longer hides the network the others use.
+- **An update that can't be delivered stops showing as on its way.** When the console holds back an update because the switch would lose its home networks, the offer is withdrawn, so **Switches** no longer shows "Updating to …" for it.
+- **Removing a switch twice, or while it is being blocked, answers correctly.** A second click removes nothing and reports success, a switch blocked at the same moment says it is blocked, and the console never says a switch that was there doesn't exist.
+- **Setup says when Erase settings did not finish.** If the board could not erase all of its saved data, Setup says so and asks you to run **Erase settings** again.
+
 ### 2026-12-08
 
 - **Send a home network to the switches that don't have it yet.** On **Wi-Fi networks**, a network card shows **Send to {n} more switches** when some switches that can use home networks don't have it, for example a switch that got its home Wi-Fi key after the network was added. You type the network's password twice; the browser seals it for those switches only, and the switches that have it already are not touched. The console can't check that it is the same password the other switches use. Switches that can't get it from here (older firmware, a Wi-Fi key that isn't confirmed, or on another network of that kind right now) are listed under the card with the reason.

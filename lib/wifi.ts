@@ -5,7 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { compareVersions } from "@/lib/web-setup/devices";
-import { newestConsoleId } from "@/lib/wifi-home";
+import { roleNewestId } from "@/lib/wifi-home";
 
 export const SIMPLE_WIFI_MIN_FIRMWARE = "0.9.0";
 export const ROUND_WIFI_MIN_FIRMWARE = "0.11.0";
@@ -397,7 +397,8 @@ export function settleKeyState(state: KeyState, now: number): KeyState {
  * conflict and Blocked end. A pin of the key already held (Detect) keeps the pinned device key,
  * so the switch's reports keep counting. A pin of another key, or any pin from Link to console
  * (which gives the board a new device key next), clears it; the first register that carries the
- * pinned key sets it again.
+ * pinned key sets it again. So Detect does not repair a `keyId` that points at a device key
+ * rotated outside Setup; only Link to console does.
  */
 export function pinKey(state: KeyState, pin: string, link = false): KeyState {
   return {
@@ -527,12 +528,10 @@ export function shouldSendNetworks(input: {
   return input.net !== null && input.usable && input.hasList && input.netRev > 0 && input.net !== input.netRev;
 }
 
-/** The largest `net` parseNet reads (9 digits). The console never serves or stores more. */
-export const NET_MAX = 999_999_999;
 /**
  * The highest revision the console moves past a switch's `net` to. It leaves 99,999,999 list
- * bumps below NET_MAX, so a `net` reported by a device key can never push the revision to a value
- * the switch would echo back unreadable.
+ * bumps below 999,999,999 (the largest `net` parseNet reads: 9 digits), so a `net` reported by a
+ * device key can never push the revision to a value the switch would echo back unreadable.
  */
 export const NET_PAST_MAX = 900_000_000;
 
@@ -580,22 +579,38 @@ export function uCounter(id: string): number | null {
 }
 
 /**
- * Register's `wifi_list` (invariants 7 and 9, P2-1). Only `u` ids are read.
+ * Register's `wifi_list` (invariants 7 and 9, P2-1). Only `u` ids are read, plus one check on the
+ * console's delivered changes.
  * - A `u` row the list no longer carries is deleted (a USB write removed or replaced it).
  * - A current `u` item creates a row only when its counter is above the highest one recorded
  *   (`uHigh`, dropped rows included), so a promotion or removal is never undone. It replaces
  *   that switch's current row of its role (invariant 9: a USB write wins).
- * - Console `next` rows are never touched; no console row is edited.
+ * - A console `next` row marked delivered that the list no longer carries was erased by a USB
+ *   write (Setup rewrites the board's whole list): it is delivered again. Its delivery marks go,
+ *   it keeps its blob, and `bump` says the list must be sent again. Without this a promotion
+ *   would count the switch as holding the change and drop the blob it still needs.
+ * - No other console row is edited.
  */
 export function mergeWifiList(
   rows: NetRow[],
   uHigh: number,
   list: WifiItem[],
   now: number,
-): { rows: NetRow[]; uHigh: number } {
+): { rows: NetRow[]; uHigh: number; bump: boolean } {
   const at = new Date(now).toISOString();
   const reported = new Set(list.filter((item) => isBoardId(item.id)).map((item) => item.id));
-  let out = rows.filter((row) => !isBoardId(row.id) || reported.has(row.id));
+  const carried = new Set(list.map((item) => item.id));
+  let bump = false;
+  let out = rows
+    .filter((row) => !isBoardId(row.id) || reported.has(row.id))
+    .map((row) => {
+      // A blob-less row is never sent again: nothing to deliver (a next row keeps its blob until
+      // promotion, so this does not happen today).
+      if (isBoardId(row.id) || row.reenter || !row.next || !row.deliveredAt || !row.sealed) return row;
+      if (carried.has(row.id)) return row;
+      bump = true;
+      return { ...row, sentRev: null, deliveredAt: null, movedAt: null };
+    });
   let high = uHigh;
   const fresh = list
     .filter((item) => !item.next && (uCounter(item.id) ?? 0) > uHigh)
@@ -616,24 +631,17 @@ export function mergeWifiList(
       reenter: false,
     });
   }
-  return { rows: out, uHigh: high };
+  return { rows: out, uHigh: high, bump };
 }
 
 /**
  * `net_error` (invariant 9). open:<id> / missing:<id>: only the named item is dropped and marked
  * "re-enter the password" (the switch could not open it, or does not hold it). list: every
- * undelivered item with a blob is dropped the same way, and the switch's `u` rows are rebuilt
- * from its last `wifi_list`: one row per id, and a `u` id at or below the recorded counter that
- * the console already dropped is not added back. Delivered items, blobs included, and console
- * rows are kept. An unknown value changes nothing.
+ * undelivered item with a blob is dropped the same way. Delivered items, blobs included, console
+ * rows and `u` rows are kept: the board's own (`u`) rows follow register's `wifi_list` only
+ * (mergeWifiList). An unknown value changes nothing.
  */
-export function applyNetError(
-  rows: NetRow[],
-  error: NetError,
-  lastList: WifiItem[] | null,
-  uHigh: number,
-  now: number,
-): NetRow[] {
+export function applyNetError(rows: NetRow[], error: NetError): NetRow[] {
   if (error.kind === "unknown") return rows;
   const drop = (row: NetRow): NetRow => ({
     ...row,
@@ -646,31 +654,7 @@ export function applyNetError(
   if (error.kind !== "list") {
     return rows.map((row) => (!row.reenter && row.id === error.id ? drop(row) : row));
   }
-  let out = rows.map((row) => (!row.reenter && row.sealed !== null && !row.deliveredAt ? drop(row) : row));
-  if (!lastList) return out;
-  const at = new Date(now).toISOString();
-  const listed = new Map(lastList.filter((item) => isBoardId(item.id)).map((item) => [item.id, item]));
-  // u rows the board no longer reports go; the ones it reports stay as they are.
-  out = out.filter((row) => !isBoardId(row.id) || row.reenter || listed.has(row.id));
-  for (const item of listed.values()) {
-    if (out.some((row) => row.id === item.id && !row.reenter)) continue;
-    if ((uCounter(item.id) ?? 0) <= uHigh) continue; // dropped by the console: never back
-    out = out.filter(
-      (row) => row.id !== item.id && (row.reenter || !(row.role === item.role && row.next === item.next)),
-    );
-    out.push({
-      id: item.id,
-      role: item.role,
-      next: item.next,
-      ssid: item.ssid,
-      sealed: null,
-      sentRev: null,
-      deliveredAt: at,
-      movedAt: null,
-      reenter: false,
-    });
-  }
-  return out;
+  return rows.map((row) => (!row.reenter && row.sealed !== null && !row.deliveredAt ? drop(row) : row));
 }
 
 // ---------------------------------------------------------------- a home (the switches on one Bridge)
@@ -771,16 +755,41 @@ export function finishChange(home: HomeSwitch[], role: WifiRole): HomeResult {
   };
 }
 
+/**
+ * The switches (MACs) a change would leave without the credential they report in `wifi`
+ * (contract §6, invariant I1). A switch is listed when its in-use row is gone from `after` and
+ * either that row is the backup, or `after` gives the switch no other row of the same role. A
+ * `primary` or `secondary` replaced by another row of its role is not listed: the firmware keeps
+ * the dropped credential until it joins the listed one (device-api.md, firmware invariant 5).
+ *
+ * A switch whose `wifi` names no row, or a row marked "re-enter the password", is not listed:
+ * the board does not hold that credential (it could not open it, never received it, or the key
+ * it was sealed to was replaced by a pin; `net_in_use` keeps the old id until the next poll).
+ */
+export function inUseDropped(home: HomeSwitch[], after: Map<string, NetRow[]>): string[] {
+  const out: string[] = [];
+  for (const sw of home) {
+    if (sw.netInUse === null) continue;
+    const used = sw.rows.find((r) => r.id === sw.netInUse);
+    if (!used || used.reenter) continue;
+    const rows = (after.get(sw.switchId) ?? sw.rows).filter((r) => !r.reenter);
+    if (rows.some((r) => r.id === used.id)) continue;
+    const replaced = used.role !== "backup" && rows.some((r) => r.role === used.role);
+    if (!replaced) out.push(sw.mac);
+  }
+  return out;
+}
+
 /** Remove the secondary or the backup (current and change) from every switch. */
 export function removeRole(home: HomeSwitch[], role: WifiRole): HomeResult {
   if (role === "primary") return { ok: false, error: "primary_required" };
   const ids = new Set<string>();
   for (const sw of home) for (const r of sw.rows) if (r.role === role) ids.add(r.id);
   if (ids.size === 0) return { ok: false, error: "no_network" };
-  const inUse = home.filter((sw) => sw.netInUse !== null && ids.has(sw.netInUse)).map((sw) => sw.mac);
-  if (inUse.length > 0) return { ok: false, error: "network_in_use", switches: inUse };
   const out = cloneHome(home);
   for (const [switchId, rows] of out) out.set(switchId, rows.filter((r) => r.role !== role));
+  const inUse = inUseDropped(home, out);
+  if (inUse.length > 0) return { ok: false, error: "network_in_use", switches: inUse };
   return { ok: true, rows: out };
 }
 
@@ -801,17 +810,6 @@ export function addNetwork(
   let next = false;
   if (input.mode === "replace") {
     if (input.role !== "backup") return { ok: false, error: "use_change" };
-    // As removeRole: never drop the credential a switch reports in `wifi` (contract §6). Replace
-    // drops the current backup of each switch that gets a sealed copy.
-    const inUse = home
-      .filter(
-        (sw) =>
-          input.seals.has(sw.switchId) &&
-          sw.netInUse !== null &&
-          sw.rows.some((r) => !r.reenter && r.role === input.role && !r.next && r.id === sw.netInUse),
-      )
-      .map((sw) => sw.mac);
-    if (inUse.length > 0) return { ok: false, error: "network_in_use", switches: inUse };
   } else if (hasCurrent) {
     if (input.role === "backup") return { ok: false, error: "use_replace" };
     if (changeIdFor(home, input.role)) return { ok: false, error: "change_pending" };
@@ -826,24 +824,33 @@ export function addNetwork(
     rows.push(newRow(input.id, input.role, next, input.ssid, sealed));
     out.set(sw.switchId, rows);
   }
+  // As removeRole: never drop the credential a switch reports in `wifi` (contract §6). Replace
+  // drops the current backup of each switch that gets a sealed copy.
+  const inUse = inUseDropped(home, out);
+  if (inUse.length > 0) return { ok: false, error: "network_in_use", switches: inUse };
   return { ok: true, rows: out };
 }
 
 /**
  * New blobs for an existing network `id`: a switch that had it marked "re-enter the password", or
  * one that never had it (its key became usable later). A switch that holds it delivered is
- * skipped. Returns the macs it skipped.
+ * skipped. A switch whose new row would drop the credential it reports in `wifi` (inUseDropped:
+ * its backup, or its only row of the role) gets nothing either and is named in `inUse` (and in
+ * `skipped`); the others are stored. Returns the macs it skipped.
  */
 export function addSeals(
   home: HomeSwitch[],
   id: string,
   seals: Map<string, string>,
-): (HomeResult & { skipped?: string[] }) {
-  // A `u` credential lives only on its board: the console has no password to seal for it.
-  const template = isBoardId(id) ? undefined : home.flatMap((sw) => sw.rows).find((r) => r.id === id);
+): (HomeResult & { skipped?: string[]; inUse?: string[] }) {
+  // A `u` credential lives only on its board: the console has no password to seal for it. The
+  // role and SSID come from a row the switches hold, before a re-enter mark of the same item.
+  const all = home.flatMap((sw) => sw.rows);
+  const template = isBoardId(id) ? undefined : (all.find((r) => r.id === id && !r.reenter) ?? all.find((r) => r.id === id));
   if (!template) return { ok: false, error: "no_network" };
   const out = cloneHome(home);
   const skipped: string[] = [];
+  const inUse: string[] = [];
   for (const sw of home) {
     const sealed = seals.get(sw.switchId);
     if (!sealed) continue;
@@ -856,9 +863,14 @@ export function addSeals(
     if (!template.next) rows = rows.filter((r) => !(r.role === template.role && !r.next && !r.reenter));
     else rows = rows.filter((r) => !(r.role === template.role && r.next && !r.reenter));
     rows.push(newRow(id, template.role, template.next, template.ssid, sealed));
+    if (inUseDropped([sw], new Map([[sw.switchId, rows]])).length > 0) {
+      inUse.push(sw.mac);
+      skipped.push(sw.mac);
+      continue;
+    }
     out.set(sw.switchId, rows);
   }
-  return { ok: true, rows: out, skipped };
+  return { ok: true, rows: out, skipped, inUse };
 }
 
 // ---------------------------------------------------------------- what the owner sees
@@ -898,14 +910,21 @@ export function homeView(bridgeid: string, switches: HomeViewSwitch[], now: numb
   const roles = {} as Record<WifiRole, RoleView>;
   for (const role of WIFI_ROLES) {
     // The role's current network is its newest console item (a Replace or a Finish leaves older
-    // rows on the switches it skipped). Only switches that hold that item count; a switch that
-    // holds just an older one, or a board's own (`u`) row, is neither received nor waiting. Without
-    // a console item (boards set over USB) the current networks group by SSID.
+    // rows on the switches it skipped), re-enter rows included, and not one that only Blocked
+    // switches that never got it hold (roleNewestId). Only switches that hold that item count; a
+    // switch that holds just an older one, or a board's own (`u`) row, is neither received nor
+    // waiting. Without a console item (boards set over USB) the current networks group by SSID.
     const current = switches.map((sw) => ({
       sw,
       rows: sw.rows.filter((r) => !r.reenter && r.role === role && !r.next),
     }));
-    const newest = newestConsoleId(current.flatMap((c) => c.rows.map((r) => r.id)));
+    const newest = roleNewestId(
+      switches.map((sw) => ({
+        blocked: sw.key.blockedAt !== null,
+        rows: sw.rows.map((r) => ({ ...r, delivered: r.deliveredAt !== null })),
+      })),
+      role,
+    );
     const bySsid = new Map<string, { switches: number; delivered: number }>();
     for (const { sw, rows } of current) {
       // One count per switch and network: it has it delivered when any of its rows for it is.
@@ -970,7 +989,7 @@ export function homeView(bridgeid: string, switches: HomeViewSwitch[], now: numb
           ssid: r.ssid,
           delivered: r.deliveredAt !== null,
         })),
-        reenter: sw.rows.filter((r) => r.reenter).map((r) => ({ id: r.id, role: r.role, ssid: r.ssid })),
+        reenter: sw.rows.filter((r) => r.reenter).map((r) => ({ id: r.id, role: r.role, next: r.next, ssid: r.ssid })),
       };
     }),
   };

@@ -26,6 +26,7 @@ const world = vi.hoisted(() => ({
   wifi: null as unknown,
   latest: { simple: "", round: "" } as Record<string, string>,
   offers: [] as { ids: string[]; on: boolean }[],
+  polls: [] as Record<string, unknown>[],
 }));
 
 vi.mock("@/lib/env", () => ({ isDbConfigured: () => true }));
@@ -63,13 +64,16 @@ vi.mock("@/lib/db", () => ({
   persistPageGroupAndDim: async () => false,
   incrementSwitchRev: async () => 1,
   bumpSwitchRevPast: async () => 1,
-  recordConfigPoll: async () => {},
+  recordConfigPoll: async (input: Record<string, unknown>) => {
+    world.polls.push(input);
+  },
 }));
 
 import { GET as poll } from "@/app/api/device/config/route";
 import { POST as offerBridge } from "@/app/api/bridges/[bridgeid]/ota/route";
 import { POST as offerOne } from "@/app/api/switches/[mac]/ota/route";
-import { wifiDowngradeBlocked, WIFI_DOWNGRADE_BLOCKED } from "@/lib/ota";
+import { otaWifiBlockText, wifiDowngradeBlocked, WIFI_DOWNGRADE_BLOCKED } from "@/lib/ota";
+import { holdsWifiKey } from "@/lib/wifi-home";
 
 function sw(product: "simple" | "round", firmware: string | null, extra: Partial<Sw> = {}): Sw {
   return {
@@ -100,6 +104,7 @@ beforeEach(() => {
   world.wifi = wifiRow({});
   world.latest = { simple: "", round: "" };
   world.offers = [];
+  world.polls = [];
 });
 
 describe("wifiDowngradeBlocked", () => {
@@ -247,5 +252,95 @@ describe("POST /api/bridges/{bridgeid}/ota (Update all)", () => {
     });
     expect(await res.json()).toEqual({ offered: ["AA0000000004"] });
     expect(world.offers).toEqual([{ ids: ["d"], on: true }]);
+  });
+});
+
+describe("the poll withdraws an offer it will not deliver (TIN-1546 item 1)", () => {
+  const get = (firmware: string) =>
+    poll(new Request(`http://x/api/device/config?mac=${MAC}&firmware=${firmware}&rev=1`));
+
+  it("a guarded offer is withdrawn: recordConfigPoll clears ota_offered_at", async () => {
+    world.switches = [sw("simple", "0.9.0", { ota_offered_at: OFFERED })];
+    world.latest.simple = "0.8.3";
+    await get("0.9.0");
+    expect(world.polls[0]).toMatchObject({ otaWithdrawn: true, otaDone: false });
+  });
+
+  it("an offer that is delivered, or no offer at all, is not withdrawn", async () => {
+    world.switches = [sw("simple", "0.9.2", { ota_offered_at: OFFERED })];
+    world.latest.simple = "0.9.1";
+    await get("0.9.2");
+    world.switches = [sw("simple", "0.9.0")];
+    world.latest.simple = "0.8.3";
+    await get("0.9.0");
+    expect(world.polls.map((p) => p.otaWithdrawn)).toEqual([false, false]);
+  });
+
+  it("the SQL clears only ota_offered_at for a withdrawn offer, and keeps the last error", async () => {
+    const { readFileSync } = await import("node:fs");
+    const text = readFileSync(new URL("../lib/db.ts", import.meta.url), "utf8");
+    const fn = text.slice(text.indexOf("export async function recordConfigPoll"), text.indexOf("export async function setOtaOffer"));
+    expect(fn).toMatch(/ota_offered_at = case\s*when \$\{input\.otaDone\} or \$\{input\.otaWithdrawn === true\} then null/);
+    expect(fn).toMatch(/ota_error = case\s*when \$\{input\.otaDone\} then null/);
+  });
+});
+
+describe("fail-closed branches of the guard (TIN-1546 item 3)", () => {
+  const get = (firmware: string) =>
+    poll(new Request(`http://x/api/device/config?mac=${MAC}&firmware=${firmware}&rev=1`));
+
+  it("a poll with no Wi-Fi row counts as holding a key: no `ota` below the feature version", async () => {
+    world.switches = [sw("simple", "0.8.0", { ota_offered_at: OFFERED })];
+    world.latest.simple = "0.8.3";
+    world.wifi = null;
+    expect((await get("0.8.0")).status).toBe(204);
+    expect(world.polls[0]).toMatchObject({ otaWithdrawn: true });
+  });
+
+  it("a pre-release target (0.9.0-rc1) is not read as the feature version", () => {
+    expect(wifiDowngradeBlocked({ product: "simple", firmware: "0.8.0", hasWifiKey: true }, "0.9.0-rc1")).toBe(true);
+    expect(wifiDowngradeBlocked({ product: "simple", firmware: "0.9.0", hasWifiKey: false }, "0.9.0-rc1")).toBe(true);
+  });
+
+  it("a Round on 0.10.x with a key gets no 0.10.x release; without a key it does", async () => {
+    expect(wifiDowngradeBlocked({ product: "round", firmware: "0.10.4", hasWifiKey: true }, "0.10.9")).toBe(true);
+    expect(wifiDowngradeBlocked({ product: "round", firmware: "0.10.4", hasWifiKey: false }, "0.10.9")).toBe(false);
+    world.switches = [sw("round", "0.10.4", { ota_offered_at: OFFERED })];
+    world.latest.round = "0.10.9";
+    world.wifi = wifiRow({ pendingPk: "pk" });
+    const res = await get("0.10.4");
+    expect(res.status === 204 || !("ota" in (await res.json()))).toBe(true);
+  });
+});
+
+describe("the Switches page's rule (wifiBlockFor) is the server's (TIN-1546 items 2 and 3)", () => {
+  const summary = (fingerprint: string | null, pending: string | null) => ({ fingerprint, pending_fingerprint: pending });
+
+  it("holdsWifiKey: a held or a pending key counts; no summary is no key", () => {
+    expect(holdsWifiKey(summary("3f9a 0c21 77be 5d04", null))).toBe(true);
+    expect(holdsWifiKey(summary(null, "3f9a 0c21 77be 5d04"))).toBe(true);
+    expect(holdsWifiKey(summary(null, null))).toBe(false);
+    expect(holdsWifiKey(null)).toBe(false);
+    expect(holdsWifiKey(undefined)).toBe(false);
+  });
+
+  it("names the reason only for a release it would offer (behind or ahead) that the guard refuses", () => {
+    const base = { product: "simple", firmware: "0.8.0", latest: "0.8.3", hasWifiKey: holdsWifiKey(summary(null, "ab")) };
+    expect(otaWifiBlockText({ ...base, status: "behind" })).toMatch(/^Simple 0\.8\.3 is not offered over Wi-Fi/);
+    expect(otaWifiBlockText({ ...base, status: "offered" })).toBeNull();
+    expect(otaWifiBlockText({ ...base, status: "current" })).toBeNull();
+    expect(otaWifiBlockText({ ...base, status: null })).toBeNull();
+    expect(otaWifiBlockText({ ...base, status: "behind", hasWifiKey: false })).toBeNull();
+    expect(otaWifiBlockText({ product: "round", firmware: "0.11.0", latest: "0.10.9", hasWifiKey: false, status: "ahead" })).toMatch(/^Round 0\.10\.9/);
+    expect(otaWifiBlockText({ ...base, latest: "0.9.0-rc1", status: "behind" })).not.toBeNull();
+  });
+
+  it("the page and the server agree for every key state", () => {
+    // The server: wifiPk || pendingPk (a missing row fails closed, which the page can't see).
+    for (const [wifiPk, pendingPk] of [[null, null], ["pk", null], [null, "pk"], ["pk", "pk2"]] as const) {
+      const server = Boolean(wifiPk || pendingPk);
+      const page = holdsWifiKey(summary(wifiPk ? "fp" : null, pendingPk ? "fp2" : null));
+      expect(page).toBe(server);
+    }
   });
 });

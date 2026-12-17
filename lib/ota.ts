@@ -76,6 +76,28 @@ export function wifiDowngradeText(product: string, target: string): string {
   );
 }
 
+/**
+ * Why Switches does not offer Update or Downgrade (app/switches/workspace.tsx): the release is
+ * below the home Wi-Fi feature version and the switch runs it or holds a key (holdsWifiKey). Null
+ * when it is offered, or when nothing is offered anyway (`status` not `ahead` or `behind`). The
+ * server refuses the same release (`wifi_downgrade_blocked`).
+ */
+export function otaWifiBlockText(input: {
+  product: string;
+  firmware: string | null;
+  status: OtaStatus | null;
+  hasWifiKey: boolean;
+  latest: string;
+}): string | null {
+  if (input.status !== "ahead" && input.status !== "behind") return null;
+  return wifiDowngradeBlocked(
+    { product: input.product, firmware: input.firmware, hasWifiKey: input.hasWifiKey },
+    input.latest,
+  )
+    ? wifiDowngradeText(input.product, input.latest)
+    : null;
+}
+
 /** Badge for a switch against the product's current release (§3.1). `latest` "" = no release. */
 export function otaStatus(
   row: {

@@ -16,7 +16,7 @@ const world = vi.hoisted(() => ({
   key: null as unknown,
   wifi: null as unknown,
   bridgeOwned: true,
-  remove: { removed: true, keyRevoked: false, blocked: false },
+  remove: { outcome: "removed", keyRevoked: false } as { outcome: string; keyRevoked: boolean },
   pollThrows: false,
   calls: {
     merge: [] as unknown[],
@@ -24,6 +24,7 @@ const world = vi.hoisted(() => ({
     poll: [] as Record<string, unknown>[],
     homeView: 0,
     logged: 0,
+    keyIds: [] as string[],
   },
 }));
 
@@ -83,11 +84,13 @@ vi.mock("@/lib/wifi-db", () => ({
 }));
 vi.mock("@/lib/wifi-flow", () => ({
   applyDeviceKeyEvent: async () => world.key,
-  mergeRegisterWifiList: async (_u: string, _m: string, list: unknown) => {
+  mergeRegisterWifiList: async (_u: string, _m: string, keyId: string, list: unknown) => {
     world.calls.merge.push(list);
+    world.calls.keyIds.push(keyId);
   },
-  recordWifiListError: async (_u: string, _m: string, message: string) => {
+  recordWifiListError: async (_u: string, _m: string, keyId: string, message: string) => {
     world.calls.listError.push(message);
+    world.calls.keyIds.push(keyId);
   },
   wifiOnPoll: async (_u: string, _m: string, _b: string, input: Record<string, unknown>) => {
     world.calls.poll.push(input);
@@ -113,9 +116,9 @@ beforeEach(() => {
   world.key = usableKey;
   world.wifi = { key: usableKey };
   world.bridgeOwned = true;
-  world.remove = { removed: true, keyRevoked: false, blocked: false };
+  world.remove = { outcome: "removed", keyRevoked: false };
   world.pollThrows = false;
-  world.calls = { merge: [], listError: [], poll: [], homeView: 0, logged: 0 };
+  world.calls = { merge: [], listError: [], poll: [], homeView: 0, logged: 0, keyIds: [] };
 });
 
 function registerBody(extra: Record<string, unknown> = {}) {
@@ -166,6 +169,8 @@ describe("register: wifi_pk_error", () => {
     expect(body.wifi_pk_error).toBe("wifi_pk must be 43 base64url characters");
     expect(body.wifi_list_error).toBeUndefined();
     expect(world.calls.listError).toEqual(["wifi_pk must be 43 base64url characters"]);
+    // The step re-checks the report against the caller's device key (TIN-1547 item 3).
+    expect(world.calls.keyIds).toEqual([BOARD_KEY, BOARD_KEY]);
   });
 
   it("a well-formed wifi_pk gives no field error", async () => {
@@ -218,15 +223,22 @@ describe("DELETE /api/switches/{mac}", () => {
     });
 
   it("a Blocked switch answers 409 switch_blocked and is kept", async () => {
-    world.remove = { removed: false, keyRevoked: false, blocked: true };
+    world.remove = { outcome: "blocked", keyRevoked: false };
     const res = await call();
     expect(res.status).toBe(409);
     expect(((await res.json()) as Record<string, unknown>).error).toBe("switch_blocked");
   });
 
   it("a switch that is not there answers 404", async () => {
-    world.remove = { removed: false, keyRevoked: false, blocked: false };
+    world.remove = { outcome: "not_found", keyRevoked: false };
     expect((await call()).status).toBe(404);
+  });
+
+  it("a row that changed under the delete and is neither gone nor Blocked answers 503 busy (TIN-1547 item 2)", async () => {
+    world.remove = { outcome: "busy", keyRevoked: false };
+    const res = await call();
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as Record<string, unknown>).error).toBe("busy");
   });
 
   it("removes an unblocked switch", async () => {

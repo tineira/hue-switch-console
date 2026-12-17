@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { hueClear, huePair } from "@/lib/web-setup/huecmd";
+import { CLEAR_NVS_FAILED, hueClear, huePair } from "@/lib/web-setup/huecmd";
 import type { BytePort } from "@/lib/web-setup/serial";
 
 /** `inflight` lines arrive during the drain window. `buffered` lines are already read from USB. */
@@ -69,5 +69,15 @@ describe("Pair and Clear drain a stale HUEERR", () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(await result).toBeNull();
     expect(port.written).toEqual(["HUECLR"]);
+  });
+
+  it("HUECLR's HUEERR nvs is a failed clear, in words (TIN-1536 item 10)", async () => {
+    const port = new FakePort((line) => (line.startsWith("HUECLR") ? ["HUEERR nvs"] : []));
+    const result = hueClear(port as unknown as BytePort).then(
+      () => null,
+      (err: unknown) => err,
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(((await result) as Error).message).toBe(CLEAR_NVS_FAILED);
   });
 });

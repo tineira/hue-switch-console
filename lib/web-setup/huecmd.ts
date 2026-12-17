@@ -149,8 +149,14 @@ export async function hueClear(port: BytePort, onLog?: HueLog): Promise<void> {
   const line = await answerLine(port, "HUEOK clear", 8000, onLog);
   if (line === "HUEOK clear") return;
   if (!line) throw new Error("Timed out waiting for HUEOK clear");
+  // Simple ≥ 0.9.0 and Round ≥ 0.11.0: an NVS erase failed, so part of the data may be left.
+  if (line === "HUEERR nvs") throw new Error(CLEAR_NVS_FAILED);
   throw new Error(line);
 }
+
+/** What Setup shows when `HUECLR` answers `HUEERR nvs` (docs/usb-protocol.md). */
+export const CLEAR_NVS_FAILED =
+  "The board could not erase all of its saved data, so some of it may still be there. Run Erase settings again.";
 
 /**
  * Asks the Simple to restart into its ROM download mode (docs/usb-protocol.md, `HUEBOOT`).

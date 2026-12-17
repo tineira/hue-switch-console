@@ -93,7 +93,7 @@ beforeEach(async () => {
   keys = { aabbccddee01: await switchKeys(), aabbccddee02: await switchKeys() };
   switches = [
     homeSwitch("aabbccddee01", { key: "confirmed" }),
-    homeSwitch("aabbccddee02", { key: "trusted", reenter: [{ id: "c7", role: "backup", ssid: "Tomas’s iPhone" }] }),
+    homeSwitch("aabbccddee02", { key: "trusted", reenter: [{ id: "c7", role: "backup", next: false, ssid: "Tomas’s iPhone" }] }),
     homeSwitch("aabbccddee03", { wifi_capable: false, key: "none", firmware: "0.8.1", wifi_pk: undefined }),
     homeSwitch("aabbccddee04", { key: "confirmed", conflict: "key", wifi_pk: undefined }),
     homeSwitch("aabbccddee05", { key: "pending", wifi_pk: undefined }),
