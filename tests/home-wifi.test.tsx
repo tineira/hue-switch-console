@@ -137,12 +137,22 @@ describe("HomeWifi: a send form", () => {
     fireEvent.change(screen.getByLabelText("Network name"), { target: { value: "Phone" } });
     const password = screen.getByLabelText("Password for Phone") as HTMLInputElement;
     fireEvent.change(password, { target: { value: PASSWORD } });
-    fireEvent.click(screen.getByRole("button", { name: "Send to 2 switches" }));
-    // Sealing is still running (WebCrypto is async): the owner closes the form.
+    // Hold the re-read so the send is provably under way when the owner cancels.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    answer = async (call) => {
+      if (call.method === "GET") await held;
+      return json(view);
+    };
+    const gets = calls.filter((call) => call.method === "GET").length;
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send to 2 switches" })));
+    expect(screen.getByRole("button", { name: "Sealing and sending…" })).toBeTruthy();
+    expect(calls.filter((call) => call.method === "GET").length).toBe(gets + 1);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(password.value).toBe("");
-    // Give any late seal the time to finish; it must not reach the console.
+    // The re-read answers after Cancel: nothing may be sealed or sent.
     await act(async () => {
+      release();
       await new Promise((resolve) => setTimeout(resolve, 200));
     });
     expect(writes()).toHaveLength(0);
@@ -219,14 +229,15 @@ describe("HomeWifi: the send re-reads the switches and sends only to unchanged t
 });
 
 describe("HomeWifi: a change when switches are on different networks (Tomas, 2026-12-17)", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    keys.aabbccddee03 = await switchKeys();
     const casa = [{ id: "c1", role: "primary" as const, next: false, ssid: "Casa", delivered: true }];
     view = homeOf([
       sw("aabbccddee01", "Kitchen", { networks: casa, net_in_use: { id: "c1", role: "primary", next: false, ssid: "Casa" } }),
       sw("aabbccddee02", "Hall", { networks: casa, net_in_use: { id: "c1", role: "primary", next: false, ssid: "Casa" } }),
       sw("aabbccddee03", "Office", {
         key: "confirmed",
-        wifi_pk: "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+        wifi_pk: keys.aabbccddee03.wifiPk,
         networks: [{ id: "u5", role: "primary", next: false, ssid: "Casa2", delivered: true }],
         net_in_use: { id: "u5", role: "primary", next: false, ssid: "Casa2" },
       }),
@@ -239,7 +250,10 @@ describe("HomeWifi: a change when switches are on different networks (Tomas, 202
 
   it("sends only to the switches on Casa and names the one that keeps Casa2, in the form and after", async () => {
     await renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: "Prepare a password change" }));
+    // The owner picks the network before the form opens; the card's own (console) network first.
+    const buttons = (await screen.findAllByRole("button", { name: /^Prepare a password change/ })).map((b) => b.textContent);
+    expect(buttons).toEqual(["Prepare a password change for Casa", "Prepare a password change for Casa2"]);
+    fireEvent.click(screen.getByRole("button", { name: "Prepare a password change for Casa" }));
     expect(screen.getByRole("heading", { name: "Change the password of Casa" })).toBeTruthy();
     expect(within(screen.getByRole("list", { name: "Switches that get it" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
       "Kitchen — Confirmed over USB",
@@ -254,6 +268,79 @@ describe("HomeWifi: a change when switches are on different networks (Tomas, 202
     expect(body).toMatchObject({ role: "primary", ssid: "Casa" });
     expect(Object.keys(body.seals).sort()).toEqual(["aabbccddee01", "aabbccddee02"]);
     await screen.findByText(/The new password for Casa was sealed for 2 switches and is on its way\. Office keeps Casa2\./);
+  });
+});
+
+describe("HomeWifi: picking the minority network, and forms that stay what they were opened for", () => {
+  it("Prepare a password change for Casa2 goes only to the switch on Casa2", async () => {
+    keys.aabbccddee03 = await switchKeys();
+    view = homeOf([
+      sw("aabbccddee01", "Kitchen", { networks: [{ id: "c1", role: "primary", next: false, ssid: "Casa", delivered: true }] }),
+      sw("aabbccddee03", "Office", { networks: [{ id: "u5", role: "primary", next: false, ssid: "Casa2", delivered: true }] }),
+    ]);
+    view.roles.primary.current = [{ ssid: "Casa", switches: 1, delivered: 1 }];
+    await renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Prepare a password change for Casa2" }));
+    expect(screen.getByText("Kitchen keeps Casa")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("New password for Casa2"), { target: { value: PASSWORD } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send to 1 switch" })));
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    const body = JSON.parse(writes()[0].body!) as { ssid: string; seals: Record<string, unknown> };
+    expect(body.ssid).toBe("Casa2");
+    expect(Object.keys(body.seals)).toEqual(["aabbccddee03"]);
+  });
+
+  it("a change whose targets have no network of the role keeps the name it opened with", async () => {
+    // Only Office (unconfirmed key) holds the secondary; Kitchen and Hall have none.
+    view.switches[2] = { ...view.switches[2], networks: [...view.switches[2].networks, { id: "u6", role: "secondary", next: false, ssid: "OfficeWiFi", delivered: true }] };
+    view.roles.secondary.current = [{ ssid: "OfficeWiFi", switches: 1, delivered: 1 }];
+    await renderPage();
+    const card = (await screen.findByText("OfficeWiFi")).closest("article")!;
+    fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Prepare a password change" }));
+    expect(screen.getByRole("heading", { name: "Change the password of OfficeWiFi" })).toBeTruthy();
+    // A later load names another secondary on the card: the open form doesn't follow it.
+    view = { ...view, roles: { ...view.roles, secondary: { current: [{ ssid: "AttackerNet", switches: 1, delivered: 1 }], next: null } } };
+    const before = calls.length;
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => expect(calls.length).toBeGreaterThan(before));
+    expect(screen.getByRole("heading", { name: "Change the password of OfficeWiFi" })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("New password for OfficeWiFi"), { target: { value: PASSWORD } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send to 2 switches" })));
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(JSON.parse(writes()[0].body!).ssid).toBe("OfficeWiFi");
+  });
+
+  it("an add sends nothing once a switch got a network of that role while the form was open", async () => {
+    await renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Add a secondary network" }));
+    fireEvent.change(screen.getByLabelText("Network name"), { target: { value: "Downstairs" } });
+    fireEvent.change(screen.getByLabelText("Password for Downstairs"), { target: { value: PASSWORD } });
+    const later = homeOf([
+      { ...view.switches[0], networks: [...view.switches[0].networks, { id: "u2", role: "secondary", next: false, ssid: "Upstairs", delivered: true }] },
+      view.switches[1],
+      view.switches[2],
+    ]);
+    answer = () => json(later);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send to 2 switches" })));
+    await screen.findByText(
+      "This home has a secondary network now: a switch got one while this form was open. Nothing was sent. Close the form and open it again.",
+    );
+    expect(writes()).toHaveLength(0);
+  });
+
+  it("re-enter sends only while the switch still has to re-enter that item", async () => {
+    view.switches[1] = { ...view.switches[1], reenter: [{ id: "c7", role: "backup", next: false, ssid: "Phone" }] };
+    await renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Re-enter the password" }));
+    fireEvent.change(screen.getByLabelText("Password for Phone"), { target: { value: PASSWORD } });
+    fireEvent.change(screen.getByLabelText("Type it again"), { target: { value: PASSWORD } });
+    const later = homeOf([view.switches[0], { ...view.switches[1], reenter: [] }, view.switches[2]]);
+    answer = () => json(later);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send to 1 switch" })));
+    await screen.findByText("Nothing was sent: Hall changed since you opened this form. Close the form and open it again.");
+    expect(writes()).toHaveLength(0);
   });
 });
 

@@ -37,6 +37,7 @@ import {
   narrowTargets,
   newTargets,
   currentSsids,
+  heldSsids,
   roleDivergence,
   type FrozenTarget,
   missingText,
@@ -53,7 +54,8 @@ import {
 
 /** What a button asks to open; `open` turns it into a `Panel`, freezing a send form's targets. */
 type PanelRequest =
-  | { kind: "form"; form: NetworkForm }
+  /** `ssid`: for a change, the network the owner picked on the card (S). */
+  | { kind: "form"; form: NetworkForm; ssid?: string }
   | { kind: "reenter"; id: string; role: WifiRole; ssid: string; macs: string[]; late?: boolean }
   | { kind: "missing"; id: string; role: WifiRole; ssid: string }
   | { kind: "progress"; role: WifiRole }
@@ -63,10 +65,20 @@ type PanelRequest =
 /**
  * Every send form holds `frozen`: its targets, with their keys and role SSIDs, as they were when
  * it opened (NEW-A). The form shows them; a later load only shrinks what is sent, never adds.
- * `replaces`: a change's SSID (S); `keeps`: switches on another network of the role, named.
+ * `replaces`: a change's SSID (S, picked on the card); `keeps`: switches on another network of
+ * the role, named.
  */
 type Panel =
-  | { kind: "form"; form: NetworkForm; frozen: FrozenTarget[]; replaces: string | null; keeps: { name: string; ssid: string }[] }
+  | {
+      kind: "form";
+      form: NetworkForm;
+      frozen: FrozenTarget[];
+      /** A change's SSID (S), the owner's pick; null when no target is on any network of the role. */
+      replaces: string | null;
+      /** The SSID the change form shows and sends unless renamed, fixed on open (never read live). */
+      ssid: string;
+      keeps: { mac: string; name: string; ssid: string }[];
+    }
   | { kind: "reenter"; id: string; role: WifiRole; ssid: string; macs: string[]; frozen: FrozenTarget[]; late: boolean }
   | { kind: "missing"; id: string; role: WifiRole; ssid: string; frozen: FrozenTarget[] }
   | { kind: "progress"; role: WifiRole }
@@ -193,12 +205,23 @@ export function HomeWifi({
       case "form": {
         const { form } = request;
         const usable = data.switches.filter((sw) => sealTargets([sw]).targets.length > 0);
-        if (form.kind !== "change") return { kind: "form", form, frozen: freezeTargets(usable, form.role), replaces: null, keeps: [] };
-        // Tomas, 2026-12-17: send only to the switches on the SSID the change replaces (S) and
-        // to those without a network of the role; name the others.
-        const split = roleDivergence(usable, form.role);
+        if (form.kind !== "change") return { kind: "form", form, frozen: freezeTargets(usable, form.role), replaces: null, ssid: "", keeps: [] };
+        // Tomas, 2026-12-17: send only to the switches on the SSID the owner chose on the card (S)
+        // and to those without a network of the role; name the others. With one SSID among the
+        // targets the card offers just that one.
+        const held = heldSsids(usable, form.role);
+        const chosen = request.ssid !== undefined && held.includes(request.ssid) ? request.ssid : (held[0] ?? null);
+        const split = roleDivergence(usable, form.role, chosen);
         const frozen = freezeTargets([...split.on, ...split.none], form.role, (sw) => (split.on.includes(sw) ? split.ssid : null));
-        return { kind: "form", form, frozen, replaces: split.ssid, keeps: split.keeps.map(({ item, ssid }) => ({ name: switchName(item), ssid })) };
+        return {
+          kind: "form",
+          form,
+          frozen,
+          replaces: split.ssid,
+          // No target on the role: the card's name, frozen here so a later load can't change what is sent.
+          ssid: split.ssid ?? data.roles[form.role].current[0]?.ssid ?? "",
+          keeps: split.keeps.map(({ item, ssid }) => ({ mac: item.mac, name: switchName(item), ssid })),
+        };
       }
       case "reenter":
         return {
@@ -227,6 +250,15 @@ export function HomeWifi({
 
   /** Each path's own rule, read against a load: the frozen target must still pass it. */
   function keepFor(target: SendPanel, data: HomeNetworks): (item: HomeSwitch) => boolean {
+    if (target.kind === "form" && target.form.kind === "add" && roleTaken(data, target.form.role)) {
+      // The create route would turn this add into a prepared change: send nothing.
+      return () => false;
+    }
+    if (target.kind === "reenter" && !target.late) {
+      // Only while the switch still has to re-enter this item: if a newer item replaced it on
+      // another tab, a late copy of the old one would swap that switch's newer row back.
+      return (item) => item.reenter.some((entry) => entry.id === target.id);
+    }
     if (target.kind === "missing") {
       const { targets } = missingTargets(data, target.id);
       return (item) => targets.some((t) => t.mac === item.mac);
@@ -238,6 +270,11 @@ export function HomeWifi({
       return (item) => eligible.some((sw) => sw.mac === item.mac);
     }
     return () => true;
+  }
+
+  /** A switch already has a current network of `role`: an "add" of it is no longer an add. */
+  function roleTaken(data: HomeNetworks, role: WifiRole): boolean {
+    return data.switches.some((sw) => currentSsids(sw, role).length > 0);
   }
 
   function roleOf(target: SendPanel): WifiRole {
@@ -254,6 +291,11 @@ export function HomeWifi({
   ): Promise<{ data: HomeNetworks; send: ReturnType<typeof narrowTargets>["send"]; dropped: FrozenTarget[] } | { problem: string } | null> {
     const fresh = await reread(isCurrent);
     if (!fresh || "problem" in fresh) return fresh;
+    if (target.kind === "form" && target.form.kind === "add" && roleTaken(fresh.data, target.form.role)) {
+      return {
+        problem: `This home has a ${ROLE_LABEL[target.form.role].toLowerCase()} network now: a switch got one while this form was open. Nothing was sent. Close the form and open it again.`,
+      };
+    }
     const { send, dropped } = narrowTargets(target.frozen, fresh.data, roleOf(target), keepFor(target, fresh.data));
     if (send.length === 0) {
       return {
@@ -309,15 +351,17 @@ export function HomeWifi({
     const outcome = await submitNetwork(bridgeid, form, ssid, password, picked.data, isCurrent, undefined, picked.send);
     const problem = outcomeError(outcome, form.role, picked.data);
     if (problem || !outcome.ok || !alive.current) return problem;
+    const shown = visibleSsid(ssid);
     const what =
-      form.kind === "change" ? `The new password for ${ssid}` : form.kind === "replace" ? `The backup network ${ssid}` : `${ssid}`;
+      form.kind === "change" ? `The new password for ${shown}` : form.kind === "replace" ? `The backup network ${shown}` : `${shown}`;
     setNotice(
       `${what} was sealed for ${plural(outcome.sealedFor, "switch", "switches")} and is on its way.${unusableNote(outcome.unusable)}${droppedNote(picked.dropped)}${keepsNote(target.keeps)}`,
     );
     if (form.kind === "change") {
       setRouterChanged((known) => ({ ...known, [form.role]: undefined }));
-      setPanel({ kind: "progress", role: form.role });
-    } else {
+      // A form closed (or replaced) meanwhile keeps whatever the owner opened since.
+      if (isCurrent()) setPanel({ kind: "progress", role: form.role });
+    } else if (isCurrent()) {
       setPanel(null);
     }
     void load();
@@ -334,9 +378,9 @@ export function HomeWifi({
     if (problem || !outcome.ok || !alive.current) return problem;
     const stored = outcome.sealedFor - outcome.inUse.length;
     setNotice(
-      `${stored > 0 ? `The password for ${item.ssid} was sealed again for ${plural(stored, "switch", "switches")}.` : `The password for ${item.ssid} reached no switch.`}${unusableNote(outcome.unusable)}${inUseNote(outcome.inUse, item.role, picked.data)}${droppedNote(picked.dropped)}`,
+      `${stored > 0 ? `The password for ${visibleSsid(item.ssid)} was sealed again for ${plural(stored, "switch", "switches")}.` : `The password for ${visibleSsid(item.ssid)} reached no switch.`}${unusableNote(outcome.unusable)}${inUseNote(outcome.inUse, item.role, picked.data)}${droppedNote(picked.dropped)}`,
     );
-    setPanel(target.late ? { kind: "progress", role: target.role } : null);
+    if (isCurrent()) setPanel(target.late ? { kind: "progress", role: target.role } : null);
     void load();
     return null;
   }
@@ -353,7 +397,7 @@ export function HomeWifi({
     if (problem || !outcome.ok || !alive.current) return problem;
     const stored = outcome.sealedFor - outcome.inUse.length;
     setNotice(
-      `${stored > 0 ? `${item.ssid} was sealed for ${plural(stored, "more switch", "more switches")} and is on its way.` : `${item.ssid} reached no switch.`}${unusableNote(outcome.unusable)}${inUseNote(outcome.inUse, item.role, picked.data)}${droppedNote(picked.dropped)}`,
+      `${stored > 0 ? `${visibleSsid(item.ssid)} was sealed for ${plural(stored, "more switch", "more switches")} and is on its way.` : `${visibleSsid(item.ssid)} reached no switch.`}${unusableNote(outcome.unusable)}${inUseNote(outcome.inUse, item.role, picked.data)}${droppedNote(picked.dropped)}`,
     );
     if (isCurrent()) setPanel(null);
     void load();
@@ -493,8 +537,8 @@ export function HomeWifi({
                 : `These ${target.keeps.length} switches are on another ${ROLE_LABEL[role].toLowerCase()} network and keep it:`}
             </p>
             <ul className="mt-1 flex flex-col gap-0.5">
-              {target.keeps.map(({ name, ssid }) => (
-                <li key={name}>
+              {target.keeps.map(({ mac, name, ssid }) => (
+                <li key={mac}>
                   {name} keeps {visibleSsid(ssid)}
                 </li>
               ))}
@@ -532,9 +576,9 @@ export function HomeWifi({
   let body: ReactNode;
   if (panel?.kind === "form") {
     const target = panel;
-    const { form, replaces } = target;
+    const { form } = target;
     const live = liveTargets(target);
-    const current = replaces ?? home.roles[form.role].current[0]?.ssid ?? "";
+    const current = target.ssid;
     body = (
       <section className="max-w-2xl rounded-xl border border-line bg-cream p-5">
         <WifiNetworkForm
@@ -715,7 +759,7 @@ export function HomeWifi({
       {messages}
       {loadError ? (
         <p role="status" className="text-sm text-warn">
-          {loadError}. Showing what loaded last.
+          {loadError.replace(/\.$/, "")}. Showing what loaded last.
         </p>
       ) : null}
       {body}
@@ -769,7 +813,7 @@ function Overview({
           <div key={role} role="status" className="flex flex-wrap items-center gap-3 rounded-lg border border-filament/40 bg-filament-soft px-3.5 py-3 text-sm">
             <div className="min-w-0 flex-[1_1_320px]">
               <strong className="font-semibold">
-                {next.ssid !== current ? `Change to ${next.ssid}` : `Password change for ${next.ssid}`}:{" "}
+                {next.ssid !== current ? `Change to ${visibleSsid(next.ssid)}` : `Password change for ${visibleSsid(next.ssid)}`}:{" "}
                 {next.moved > 0
                   ? `moved ${next.moved} of ${next.sealed_for} switches.`
                   : `received by ${next.received} of ${next.sealed_for} switches.`}
@@ -790,7 +834,7 @@ function Overview({
       {reenter.map((group) => (
         <div key={group.id} role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-3 text-sm">
           <div className="min-w-0 flex-[1_1_320px]">
-            <strong className="font-semibold">Re-enter the password of {group.ssid}.</strong>{" "}
+            <strong className="font-semibold">Re-enter the password of {visibleSsid(group.ssid)}.</strong>{" "}
             {group.switches.map(switchName).join(", ")} couldn&apos;t open it ({ROLE_LABEL[group.role].toLowerCase()} network).
           </div>
           <button
@@ -862,6 +906,12 @@ function NetworkCard({
   const total = home.switches.length;
   const current = state.current;
   const ssid = current[0]?.ssid ?? null;
+  // The networks of this role the switches that can take a change are on: one "Prepare a
+  // password change" each when there are several, the card's own (console) network first.
+  const usableSwitches = home.switches.filter((sw) => sealTargets([sw]).targets.length > 0);
+  const held = heldSsids(usableSwitches, role);
+  const own = roleItem(home, role)?.ssid ?? ssid;
+  const choices = own !== null && held.includes(own) ? [own, ...held.filter((name) => name !== own)] : held;
   const { delivered, waiting } = roleCounts(home, role);
   const inUse = home.switches.filter((item) => item.net_in_use?.role === role).length;
   const next = state.next;
@@ -911,7 +961,7 @@ function NetworkCard({
       </dl>
       {next ? (
         <div className="rounded-lg border border-filament/40 bg-filament-soft px-3 py-2.5 text-sm">
-          <div className="font-semibold">{next.ssid !== ssid ? `New network prepared: ${next.ssid}` : "New password prepared"}</div>
+          <div className="font-semibold">{next.ssid !== ssid ? `New network prepared: ${visibleSsid(next.ssid)}` : "New password prepared"}</div>
           <div>
             {next.moved > 0
               ? `Moved: ${next.moved} of ${next.sealed_for} switches`
@@ -928,7 +978,7 @@ function NetworkCard({
       {removing ? (
         <div role="alertdialog" aria-label={`Remove the ${role} network`} className="flex flex-col gap-2 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2.5 text-sm">
           <p>
-            Remove {ssid} from every switch on this Bridge? Switches on it now must move first.
+            Remove {ssid ? visibleSsid(ssid) : "it"} from every switch on this Bridge? Switches on it now must move first.
           </p>
           <div className="flex gap-2">
             <button type="button" disabled={busy} className={DANGER_BUTTON} onClick={onRemove}>
@@ -954,20 +1004,42 @@ function NetworkCard({
             </>
           ) : ssid ? (
             <>
-              <button
-                type="button"
-                disabled={!canSend}
-                title={noRelease ?? undefined}
-                className={PRIMARY_BUTTON}
-                onClick={() =>
-                  onOpen({
-                    kind: "form",
-                    form: role === "backup" ? { kind: "replace", role } : { kind: "change", role },
-                  })
-                }
-              >
-                {role === "backup" ? "Replace" : "Prepare a password change"}
-              </button>
+              {role === "backup" ? (
+                <button
+                  type="button"
+                  disabled={!canSend}
+                  title={noRelease ?? undefined}
+                  className={PRIMARY_BUTTON}
+                  onClick={() => onOpen({ kind: "form", form: { kind: "replace", role } })}
+                >
+                  Replace
+                </button>
+              ) : choices.length > 1 ? (
+                // The switches are on different networks of this role: the owner picks the one to
+                // change before the form opens (Tomas, 2026-12-17). The card's own network first.
+                choices.map((choice, i) => (
+                  <button
+                    key={choice}
+                    type="button"
+                    disabled={!canSend}
+                    title={noRelease ?? undefined}
+                    className={i === 0 ? PRIMARY_BUTTON : SECONDARY_BUTTON}
+                    onClick={() => onOpen({ kind: "form", form: { kind: "change", role }, ssid: choice })}
+                  >
+                    Prepare a password change for {visibleSsid(choice)}
+                  </button>
+                ))
+              ) : (
+                <button
+                  type="button"
+                  disabled={!canSend}
+                  title={noRelease ?? undefined}
+                  className={PRIMARY_BUTTON}
+                  onClick={() => onOpen({ kind: "form", form: { kind: "change", role }, ssid: choices[0] })}
+                >
+                  Prepare a password change
+                </button>
+              )}
               {sendMore ? (
                 <button
                   type="button"
@@ -1178,8 +1250,10 @@ function nameOf(data: HomeNetworks, mac: string): string {
 /** `409 network_in_use` (NEW-C): who is on which network now, and nothing was sent. */
 function inUseProblem(macs: string[], role: WifiRole, data: HomeNetworks): string {
   const on = macs.map((mac) => {
-    const ssid = data.switches.find((sw) => sw.mac === mac)?.net_in_use?.ssid;
-    return ssid ? `${nameOf(data, mac)} is on ${visibleSsid(ssid)}` : `${nameOf(data, mac)} is on its current ${role} network`;
+    const network = data.switches.find((sw) => sw.mac === mac)?.net_in_use;
+    return network && network.role === role
+      ? `${nameOf(data, mac)} is on ${visibleSsid(network.ssid)}`
+      : `${nameOf(data, mac)} is on its current ${role} network`;
   });
   const who = macs.length === 1 ? "it" : "they";
   // Only a primary or secondary has a prepared change (F3): the backup is replaced or removed.

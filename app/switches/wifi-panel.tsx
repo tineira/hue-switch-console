@@ -434,7 +434,7 @@ export function SwitchWifiPanel({
           {item.wifi_capable && item.networks.length > 0
             ? item.networks
                 .filter((network) => !network.next)
-                .map((network) => `${ROLE_LABEL[network.role]} ${network.ssid}`)
+                .map((network) => `${ROLE_LABEL[network.role]} ${visibleSsid(network.ssid)}`)
                 .join(" · ")
             : "One network, set up over USB"}
           {item.networks.some((network) => network.next) ? " · new password prepared" : ""}

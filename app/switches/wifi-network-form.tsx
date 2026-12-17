@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { MAX_PASSWORD_BYTES, utf8Length } from "@/lib/wifi-seal";
+import { visibleSsid } from "@/lib/wifi-home";
 
 export { DANGER_BUTTON, PRIMARY_BUTTON, SECONDARY_BUTTON } from "@/app/button-styles";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "@/app/button-styles";
@@ -156,8 +157,8 @@ export function WifiNetworkForm({
       <div className="flex flex-col gap-1.5">
         <label htmlFor={`${ids}-password`} className="text-sm font-medium">
           {newSsidOption && !newName
-            ? `New password for ${baseSsid || "this network"}`
-            : `Password for ${sendSsid || "this network"}`}
+            ? `New password for ${baseSsid ? visibleSsid(baseSsid) : "this network"}`
+            : `Password for ${sendSsid ? visibleSsid(sendSsid) : "this network"}`}
         </label>
         <div className="flex gap-2">
           <input

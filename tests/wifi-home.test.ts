@@ -13,6 +13,7 @@ import {
   changeReplaces,
   currentSsids,
   freezeTargets,
+  heldSsids,
   lateEligible,
   lateKept,
   narrowTargets,
@@ -401,36 +402,37 @@ describe("switches on different SSIDs for one role", () => {
     expect(currentSsids(item, "secondary")).toEqual([]);
   });
 
-  it("all on console items: S is the SSID most are on, the rest keep theirs", () => {
+  it("S is the owner's pick, never a count: the minority network can be chosen and the rest keep theirs", () => {
     const kitchen = on("000000000001", row("c1", "Casa"));
-    const hall = on("000000000002", row("c1", "Casa"));
-    const office = on("000000000003", row("c5", "Casa2"));
-    const split = roleDivergence([kitchen, hall, office], "primary");
+    const hall = on("000000000002", row("u1", "Casa2"));
+    const office = on("000000000003", row("u2", "Casa2"));
+    expect(heldSsids([kitchen, hall, office], "primary")).toEqual(["Casa", "Casa2"]);
+    const split = roleDivergence([kitchen, hall, office], "primary", "Casa");
     expect(split.ssid).toBe("Casa");
-    expect(split.on.map((x) => x.mac)).toEqual(["000000000001", "000000000002"]);
-    expect(split.keeps.map(({ item, ssid }) => [item.mac, ssid])).toEqual([["000000000003", "Casa2"]]);
-    expect(split.none).toEqual([]);
+    expect(split.on.map((x) => x.mac)).toEqual(["000000000001"]);
+    expect(split.keeps.map(({ item, ssid }) => [item.mac, ssid])).toEqual([
+      ["000000000002", "Casa2"],
+      ["000000000003", "Casa2"],
+    ]);
+    expect(roleDivergence([kitchen, hall, office], "primary", "Casa2").on.map((x) => x.mac)).toEqual(["000000000002", "000000000003"]);
   });
 
   it("mixed c and u rows count the same; a switch on S by either is in", () => {
     const a = on("000000000001", row("u1", "Casa"));
     const b = on("000000000002", row("c4", "Casa"), row("u7", "Casa2"));
     const c = on("000000000003", row("u2", "Casa2"));
-    const split = roleDivergence([a, b, c], "primary");
-    expect(split.ssid).toBe("Casa");
+    const split = roleDivergence([a, b, c], "primary", "Casa");
     expect(split.on.map((x) => x.mac)).toEqual(["000000000001", "000000000002"]);
     expect(split.keeps.map(({ ssid }) => ssid)).toEqual(["Casa2"]);
   });
 
-  it("a switch with no network of the role gets it as its first; a tie goes to the first switch's SSID", () => {
+  it("a switch with no network of the role gets it as its first; with no S only those go", () => {
     const a = on("000000000001", row("c1", "Arriba", false, "secondary"));
-    const b = on("000000000002", row("c2", "Abajo", false, "secondary"));
     const c = on("000000000003");
-    const split = roleDivergence([a, b, c], "secondary");
-    expect(split.ssid).toBe("Arriba");
+    const split = roleDivergence([a, c], "secondary", "Arriba");
     expect(split.none.map((x) => x.mac)).toEqual(["000000000003"]);
-    expect(split.keeps.map(({ ssid }) => ssid)).toEqual(["Abajo"]);
-    expect(roleDivergence([c], "secondary")).toMatchObject({ ssid: null, on: [], keeps: [] });
+    expect(roleDivergence([a, c], "secondary", null)).toMatchObject({ ssid: null, on: [], none: [c] });
+    expect(roleDivergence([a, c], "secondary", null).keeps.map(({ ssid }) => ssid)).toEqual(["Arriba"]);
   });
 
   it("a late copy follows the change's rule: on the SSID it replaces, or with none of the role", () => {
@@ -499,5 +501,16 @@ describe("visibleSsid (F2)", () => {
     expect(visibleSsid("Casa\u202Eevil")).toBe("Casa[U+202E]evil");
     expect(visibleSsid("Ca\u200Bsa\uFEFF")).toBe("Ca[U+200B]sa[U+FEFF]");
     expect(visibleSsid("a\u2066b\u2069\u0007")).toBe("a[U+2066]b[U+2069][U+0007]");
+    // Separators, fillers, the combining grapheme joiner, no-break spaces and tag characters.
+    expect(visibleSsid("a\u2028b\u2029")).toBe("a[U+2028]b[U+2029]");
+    expect(visibleSsid("\u115F\u1160\u3164\uFFA0\u034F")).toBe("[U+115F][U+1160][U+3164][U+FFA0][U+034F]");
+    expect(visibleSsid("Casa\u00A0Wifi\u3000")).toBe("Casa[U+00A0]Wifi[U+3000]");
+    expect(visibleSsid("Casa\u{E0041}")).toBe("Casa[U+E0041]");
+    // Spaces at either end are written out; spaces inside stay.
+    expect(visibleSsid(" Casa  Wifi  ")).toBe("[U+0020]Casa  Wifi[U+0020][U+0020]");
+    // A zero-width joiner inside an emoji sequence stays; anywhere else it is written out.
+    expect(visibleSsid("Home \u{1F468}\u200D\u{1F469}\u200D\u{1F467}")).toBe("Home \u{1F468}\u200D\u{1F469}\u200D\u{1F467}");
+    expect(visibleSsid("\u2764\uFE0F\u200D\u{1F525}")).toBe("\u2764\uFE0F\u200D\u{1F525}");
+    expect(visibleSsid("Ca\u200Dsa")).toBe("Ca[U+200D]sa");
   });
 });

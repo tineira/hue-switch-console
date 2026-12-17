@@ -1231,8 +1231,10 @@ export function SetupPanel({
     setBusy(true);
     setError(null);
     setStatus("Clearing saved data…");
-    // The board's networks are erased: a Wi-Fi password typed for it goes too.
+    // The board's networks are erased: a Wi-Fi password typed for it goes too, and the
+    // secondary/backup form remounts empty.
     setPassword("");
+    setDetectRound((n) => n + 1);
     try {
       await hueClear(session, appendUsbLog);
       const card = await hueGetSettled(session, appendUsbLog);

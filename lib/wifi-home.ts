@@ -150,18 +150,43 @@ export function firmwareLine(item: { product: string; firmware: string | null },
     : `needs ${productName(item.product)} ${need.needs} or later, which is not released yet`;
 }
 
-// Characters that print as nothing or reorder the text around them: C0/C1 controls, the soft
-// hyphen, zero-width and joiner characters, bidi marks, embeddings, overrides and isolates, the
-// word joiner and invisible operators, and the byte-order mark.
-const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]/gu;
+// Characters that print as nothing, as a blank, or reorder the text around them: C0/C1 controls,
+// no-break and other non-ASCII spaces, the soft hyphen, the combining grapheme joiner, Hangul and
+// Mongolian fillers, zero-width and joiner characters, line and paragraph separators, bidi marks,
+// embeddings, overrides and isolates, the word joiner and invisible operators, the byte-order
+// mark, and tag characters.
+const INVISIBLE =
+  /[\u0000-\u001f\u007f-\u009f\u00a0\u00ad\u034f\u061c\u115f\u1160\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\u3164\ufeff\uffa0\u{e0000}-\u{e007f}]/u;
+const PICTOGRAPH = /\p{Extended_Pictographic}/u;
+
+function codeOf(ch: string): string {
+  return `[U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}]`;
+}
 
 /**
- * An SSID as the page shows it: every invisible or bidi character written out as `[U+202E]`, so
- * a name a switch reported (a stolen device key can choose it) can't hide characters or flip the
- * text around it. Display only: what is sealed and sent is always the SSID itself.
+ * An SSID as the page shows it: every invisible, blank or bidi character written out as
+ * `[U+202E]`, and spaces at either end as `[U+0020]`, so a name a switch reported (a stolen device
+ * key can choose it) can't hide characters or flip the text around it. A zero-width joiner between
+ * two emoji (as in a family emoji) is kept, so emoji sequences stay readable. Display only: what is
+ * sealed and sent is always the SSID itself.
  */
 export function visibleSsid(ssid: string): string {
-  return ssid.replace(INVISIBLE, (ch) => `[U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}]`);
+  const chars = Array.from(ssid);
+  let start = 0;
+  while (start < chars.length && chars[start] === " ") start++;
+  let end = chars.length;
+  while (end > start && chars[end - 1] === " ") end--;
+  const out = chars.map((ch, i) => {
+    if (ch === " ") return i < start || i >= end ? codeOf(ch) : ch;
+    if (!INVISIBLE.test(ch)) return ch;
+    if (ch === "\u200d") {
+      // Before it: a pictograph, maybe followed by a variation selector; after it: a pictograph.
+      const before = chars[i - 1] === "\ufe0f" ? chars[i - 2] : chars[i - 1];
+      if (before && PICTOGRAPH.test(before) && chars[i + 1] && PICTOGRAPH.test(chars[i + 1])) return ch;
+    }
+    return codeOf(ch);
+  });
+  return out.join("");
 }
 
 export function networkText(item: NetworkItem): string {
@@ -195,21 +220,25 @@ export function currentSsids(item: HomeSwitch, role: WifiRole): string[] {
   return out;
 }
 
+/** The SSIDs these switches are on for `role`, each once, in the order the switches list them. */
+export function heldSsids(switches: HomeSwitch[], role: WifiRole): string[] {
+  const out: string[] = [];
+  for (const item of switches) for (const ssid of currentSsids(item, role)) if (!out.includes(ssid)) out.push(ssid);
+  return out;
+}
+
 /**
- * How a primary or secondary change splits the switches (Tomas, 2026-12-17, TIN-1534 #3): the
- * change replaces one SSID, `ssid` (S), the one most of these switches are on now (a tie goes to
- * the switch listed first). It goes only to the switches on S (`on`) and to those with no network
- * of the role (`none`, it becomes their first of the role); the others keep theirs and are named
- * (`keeps`: "Office keeps Casa2"). `ssid` is null when none of them has the role.
+ * How a primary or secondary change of `ssid` (S, the network the owner chose on the card, Tomas
+ * 2026-12-17, TIN-1534 #3) splits the switches: it goes only to the switches on S (`on`) and to
+ * those with no network of the role (`none`, it becomes their first of the role); the others keep
+ * theirs and are named (`keeps`: "Office keeps Casa2"). S is the owner's choice, never a count:
+ * a stolen device key must not be able to pick it by reporting a name.
  */
 export function roleDivergence(
   switches: HomeSwitch[],
   role: WifiRole,
+  ssid: string | null,
 ): { ssid: string | null; on: HomeSwitch[]; none: HomeSwitch[]; keeps: { item: HomeSwitch; ssid: string }[] } {
-  const counts = new Map<string, number>();
-  for (const item of switches) for (const ssid of currentSsids(item, role)) counts.set(ssid, (counts.get(ssid) ?? 0) + 1);
-  let ssid: string | null = null;
-  for (const [name, count] of counts) if (ssid === null || count > (counts.get(ssid) ?? 0)) ssid = name;
   const on: HomeSwitch[] = [];
   const none: HomeSwitch[] = [];
   const keeps: { item: HomeSwitch; ssid: string }[] = [];
@@ -222,10 +251,21 @@ export function roleDivergence(
   return { ssid, on, none, keeps };
 }
 
+/** The SSID most of `switches` are on for `role` (a tie goes to the switch listed first), or null. */
+function mostHeldSsid(switches: HomeSwitch[], role: WifiRole): string | null {
+  const counts = new Map<string, number>();
+  for (const item of switches) for (const ssid of currentSsids(item, role)) counts.set(ssid, (counts.get(ssid) ?? 0) + 1);
+  let best: string | null = null;
+  for (const [name, count] of counts) if (best === null || count > (counts.get(best) ?? 0)) best = name;
+  return best;
+}
+
 /** The SSID a prepared change replaces: the one most of its holders are on now (null if none is). */
 export function changeReplaces(home: HomeNetworks, role: WifiRole, next: RoleNext): string | null {
+  // The change went only to switches on S or with none of the role, so its holders hold S alone;
+  // the count only settles a holder that moved over USB since.
   const holders = home.switches.filter((item) => item.networks.some((network) => network.id === next.id));
-  return roleDivergence(holders, role).ssid;
+  return mostHeldSsid(holders, role);
 }
 
 /**
