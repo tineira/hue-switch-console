@@ -554,8 +554,8 @@ Firmware that carries this feature: **Simple 0.9.0** and **Round 0.11.0** and
 later. Older firmware sends no `wifi_pk` and no `net`: it never gets
 `networks`, and the console's pages say it needs a newer firmware.
 
-Simple 0.9.0 and Round 0.11.0 apply `networks` only from a console reached over
-`https://`. A board whose console URL is plain `http://` (a LAN console, local
+Simple 0.9.0 and Round 0.11.0 and later apply `networks` only from a console
+reached over `https://`. A board whose console URL is plain `http://` (a LAN console, local
 dev) never applies `networks` from it; its networks come over USB only.
 
 ### Credentials and ids
@@ -642,11 +642,18 @@ libsodium refuses: 0, 1, the two points of order 8, p − 1, p and p + 1, with o
 without bit 255 set) is never accepted, at register or at a pin.
 
 **Pins.** Setup's pin (`PUT /api/switches/{mac}/wifi-key`) is written together
-with its audit row. Every pin resets the `u` counter the console recorded for
-the switch (§ "Register: `wifi_list`"). A pin of a key different from the one
-held also drops every undelivered blob of that switch (sealed to the old key)
-and marks it "re-enter the password". A pin ends a conflict (exit 1 below), but
-it ends a Block only when Setup sends it from Link to console (`link: true`).
+with its audit row. A pin of a key different from the one held voids the old
+identity. Usually the board ran `HUECLR`, which erases its key and its networks;
+Simple 0.9.0 also makes a new key when it cannot read the stored one, and then
+keeps its networks, so the networks the console sent must be re-entered (Simple
+0.9.1 and later never replace a key they cannot read). Voiding means: the
+switch's `u` rows are deleted, the `u` counter the console recorded for it is
+reset (§ "Register: `wifi_list`"), and every console item of that switch,
+delivered or not, is dropped and marked "re-enter the password"; the
+credential the switch reported in `wifi` is forgotten until its next poll. A
+pin of the same key (Detect) changes no row and keeps the counter. A pin ends a conflict
+(exit 1 below), but it ends a Block only when Setup sends it from Link to
+console (`link: true`).
 
 **Conflicts.** Once the console holds a key for a MAC, any of these raises a
 conflict, and the console records the device key that sent it:
@@ -712,20 +719,24 @@ Block.
     never undone by a register.
   - A `u` row that the latest `wifi_list` no longer lists is deleted (a USB
     write removed or replaced it).
-  - Console-id rows are never edited or deleted by a register otherwise; in
-    particular a console `next` stays. After a USB write erased the board's
-    `next` of a role, the console delivers its prepared change again (with
-    `sealed`): the change is still the owner's.
-  - Every Setup pin resets the recorded counter for that switch (after
-    `HUECLR` the board counts from `u1` again).
+  - Console-id rows are never deleted by a register; in particular a console
+    `next` stays. When a console `next` the switch had received is missing
+    from the list (a USB write erased the board's `next` of a role), the
+    console marks it not received and delivers the prepared change again
+    (with `sealed`): the change is still the owner's, and a promotion does not
+    count that switch as holding it until it applies it again.
+  - A Setup pin of a **different** key resets the recorded counter for that
+    switch (`HUECLR` erases the key, and the board counts from `u1` again). A
+    pin of the same key keeps it, so a register carrying an old list can never
+    bring back a `u` row the console dropped.
 - Only the switch's **pinned device key** (§ "Switch Wi‑Fi key") changes its
   rows, and only while its key is usable (`confirmed` or `trusted`, no conflict,
   no pending key, not Blocked). A `wifi_list` from any other device key of the
   account is ignored; the key's conflict signals still apply.
 - When that changes the console's rows, it bumps the switch's list revision, so
   the next poll carries a list that includes the board's `u` ids.
-- The console keeps the last `wifi_list` of each switch (to rebuild after
-  `net_error=list`, below).
+- The console keeps the last `wifi_list` of each switch for diagnostics only;
+  it never rebuilds rows from it.
 - A malformed `wifi_list` is ignored: the register succeeds as if it had no
   `wifi_list`, answers `"wifi_list_error": "<field message>"` in its `200`
   body, and the console records the error for the switch. A firmware bug
@@ -795,7 +806,11 @@ Check the whole list first, then apply it, or apply none of it:
    items, `backup` is `next`, there is no current `primary`, or **an id the
    switch holds arrives with a different `role` or `ssid`**: a held id accepts
    only a change of `next`. An id the switch does not hold must carry `sealed`;
-   if it doesn't, the list is rejected with `missing:<id>`.
+   if it doesn't, the list is rejected with `missing:<id>`, except a `u` id:
+   the list is refused with `list` for a `u` id the switch does not hold
+   (Simple 0.9.0 and later) and for any `u` id that carries `sealed`, held or
+   not (Simple 0.9.1 and later). Only the board creates `u` ids, and the
+   console never seals one.
 2. **Open** every `sealed` item. If one fails (bad base64url, wrong length or
    version byte, all-zero X25519 result, GCM tag, length byte or padding), the
    list is rejected with `open:<id>`.
@@ -832,11 +847,10 @@ What the console does with `net_error`:
   revision, so one bad blob never blocks the switch. Other items, and their
   blobs, are kept.
 - `list`: it drops that switch's undelivered items (those with `sealed` that
-  the switch has not applied yet) the same way, and rebuilds the switch's `u`
-  rows from its last `wifi_list` before it sends the list again: one row per
-  id, and a `u` id the console already dropped (at or below the recorded
-  counter) is not added back. Delivered items, blobs included, and console
-  rows are kept.
+  the switch has not applied yet) the same way, and bumps the revision.
+  Delivered items, blobs included, the console's current rows and the
+  switch's `u` rows are kept as they are: the `u` rows follow only the
+  switch's next register (`wifi_list`).
 - If dropping failed items leaves a switch without a current `primary`, the
   console sends it no list (it never sends one without a `primary`) and the
   switch shows "re-enter the password" for the primary.
@@ -926,7 +940,9 @@ script (not typed), which also opens the blob again:
 ### Human API for a Bridge's networks
 
 Session cookie, scoped to the signed-in account and a Bridge it has (else
-`404 not_found`). Firmware does not call these.
+`404 not_found`). Firmware does not call these. Like every session request that
+changes something, a write must come from the console's own pages
+(`403 invalid_origin` otherwise; § "Human APIs").
 
 | Method | Path | Body → result |
 | --- | --- | --- |
@@ -934,7 +950,7 @@ Session cookie, scoped to the signed-in account and a Bridge it has (else
 | `POST` | `/api/bridges/{bridgeid}/networks/sync` | The Wi‑Fi networks page calls it every 30 s while visible: every switch on that Bridge polls fast (30 s) for 15 min. Returns the same body as `GET` |
 | `POST` | `/api/bridges/{bridgeid}/networks` | `{ role, ssid, seals }`. A role the home has no network for: adds it as current. `primary` or `secondary` that has one: prepares a change (`next`). `409 change_pending` (a change is already prepared for the role), `409 use_replace` (`backup` that exists) |
 | `PUT` | `/api/bridges/{bridgeid}/networks/backup` | `{ ssid, seals }`: replace the backup. `primary` and `secondary` answer `409 use_change`; `409 network_in_use` (with `switches`) when a switch that would get the new backup is on its current backup now |
-| `PUT` | `/api/bridges/{bridgeid}/networks/{id}/seals` | `{ seals }`: add blobs for switches that lack one ("re-enter the password", a switch whose key became usable later) |
+| `PUT` | `/api/bridges/{bridgeid}/networks/{id}/seals` | `{ seals }`: add blobs for switches that lack one ("re-enter the password", a switch whose key became usable later). A switch whose new row would drop the credential it reports in `wifi` gets nothing and is listed in `in_use` (and `skipped`); the others are stored. A `primary` or `secondary` it is on may be replaced by the item (the firmware keeps the old one until it joins a listed one of that role); its `backup`, or its only credential of a role the item doesn't replace, may not |
 | `DELETE` | `/api/bridges/{bridgeid}/networks/{role}/next` | Cancel the prepared change. `409 change_in_use` once any switch reported `wifi` on it; `409 no_change` |
 | `POST` | `/api/bridges/{bridgeid}/networks/{role}/finish` | Promote now → `{ promoted: [mac…], not_moved: [mac…] }`. `409 no_change` |
 | `DELETE` | `/api/bridges/{bridgeid}/networks/{role}` | Remove the `secondary` or `backup` (and its change, if any) from every switch. `409 primary_required`; `409 network_in_use` (with `switches`: macs on it now) |
@@ -1006,19 +1022,35 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
   `fingerprint` is the held key's fingerprint (§ "Switch Wi‑Fi key"), or
   `null`; `pending_fingerprint` the pending key's, or `null`. Show the
   unusual-key alert when `conflict` is not `null` or `key` is `pending`.
-- `reenter` lists items dropped after a `net_error` (`{ id, role, ssid }`).
+- `reenter` lists items marked "re-enter the password" (`{ id, role, next, ssid }`):
+  dropped after a `net_error`, or voided by a pin of a new key.
+- A role's newest console item counts its "re-enter" rows too (a newer item
+  every holder must re-enter still outranks an older one), except an item held
+  only by Blocked switches that never received it.
 - The UI reads each switch's key, conflict and capability per Bridge from this
   `GET`; `GET /api/switches` gains no field for them.
 - No response carries `sealed`: only the poll to its own switch does.
 - Every write in the table answers the same body as `GET` (after the change),
-  plus `skipped` (macs that got no blob) for create, replace and `seals`, and
-  `promoted` / `not_moved` for finish.
+  plus `skipped` (macs that got no blob) for create, replace and `seals`,
+  `in_use` for `seals`, and `promoted` / `not_moved` for finish.
 
 ---
 
 ## Human APIs (session cookie, not the device token)
 
 Used by the console UI. Firmware does not call these.
+
+**Origin check (CSRF).** A request with the session cookie whose method is not
+`GET`, `HEAD` or `OPTIONS`, to any path under `/api/` except Better Auth's own
+`/api/auth/*`, must show it comes from the console's own pages: a
+`Sec-Fetch-Site: same-origin` header, or, when the browser sends no
+`Sec-Fetch-Site`, an `Origin` header naming the host the request was sent to
+(the first value of `x-forwarded-host`, else `host`) or the console's public URL
+(`BETTER_AUTH_URL`). Anything else, a missing or `null` `Origin` included,
+answers `403 invalid_origin` and does nothing. A cookie caller from a script
+must send `Origin` or `Sec-Fetch-Site` itself. The session cookie is
+`SameSite=Lax`, which a sibling subdomain (same site) still receives. Device,
+CI and webhook callers send no session cookie and are not checked.
 
 | Method | Path | Body / result |
 | --- | --- | --- |
@@ -1036,7 +1068,7 @@ Used by the console UI. Firmware does not call these.
 | `POST` | `/api/bridges/{bridgeid}/ota` | offer the current release to every switch on that Bridge that can update over Wi-Fi and is behind (never a downgrade); returns `{ offered: [mac…] }` |
 | `POST` | `/api/switches/{mac}/replace-config` | switch `ahead`: moves `rev` past the switch's so its next poll takes the console's config. `409 not_ahead` otherwise |
 | `PATCH` | `/api/switches/{mac}` | `{ "label": "Kitchen" }` or `{ "label": null }` — console display name |
-| `DELETE` | `/api/switches/{mac}` | remove the switch (its recipes, pages and Simple channels go with it) and revoke its key unless another switch of the account uses it → `{ removed: true, key_revoked }`; `404 not_found`; `409 switch_blocked` while the switch is Blocked (§ Home Wi‑Fi networks). The board then gets `401` (§ Auth) and keeps its NVS recipes; Setup's Link to console adds it back |
+| `DELETE` | `/api/switches/{mac}` | remove the switch (its recipes, pages and Simple channels go with it) and revoke its key unless another switch of the account uses it → `{ removed: true, key_revoked }`; `404 not_found` only when there was no such switch when the request started; `409 switch_blocked` while the switch is Blocked (§ Home Wi‑Fi networks), read in the same statement as the delete; `503 busy` when the row changed under the delete and is neither gone nor Blocked (retry). A second request for a switch another request just removed answers `{ removed: true, key_revoked: false }`. The board then gets `401` (§ Auth) and keeps its NVS recipes; Setup's Link to console adds it back |
 | `GET` | `/api/switches/{mac}/channels` | Simple channel settings (`channelSettings[]`). Round Display: `400 round_switch_uses_pages` |
 | `PUT` | `/api/switches/{mac}/channels` | replace Simple channel settings; increments `rev`. Round: `400 round_switch_uses_pages` |
 | `GET` | `/api/switches/{mac}/pages` | round pages + recipes |

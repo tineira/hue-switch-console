@@ -188,6 +188,42 @@ export function newestConsoleId(ids: string[]): string | null {
 }
 
 /**
+ * The id a role's card and cells count: the newest console item among the switches' current
+ * (not `next`) rows of the role, re-enter rows included, so a newer item every holder must
+ * re-enter still outranks an older one (a switch left on the older item is not "received"). An
+ * item that exists only on Blocked switches that never received it is not counted: they get
+ * nothing more, so it would show no switch at all. Null when there is no console item (boards
+ * set over USB). Shared by the server (lib/wifi.ts homeView) and the pages (roleItem).
+ */
+export function roleNewestId(
+  switches: { blocked: boolean; rows: { id: string; role: WifiRole; next: boolean; reenter: boolean; delivered: boolean }[] }[],
+  role: WifiRole,
+): string | null {
+  const ids: string[] = [];
+  for (const sw of switches) {
+    for (const row of sw.rows) {
+      if (row.role !== role || row.next) continue;
+      // A re-enter row is never delivered.
+      if (sw.blocked && (row.reenter || !row.delivered)) continue;
+      ids.push(row.id);
+    }
+  }
+  return newestConsoleId(ids);
+}
+
+/**
+ * Whether a switch holds a Wi-Fi key, as the server judges it for the OTA guard
+ * (app/api/device/config/route.ts, app/api/switches/[mac]/ota): a confirmed or trusted key, or a
+ * pending one (`pending_fingerprint`). A missing summary (the Wi-Fi networks of its Bridge are
+ * not loaded) counts as no key; the server, which always has the row, fails closed instead.
+ */
+export function holdsWifiKey(
+  summary: { fingerprint: string | null; pending_fingerprint: string | null } | null | undefined,
+): boolean {
+  return Boolean(summary && (summary.fingerprint || summary.pending_fingerprint));
+}
+
+/**
  * How many of the home's roles a switch has received as current (its row for the role's newest
  * item is delivered), out of the roles the home has. `held` counts the roles it has any current
  * row for.
@@ -204,15 +240,26 @@ export function heldRoles(home: HomeNetworks, item: HomeSwitch): { held: number;
 }
 
 /**
- * A role's current console item, the one the card counts (lib/wifi.ts homeView): the newest
- * console id among the switches' current rows of that role, with its SSID. Null when the role has
- * only boards' own (`u`) rows: the console has no item, and no password, to send then.
+ * A role's current console item, the one the card counts (lib/wifi.ts homeView, roleNewestId),
+ * with its SSID. Null when the role has only boards' own (`u`) rows: the console has no item, and
+ * no password, to send then.
  */
 export function roleItem(home: HomeNetworks, role: WifiRole): { id: string; role: WifiRole; ssid: string } | null {
-  const rows = home.switches.flatMap((sw) => sw.networks.filter((n) => n.role === role && !n.next));
-  const id = newestConsoleId(rows.map((n) => n.id));
-  const row = id === null ? undefined : rows.find((n) => n.id === id);
-  return row ? { id: row.id, role, ssid: row.ssid } : null;
+  const id = roleNewestId(
+    home.switches.map((sw) => ({
+      blocked: sw.blocked,
+      rows: [
+        ...sw.networks.map((n) => ({ ...n, reenter: false })),
+        ...sw.reenter.map((r) => ({ id: r.id, role: r.role, next: r.next, reenter: true, delivered: false })),
+      ],
+    })),
+    role,
+  );
+  if (id === null) return null;
+  const row =
+    home.switches.flatMap((sw) => sw.networks).find((n) => n.id === id && !n.next) ??
+    home.switches.flatMap((sw) => sw.reenter).find((r) => r.id === id && !r.next);
+  return row ? { id, role, ssid: row.ssid } : null;
 }
 
 /** Why a switch that doesn't hold a network gets no copy of it from "Send to … more switches". */
@@ -238,9 +285,9 @@ export function missingText(reason: MissingReason, role: WifiRole): string {
  * at its next poll): it is not touched. A switch with only a board's (`u`) row or an older
  * console item of the role does not hold it. A switch with a "re-enter the password" mark for
  * the item is left to that banner. Of the rest, `targets` are those `sealTargets` would seal to;
- * `left` names the others with the reason. The seals route (lib/wifi.ts addSeals) drops a
- * target's other current row of the role without a `net_in_use` check, so a switch joined on
- * another network of the role right now is left out too (`in_use`).
+ * `left` names the others with the reason. A switch joined on another network of the role right
+ * now is left out too (`in_use`): the page does not offer to replace the network a switch is on
+ * (the seals route, lib/wifi.ts addSeals, also refuses a backup or the only row of a role then).
  *
  * `replaces`: the targets that hold another current network of the role, with its SSID; the
  * seals route drops that row for them.

@@ -515,6 +515,12 @@ export async function recordConfigPoll(input: {
   otaError: string | null;
   /** The switch runs the current release: the offer is done (§3.2). */
   otaDone: boolean;
+  /**
+   * The offer can't be delivered: the current release is below the home Wi-Fi feature version
+   * and the switch holds a Wi-Fi key (lib/ota.ts wifiDowngradeBlocked). The offer is withdrawn,
+   * so Switches stops showing it as on its way; its last error is kept.
+   */
+  otaWithdrawn?: boolean;
 }) {
   await sql()`
     update switches
@@ -525,7 +531,10 @@ export async function recordConfigPoll(input: {
           when ${input.firmware}::text is null then firmware_seen_at
           else now()
         end,
-        ota_offered_at = case when ${input.otaDone} then null else ota_offered_at end,
+        ota_offered_at = case
+          when ${input.otaDone} or ${input.otaWithdrawn === true} then null
+          else ota_offered_at
+        end,
         ota_error = case
           when ${input.otaDone} then null
           else coalesce(${input.otaError}::text, ota_error)
@@ -1112,16 +1121,28 @@ export function isRoundSwitch(row: { product: SwitchProduct }): boolean {
  * so the board cannot register itself back; it gets 401 and keeps its saved recipes.
  *
  * A Blocked switch (home Wi-Fi Block) is never removed: it keeps its row, and so its Block, until
- * Setup's Link to console. The check is part of the delete itself, so a Block that commits while
- * this runs is never missed (`blocked`: the row is there and Blocked; nothing was done).
+ * Setup's Link to console. One statement: the delete, the revoke and the read of the row as it was
+ * when the statement started (`seen`) share one snapshot, so a Block or a Link that commits while
+ * this runs is never misread.
+ *
+ * - `removed`: this statement deleted it.
+ * - `not_found`: there was no such switch when the statement started.
+ * - `blocked`: it was Blocked when the statement started (nothing done).
+ * - `gone`: it was there and not Blocked, but this statement did not delete it: another request
+ *   deleted it first (a double submit), or a Block committed while the delete waited for the row.
+ *   One read after the statement tells which: `removed` (the row is gone; its key was handled by
+ *   the request that deleted it) or `blocked`; `busy` when the row is there and not Blocked.
  */
 export async function removeSwitch(
   userId: string,
   mac: string,
-): Promise<{ removed: boolean; keyRevoked: boolean; blocked: boolean }> {
-  // One statement: every CTE sees the rows as they were, so "another switch" excludes this mac.
+): Promise<{ outcome: "removed" | "not_found" | "blocked" | "busy"; keyRevoked: boolean }> {
+  // Every CTE sees the rows as they were, so "another switch" excludes this mac.
   const rows = await sql()`
-    with gone as (
+    with seen as (
+      select wifi_blocked_at is not null as blocked from switches
+      where user_id = ${userId} and mac = ${mac}
+    ), gone as (
       delete from switches
       where user_id = ${userId} and mac = ${mac} and wifi_blocked_at is null
       returning api_key_id
@@ -1135,19 +1156,24 @@ export async function removeSwitch(
         )
       returning k.id
     )
-    select (select count(*) from gone)::int as removed, (select count(*) from revoked)::int as revoked
+    select (select count(*) from gone)::int as removed,
+      (select count(*) from revoked)::int as revoked,
+      (select count(*) from seen)::int as seen,
+      coalesce((select bool_or(blocked) from seen), false) as blocked
   `;
-  const r = rows[0] as { removed: number; revoked: number };
-  if (Number(r.removed) > 0) return { removed: true, keyRevoked: Number(r.revoked) > 0, blocked: false };
-  // Nothing deleted: Blocked, or not there. Read it after the statement, so a Block that
-  // committed during the delete is seen.
+  const r = rows[0] as { removed: number; revoked: number; seen: number; blocked: boolean };
+  if (Number(r.removed) > 0) return { outcome: "removed", keyRevoked: Number(r.revoked) > 0 };
+  if (Number(r.seen) === 0) return { outcome: "not_found", keyRevoked: false };
+  if (r.blocked === true) return { outcome: "blocked", keyRevoked: false };
+  // It was there, unblocked, and this statement did not delete it.
   const left = await sql()`
     select wifi_blocked_at is not null as blocked from switches
     where user_id = ${userId} and mac = ${mac}
     limit 1
   `;
-  const blocked = (left[0] as { blocked?: boolean } | undefined)?.blocked === true;
-  return { removed: false, keyRevoked: false, blocked };
+  const now = left[0] as { blocked?: boolean } | undefined;
+  if (!now) return { outcome: "removed", keyRevoked: false };
+  return { outcome: now.blocked === true ? "blocked" : "busy", keyRevoked: false };
 }
 
 /**

@@ -183,7 +183,7 @@ Not a recipe. Does not call the Bridge.
 
 Angular position 1–100, PUT on release. Target = the page's **dimmer set** (§8.2), not an extra slot.
 
-- **Group** target: GET the `grouped_light` first. If the group is off, one PUT of `on` + `dimming`, which turns it on at that level. If any light of the group is on, one PUT of `dimming` only, so the lights that are off stay off. (Round firmware 0.10.0 and later; older firmware sends only `dimming`, so dimming an off group shows the level and then falls back to off.)
+- **Group** target: GET the `grouped_light` first. If the group is off, one PUT of `on` + `dimming`, which turns it on at that level. If any light of the group is on, one PUT of `dimming` only, so the lights that are off stay off. If the GET fails, the PUT carries `dimming` only, as if the group were on: an off group stays off, and the face shows the level until the next poll brings the group's state back (about 20 s). (Round firmware 0.10.0 and later; older firmware sends only `dimming`, so dimming an off group shows the level and then falls back to off.)
 - **Action lights** target: GET those lights; PUT `dimming` only to the ones that are `on`. If none is on, PUT `on` + `dimming` to all of the set. The ring % is **absolute** (all lights that are on end at the same 1–100), not a relative scale.
 - No target → no ring.
 
@@ -205,9 +205,9 @@ On a page with `face: "fill"` the whole glass is the switch. There is no ring an
 | Vertical drag | Dim of the page's `dim` set (§8.2) to the finger's height (below). Sent once, on release. No `dim` → the drag does nothing |
 | Horizontal swipe | Page change (§6.3); the axis is always horizontal while a Fill page exists (rule 26) |
 
-**Dim (Round firmware 0.10.0 and later).** The dim is absolute: once the drag starts, the finger's height is the level. A band at the top (about the top 12% of the glass) is 100%, a band at the bottom is the minimum, linear in between, so one slide reaches 100% or 1% from anywhere on the glass. When the drag starts, the fill glides quickly to the finger, then follows it. The bottom of the circle turns the light off: below a thin strip that holds 1%, the page shows `Off` while the finger is there, and releasing there sends only an off (no brightness). Moving back up in the same drag brings the level back. A drag that started with the light off and ends there sends nothing. A tap that turns the light back on brings back the level it had before. The bands are measured up from the edge of the round glass under the finger, so they work away from the middle too. Older firmware dims relative to the start of the drag: up brighter, down dimmer.
+**Dim (Round firmware 0.10.0 and later).** The dim is absolute: once the drag starts, the finger's height is the level. A band at the top (about the top 12% of the glass) is 100%, a band at the bottom is the minimum, linear in between, so one slide reaches 100% or 1% from anywhere on the glass. When the drag starts, the fill glides quickly to the finger, then follows it. The bottom of the circle turns the light off: below a thin strip that holds 1%, the page shows `Off` while the finger is there, and releasing there sends only an off (no brightness). Moving back up in the same drag brings the level back. A drag that started with the light off and ends there sends nothing. A tap that turns the light back on (an on or toggle recipe) brings back the level it had before; a tap that recalls a scene sets the scene's own levels instead. The bands are measured up from the edge of the round glass under the finger, so they work away from the middle too. Older firmware dims relative to the start of the drag: up brighter, down dimmer.
 
-Drawing: the light fills the circle from the bottom up to its level, in the theme's `fillOn` over `bg`; off = no fill. The page name and the active-scene line (§5.2) are drawn in the existing built-in font, and the page dots stay at the bottom (§5.1). No instruction copy, as in §5.2.
+Drawing: the light fills the circle from the bottom up to its level, in the theme's `fillOn` over `bg`; off = no fill. The page name, the active-scene line (§5.2) and the level (or `Off`) are drawn in Figtree, the antialiased font the Round uses since firmware 0.9.0; the page dots stay at the bottom (§5.1). No instruction copy, as in §5.2.
 
 ---
 
@@ -322,7 +322,7 @@ Behavior on ring release (1–100 absolute):
 
 | `dim.mode` | PUT |
 | --- | --- |
-| `group` | GET the `grouped_light`. If it is off → one PUT of `on` + `dimming` (the drag **turns it on**). If any light of the group is on → one `dimming` PUT only; the lights that are off stay off. |
+| `group` | GET the `grouped_light`. If it is off → one PUT of `on` + `dimming` (the drag **turns it on**). If any light of the group is on → one `dimming` PUT only; the lights that are off stay off. If the GET fails → one `dimming` PUT only (an off group stays off). |
 | `lights` | GET those `rid`s. PUT `dimming` only to the `on` ones. If **none** is on → PUT `on` + `dimming` to all of the set. |
 
 A stale rid (404) is skipped, like an orphan recipe. Two lights: at most two PUTs to `/light` (within the Bridge's rate limit).

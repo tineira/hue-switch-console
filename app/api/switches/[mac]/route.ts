@@ -119,12 +119,14 @@ export async function DELETE(
     // Blocked check is inside the delete statement (removeSwitch).
     await ensureSchema();
     const result = await removeSwitch(user.id, mac);
-    if (result.blocked) {
+    if (result.outcome === "blocked") {
       return jsonError(409, "switch_blocked", {
         details: "This switch is blocked. Link it to the console again with Setup before removing it.",
       });
     }
-    if (!result.removed) return jsonError(404, "not_found");
+    if (result.outcome === "not_found") return jsonError(404, "not_found");
+    // The row changed under the delete and is neither gone nor Blocked: try again.
+    if (result.outcome === "busy") return jsonError(503, "busy");
     return jsonOk({ removed: true, key_revoked: result.keyRevoked });
   } catch (err) {
     return databaseError(err);

@@ -152,9 +152,9 @@ describe("a prepared change", () => {
   });
 
   it("groups re-enter items, and finds switches on the backup", () => {
-    const a = sw("000000000001", { reenter: [{ id: "c7", role: "backup", ssid: "Phone" }] });
+    const a = sw("000000000001", { reenter: [{ id: "c7", role: "backup", next: false, ssid: "Phone" }] });
     const b = sw("000000000002", {
-      reenter: [{ id: "c7", role: "backup", ssid: "Phone" }],
+      reenter: [{ id: "c7", role: "backup", next: false, ssid: "Phone" }],
       net_in_use: { id: "c7", role: "backup", next: false, ssid: "Phone" },
     });
     const h = home([a, b]);
@@ -329,7 +329,7 @@ describe("Send to {n} more switches: the target list", () => {
 
   it("leaves a blocked switch out, and a switch marked re-enter to its own banner", () => {
     const blocked = sw("000000000002", { blocked: true });
-    const reenter = sw("000000000003", { reenter: [{ id: "c5", role: "backup", ssid: "Phone" }] });
+    const reenter = sw("000000000003", { reenter: [{ id: "c5", role: "backup", next: false, ssid: "Phone" }] });
     const { targets, left } = missingTargets(home([holder("000000000001"), blocked, reenter]), "c5");
     expect(targets).toEqual([]);
     expect(left.map((l) => [l.item.mac, l.reason])).toEqual([["000000000002", "blocked"]]);
