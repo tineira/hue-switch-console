@@ -171,6 +171,23 @@ describe("Wi-Fi requests carry the password only inside sealed", () => {
     await checkAll({ role: "backup", ssid: "Phone" });
   });
 
+  it("seals to the frozen key it is given (F4), never the key in the data passed for names", async () => {
+    // The page's latest load says aabbccddee01 has another key; the form froze the old one.
+    const later = await switchKeys();
+    const data = home([homeSwitch("aabbccddee01", { wifi_pk: later.wifiPk }), switches[1]]);
+    const frozen = [{ mac: "aabbccddee01", wifi_pk: keys.aabbccddee01.wifiPk }];
+    const outcome = await submitNetwork(BRIDGE, { kind: "add", role: "backup" }, "Phone", PASSWORD, data, undefined, subtle, frozen);
+    expect(outcome).toMatchObject({ ok: true, sealedFor: 1 });
+    const body = JSON.parse(sent[0].body!) as { seals: Record<string, { wifi_pk: string }> };
+    expect(Object.keys(body.seals)).toEqual(["aabbccddee01"]);
+    expect(body.seals.aabbccddee01.wifi_pk).toBe(keys.aabbccddee01.wifiPk);
+    await checkAll({ role: "backup", ssid: "Phone" });
+    sent = [];
+    const reenter = await submitReenter(BRIDGE, { id: "c7", role: "backup", ssid: "Phone" }, PASSWORD, data, frozen, undefined, subtle);
+    expect(reenter).toMatchObject({ ok: true, sealedFor: 1 });
+    expect(JSON.parse(sent[0].body!).seals.aabbccddee01.wifi_pk).toBe(keys.aabbccddee01.wifiPk);
+  });
+
   it("re-enters a password for one item, with that item's role and SSID", async () => {
     const outcome = await submitReenter(BRIDGE, { id: "c7", role: "backup", ssid: "Tomas’s iPhone" }, PASSWORD, home(), ["aabbccddee02"], undefined, subtle);
     expect(outcome.ok).toBe(true);

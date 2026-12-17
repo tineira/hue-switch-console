@@ -278,8 +278,9 @@ of the switch's Bridge open (the same 15-minute window, set by
 
 Otherwise the switch is idle, and its poll lands on a shared 30-minute slot
 (UTC :00 and :30) at a fixed offset of 0–59 s that the console derives from
-its MAC: the value is the number of seconds until that time, skipping a slot
-less than 30 s away (so 30–1830 s). Every switch then polls within the same
+its MAC: the value is the number of seconds until that time, rounded up,
+skipping a slot less than 30 s away (so 31–1830 s: a slot exactly 30 s away
+gets 31, one second late, so an idle value is never the fast 30). Every switch then polls within the same
 minute, and the console's database wakes once per slot instead of once per
 switch. Each response recomputes the delay from the console's clock, so the
 board needs no clock of its own and its timer drift never adds up. Firmware

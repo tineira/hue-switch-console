@@ -34,6 +34,7 @@ import {
 import { SYNC_REFRESH_MS } from "@/lib/config-sync";
 import { formatWhen, nextCheckIn } from "@/lib/check-in";
 import { replyOrder } from "@/lib/reply-order";
+import { removeErrorText } from "@/lib/remove-text";
 import { CheckInRows, OnlineDot } from "@/app/switches/check-in-row";
 import type { BridgeSwitch, LoadedBridge } from "@/lib/bridge-switches";
 import type {
@@ -776,11 +777,7 @@ export function SwitchesWorkspace({
       const res = await fetch(url, { method: "DELETE" });
       const body = (await res.json().catch(() => ({}))) as { error?: string; key_revoked?: boolean };
       if (!res.ok) {
-        setError(
-          body.error === "bridge_has_switches"
-            ? `${name} still has switches. Remove them first.`
-            : `Could not remove ${name}. Try again.`,
-        );
+        setError(removeErrorText(body.error, name));
         return;
       }
       setRemoveAsk(null);

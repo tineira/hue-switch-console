@@ -8,6 +8,7 @@ import {
   replaceBackup,
   sealForSwitches,
   type HomeSwitch,
+  type SealTarget,
   type WifiResult,
   type WifiRole,
   type WriteResult,
@@ -36,8 +37,11 @@ export type NetworkForm =
   | { kind: "replace"; role: "backup" };
 
 export type SubmitOutcome =
-  /** `unusable`: switches whose key can't be sealed to; they got nothing. */
-  | { ok: true; sealedFor: number; skipped: string[]; unusable: string[] }
+  /**
+   * `unusable`: switches whose key can't be sealed to; they got nothing. `inUse`: switches the
+   * seals route left out because the new row would drop the network they are on now (`in_use`).
+   */
+  | { ok: true; sealedFor: number; skipped: string[]; unusable: string[]; inUse: string[] }
   | { ok: false; problem: string }
   | { ok: false; failed: WifiResult<WriteResult> & { ok: false } }
   /** The form changed or closed while sealing: nothing was sent. */
@@ -66,14 +70,16 @@ function nameOf(home: HomeData, mac: string): string {
 }
 
 /**
- * Seals for every target, then calls `send` with the copies. Shared by both submits: browser
- * support first, a switch whose key can't be sealed to is left out and named, any other
- * failure stops before anything is sent.
+ * Seals for each target, to the key it carries (the form's frozen key, never one read from a
+ * later load), then calls `send` with the copies. Shared by both submits: browser support first,
+ * a switch whose key can't be sealed to is left out and named, any other failure stops before
+ * anything is sent. `home` only names switches and checks the Bridge.
  */
 async function sealAndSend(
   bridgeid: string,
   home: HomeData,
-  macs: string[] | null,
+  targets: SealTarget[],
+  explicit: boolean,
   role: WifiRole,
   ssid: string,
   password: string,
@@ -82,10 +88,8 @@ async function sealAndSend(
   send: (seals: Awaited<ReturnType<typeof sealForSwitches>>["seals"]) => Promise<WifiResult<WriteResult>>,
 ): Promise<SubmitOutcome> {
   if (!sameBridge(home.bridgeid, bridgeid)) return { ok: false, problem: "This page's data is for another Bridge. Reload the page." };
-  const switches = macs ? home.switches.filter((sw) => macs.includes(sw.mac)) : home.switches;
-  const { targets } = sealTargets(switches);
   if (targets.length === 0) {
-    return { ok: false, problem: macs ? "None of these switches can receive it yet." : "No switch on this Bridge can receive it yet." };
+    return { ok: false, problem: explicit ? "None of these switches can receive it yet." : "No switch on this Bridge can receive it yet." };
   }
   const crypto = subtle ?? browserSubtle();
   if (!crypto || !(await canSeal(crypto))) return { ok: false, problem: CANT_SEAL };
@@ -100,12 +104,21 @@ async function sealAndSend(
   if (Object.keys(sealed.seals).length === 0) return { ok: false, problem: unusableProblem(unusable) };
   const result = await send(sealed.seals);
   if (!result.ok) return { ok: false, failed: result };
-  return { ok: true, sealedFor: Object.keys(sealed.seals).length, skipped: result.data.skipped ?? [], unusable };
+  const inUse = Array.isArray(result.data.in_use) ? (result.data.in_use as unknown[]).filter((mac): mac is string => typeof mac === "string") : [];
+  return { ok: true, sealedFor: Object.keys(sealed.seals).length, skipped: result.data.skipped ?? [], unusable, inUse };
+}
+
+/** `macs` names switches to look up in `home`; `SealTarget`s are sealed as they are (frozen keys). */
+function resolveTargets(home: HomeData, chosen: SealTarget[] | string[] | null): SealTarget[] {
+  if (chosen === null) return sealTargets(home.switches).targets;
+  if (chosen.every((entry): entry is SealTarget => typeof entry !== "string")) return chosen;
+  const macs = chosen as string[];
+  return sealTargets(home.switches.filter((sw) => macs.includes(sw.mac))).targets;
 }
 
 /**
- * Seals the password for every switch on the Bridge that has a usable key, then sends the SSID
- * and the sealed copies. `ssid` is sent exactly as sealed.
+ * Seals the password for `targets` (default: every switch on the Bridge that has a usable key),
+ * then sends the SSID and the sealed copies. `ssid` is sent exactly as sealed.
  */
 export async function submitNetwork(
   bridgeid: string,
@@ -115,30 +128,31 @@ export async function submitNetwork(
   home: HomeData,
   isCurrent: StillCurrent = () => true,
   subtle?: SubtleCrypto,
+  targets: SealTarget[] | null = null,
 ): Promise<SubmitOutcome> {
   const problem = ssidProblem(ssid) ?? formPasswordProblem(password);
   if (problem) return { ok: false, problem };
-  return sealAndSend(bridgeid, home, null, form.role, ssid, password, isCurrent, subtle, (seals) =>
+  return sealAndSend(bridgeid, home, resolveTargets(home, targets), targets !== null, form.role, ssid, password, isCurrent, subtle, (seals) =>
     form.kind === "replace" ? replaceBackup(bridgeid, ssid, seals) : createNetwork(bridgeid, form.role, ssid, seals),
   );
 }
 
 /**
- * "Re-enter the password" for one item (`id`, with its own role and SSID), sealed for the
- * switches named in `macs` that have a usable key.
+ * "Re-enter the password" for one item (`id`, with its own role and SSID), sealed for `targets`:
+ * frozen `SealTarget`s as they are, or switches named by mac that have a usable key.
  */
 export async function submitReenter(
   bridgeid: string,
   item: { id: string; role: WifiRole; ssid: string },
   password: string,
   home: HomeData,
-  macs: string[],
+  targets: SealTarget[] | string[],
   isCurrent: StillCurrent = () => true,
   subtle?: SubtleCrypto,
 ): Promise<SubmitOutcome> {
   const problem = formPasswordProblem(password);
   if (problem) return { ok: false, problem };
-  return sealAndSend(bridgeid, home, macs, item.role, item.ssid, password, isCurrent, subtle, (seals) =>
+  return sealAndSend(bridgeid, home, resolveTargets(home, targets), true, item.role, item.ssid, password, isCurrent, subtle, (seals) =>
     addSeals(bridgeid, item.id, seals),
   );
 }

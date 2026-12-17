@@ -150,8 +150,47 @@ export function firmwareLine(item: { product: string; firmware: string | null },
     : `needs ${productName(item.product)} ${need.needs} or later, which is not released yet`;
 }
 
+// Characters that print as nothing, as a blank, or reorder the text around them: C0/C1 controls,
+// no-break and other non-ASCII spaces, the soft hyphen, the combining grapheme joiner, Hangul and
+// Mongolian fillers, zero-width and joiner characters, line and paragraph separators, bidi marks,
+// embeddings, overrides and isolates, the word joiner and invisible operators, the byte-order
+// mark, and tag characters.
+const INVISIBLE =
+  /[\u0000-\u001f\u007f-\u009f\u00a0\u00ad\u034f\u061c\u115f\u1160\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\u3164\ufeff\uffa0\u{e0000}-\u{e007f}]/u;
+const PICTOGRAPH = /\p{Extended_Pictographic}/u;
+
+function codeOf(ch: string): string {
+  return `[U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}]`;
+}
+
+/**
+ * An SSID as the page shows it: every invisible, blank or bidi character written out as
+ * `[U+202E]`, and spaces at either end as `[U+0020]`, so a name a switch reported (a stolen device
+ * key can choose it) can't hide characters or flip the text around it. A zero-width joiner between
+ * two emoji (as in a family emoji) is kept, so emoji sequences stay readable. Display only: what is
+ * sealed and sent is always the SSID itself.
+ */
+export function visibleSsid(ssid: string): string {
+  const chars = Array.from(ssid);
+  let start = 0;
+  while (start < chars.length && chars[start] === " ") start++;
+  let end = chars.length;
+  while (end > start && chars[end - 1] === " ") end--;
+  const out = chars.map((ch, i) => {
+    if (ch === " ") return i < start || i >= end ? codeOf(ch) : ch;
+    if (!INVISIBLE.test(ch)) return ch;
+    if (ch === "\u200d") {
+      // Before it: a pictograph, maybe followed by a variation selector; after it: a pictograph.
+      const before = chars[i - 1] === "\ufe0f" ? chars[i - 2] : chars[i - 1];
+      if (before && PICTOGRAPH.test(before) && chars[i + 1] && PICTOGRAPH.test(chars[i + 1])) return ch;
+    }
+    return codeOf(ch);
+  });
+  return out.join("");
+}
+
 export function networkText(item: NetworkItem): string {
-  return `${ROLE_LABEL[item.role]} · ${item.ssid}`;
+  return `${ROLE_LABEL[item.role]} · ${visibleSsid(item.ssid)}`;
 }
 
 /** Items a switch could not open: one group per item, with the switches that need it again. */
@@ -167,11 +206,150 @@ export function reenterGroups(home: HomeNetworks): { id: string; role: WifiRole;
   return [...groups.values()];
 }
 
-/** Switches that can take a prepared change now but have no copy of it (their key became usable later). */
-export function lateForChange(home: HomeNetworks, next: RoleNext): HomeSwitch[] {
-  return home.switches.filter(
-    (item) => skipReason(item) === null && !item.networks.some((network) => network.id === next.id) && !item.reenter.some((entry) => entry.id === next.id),
-  );
+/**
+ * The SSIDs of a switch's current (not `next`) rows of `role`, console (`c`) and board (`u`) rows
+ * alike, in row order, without repeats. Divergence is read from these, never from
+ * `roles[role].current` (a summary that can mix a switch's `c` and `u` rows).
+ */
+export function currentSsids(item: HomeSwitch, role: WifiRole): string[] {
+  const out: string[] = [];
+  for (const network of item.networks) {
+    if (network.role !== role || network.next) continue;
+    if (!out.includes(network.ssid)) out.push(network.ssid);
+  }
+  return out;
+}
+
+/** The SSIDs these switches are on for `role`, each once, in the order the switches list them. */
+export function heldSsids(switches: HomeSwitch[], role: WifiRole): string[] {
+  const out: string[] = [];
+  for (const item of switches) for (const ssid of currentSsids(item, role)) if (!out.includes(ssid)) out.push(ssid);
+  return out;
+}
+
+/**
+ * How a primary or secondary change of `ssid` (S, the network the owner chose on the card, Tomas
+ * 2026-12-17, TIN-1534 #3) splits the switches: it goes only to the switches on S (`on`) and to
+ * those with no network of the role (`none`, it becomes their first of the role); the others keep
+ * theirs and are named (`keeps`: "Office keeps Casa2"). S is the owner's choice, never a count:
+ * a stolen device key must not be able to pick it by reporting a name.
+ */
+export function roleDivergence(
+  switches: HomeSwitch[],
+  role: WifiRole,
+  ssid: string | null,
+): { ssid: string | null; on: HomeSwitch[]; none: HomeSwitch[]; keeps: { item: HomeSwitch; ssid: string }[] } {
+  const on: HomeSwitch[] = [];
+  const none: HomeSwitch[] = [];
+  const keeps: { item: HomeSwitch; ssid: string }[] = [];
+  for (const item of switches) {
+    const held = currentSsids(item, role);
+    if (held.length === 0) none.push(item);
+    else if (ssid !== null && held.includes(ssid)) on.push(item);
+    else keeps.push({ item, ssid: held[0] });
+  }
+  return { ssid, on, none, keeps };
+}
+
+/** The SSID most of `switches` are on for `role` (a tie goes to the switch listed first), or null. */
+function mostHeldSsid(switches: HomeSwitch[], role: WifiRole): string | null {
+  const counts = new Map<string, number>();
+  for (const item of switches) for (const ssid of currentSsids(item, role)) counts.set(ssid, (counts.get(ssid) ?? 0) + 1);
+  let best: string | null = null;
+  for (const [name, count] of counts) if (best === null || count > (counts.get(best) ?? 0)) best = name;
+  return best;
+}
+
+/** The SSID a prepared change replaces: the one most of its holders are on now (null if none is). */
+export function changeReplaces(home: HomeNetworks, role: WifiRole, next: RoleNext): string | null {
+  // The change went only to switches on S or with none of the role, so its holders hold S alone;
+  // the count only settles a holder that moved over USB since.
+  const holders = home.switches.filter((item) => item.networks.some((network) => network.id === next.id));
+  return mostHeldSsid(holders, role);
+}
+
+/**
+ * Switches that can take a prepared change now but have no copy of it (their key became usable
+ * later), under the same rule as the change itself: a switch with no network of the role, or one
+ * on the SSID the change replaces (`changeReplaces`). When no holder has a current network of the
+ * role (the change went only to switches without one), only switches without one qualify: a
+ * network nobody chose to replace is never replaced late.
+ */
+export function lateEligible(home: HomeNetworks, role: WifiRole, next: RoleNext): HomeSwitch[] {
+  const replaces = changeReplaces(home, role, next);
+  return home.switches.filter((item) => {
+    if (skipReason(item) !== null) return false;
+    if (item.networks.some((network) => network.id === next.id) || item.reenter.some((entry) => entry.id === next.id)) return false;
+    const held = currentSsids(item, role);
+    return held.length === 0 || (replaces !== null && held.includes(replaces));
+  });
+}
+
+/** Switches that could take the change but keep another network of the role ("Office keeps Casa2"). */
+export function lateKept(home: HomeNetworks, role: WifiRole, next: RoleNext): { item: HomeSwitch; ssid: string }[] {
+  const replaces = changeReplaces(home, role, next);
+  const out: { item: HomeSwitch; ssid: string }[] = [];
+  for (const item of home.switches) {
+    if (skipReason(item) !== null) continue;
+    if (item.networks.some((network) => network.id === next.id) || item.reenter.some((entry) => entry.id === next.id)) continue;
+    const held = currentSsids(item, role);
+    if (held.length > 0 && (replaces === null || !held.includes(replaces))) out.push({ item, ssid: held[0] });
+  }
+  return out;
+}
+
+/**
+ * A send form's targets, taken when it opens (NEW-A): each switch with the key it was sealed for
+ * and the SSID of the role it was on (null: none). The form shows these; a later load never adds
+ * to them, and a send seals only to the ones still the same (`narrowTargets`).
+ */
+export type FrozenTarget = { mac: string; wifi_pk: string; ssid: string | null; name: string };
+
+export function freezeTargets(switches: HomeSwitch[], role: WifiRole, ssidOf?: (item: HomeSwitch) => string | null): FrozenTarget[] {
+  const out: FrozenTarget[] = [];
+  for (const item of switches) {
+    if (skipReason(item) !== null || !item.wifi_pk) continue;
+    out.push({ mac: item.mac, wifi_pk: item.wifi_pk, ssid: ssidOf ? ssidOf(item) : (currentSsids(item, role)[0] ?? null), name: switchName(item) });
+  }
+  return out;
+}
+
+/** Whether a switch still has the role state it was frozen with: no network of the role, or still on `ssid`. */
+function sameRoleState(item: HomeSwitch, role: WifiRole, ssid: string | null): boolean {
+  const held = currentSsids(item, role);
+  return ssid === null ? held.length === 0 : held.includes(ssid);
+}
+
+/**
+ * The frozen targets that may still be sealed for, read against `home` (the latest load): the
+ * switch is still there, still usable, with the same key and the same role state, and still
+ * passes the path's own rule (`keep`). The others are `dropped`. Nothing is ever added.
+ */
+export function narrowTargets(
+  frozen: FrozenTarget[],
+  home: HomeNetworks,
+  role: WifiRole,
+  keep: (item: HomeSwitch) => boolean = () => true,
+): { send: SealTarget[]; dropped: FrozenTarget[] } {
+  const send: SealTarget[] = [];
+  const dropped: FrozenTarget[] = [];
+  for (const target of frozen) {
+    const item = home.switches.find((sw) => sw.mac === target.mac);
+    const same =
+      item !== undefined &&
+      skipReason(item) === null &&
+      item.wifi_pk === target.wifi_pk &&
+      sameRoleState(item, role, target.ssid) &&
+      keep(item);
+    if (same) send.push({ mac: target.mac, wifi_pk: target.wifi_pk });
+    else dropped.push(target);
+  }
+  return { send, dropped };
+}
+
+/** Usable switches in `home` that are not among the frozen targets but would be now: reopen the form to include them. */
+export function newTargets(frozen: FrozenTarget[], candidates: HomeSwitch[]): HomeSwitch[] {
+  return candidates.filter((item) => skipReason(item) === null && !frozen.some((target) => target.mac === item.mac));
 }
 
 /**

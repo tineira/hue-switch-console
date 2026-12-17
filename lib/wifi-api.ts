@@ -55,6 +55,10 @@ export function wifiErrorText(result: { status: number; error: string }, fallbac
       return "This switch has no unusual key to block anymore.";
     case "not_dismissable":
       return "This alert can't be dismissed: confirm the key with Setup or block the switch.";
+    case "invalid_origin":
+      // The console refused a write that didn't come from its own page (lane 1's Origin check):
+      // usually a page left open across a deploy or a browser that strips the headers.
+      return `${fallback}: the console didn't accept it from this page. Reload the page.`;
     case "busy":
       return `${fallback}: the console is busy with this switch. Try again in a moment.`;
     case "not_found":

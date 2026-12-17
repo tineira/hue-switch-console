@@ -10,7 +10,16 @@ import {
   heldRoles,
   keyAlert,
   firmwareFact,
-  lateForChange,
+  changeReplaces,
+  currentSsids,
+  freezeTargets,
+  heldSsids,
+  lateEligible,
+  lateKept,
+  narrowTargets,
+  newTargets,
+  roleDivergence,
+  visibleSsid,
   missingTargets,
   missingText,
   newestConsoleId,
@@ -148,7 +157,7 @@ describe("a prepared change", () => {
     expect(changeStateOf(received, NEXT)).toBe("received");
     expect(changeStateOf(waiting, NEXT)).toBe("waiting");
     expect(changeStateOf(late, NEXT)).toBe("none");
-    expect(lateForChange(home([moved, received, waiting, late, old], NEXT), NEXT).map((s) => s.mac)).toEqual(["000000000004"]);
+    expect(lateEligible(home([moved, received, waiting, late, old], NEXT), "primary", NEXT).map((s) => s.mac)).toEqual(["000000000004"]);
   });
 
   it("groups re-enter items, and finds switches on the backup", () => {
@@ -378,5 +387,130 @@ describe("Send to {n} more switches: the target list", () => {
     const prepared = home([sw("000000000001", { networks: [PRIMARY, { id: "c4", role: "primary", next: true, ssid: "Casa", delivered: true }] }), sw("000000000002")]);
     expect(missingTargets(prepared, "c4")).toEqual({ item: null, targets: [], left: [], replaces: [] });
     expect(missingTargets(home([holder("000000000001"), sw("000000000002")]), "c9").item).toBeNull();
+  });
+});
+
+// Tomas, 2026-12-17 (TIN-1534 #3): a primary or secondary change goes only to the switches on the
+// SSID it replaces and to those with none of the role; the others keep theirs and are named.
+describe("switches on different SSIDs for one role", () => {
+  const row = (id: string, ssid: string, next = false, role: "primary" | "secondary" = "primary") => ({ id, role, next, ssid, delivered: true });
+  const on = (mac: string, ...networks: ReturnType<typeof row>[]) => sw(mac, { networks, net_in_use: null });
+
+  it("reads each switch's current rows, c and u alike, never the next one", () => {
+    const item = on("000000000001", row("u1", "Casa"), row("c2", "Casa"), row("c3", "Casa2"), row("c9", "Nuevo", true));
+    expect(currentSsids(item, "primary")).toEqual(["Casa", "Casa2"]);
+    expect(currentSsids(item, "secondary")).toEqual([]);
+  });
+
+  it("S is the owner's pick, never a count: the minority network can be chosen and the rest keep theirs", () => {
+    const kitchen = on("000000000001", row("c1", "Casa"));
+    const hall = on("000000000002", row("u1", "Casa2"));
+    const office = on("000000000003", row("u2", "Casa2"));
+    expect(heldSsids([kitchen, hall, office], "primary")).toEqual(["Casa", "Casa2"]);
+    const split = roleDivergence([kitchen, hall, office], "primary", "Casa");
+    expect(split.ssid).toBe("Casa");
+    expect(split.on.map((x) => x.mac)).toEqual(["000000000001"]);
+    expect(split.keeps.map(({ item, ssid }) => [item.mac, ssid])).toEqual([
+      ["000000000002", "Casa2"],
+      ["000000000003", "Casa2"],
+    ]);
+    expect(roleDivergence([kitchen, hall, office], "primary", "Casa2").on.map((x) => x.mac)).toEqual(["000000000002", "000000000003"]);
+  });
+
+  it("mixed c and u rows count the same; a switch on S by either is in", () => {
+    const a = on("000000000001", row("u1", "Casa"));
+    const b = on("000000000002", row("c4", "Casa"), row("u7", "Casa2"));
+    const c = on("000000000003", row("u2", "Casa2"));
+    const split = roleDivergence([a, b, c], "primary", "Casa");
+    expect(split.on.map((x) => x.mac)).toEqual(["000000000001", "000000000002"]);
+    expect(split.keeps.map(({ ssid }) => ssid)).toEqual(["Casa2"]);
+  });
+
+  it("a switch with no network of the role gets it as its first; with no S only those go", () => {
+    const a = on("000000000001", row("c1", "Arriba", false, "secondary"));
+    const c = on("000000000003");
+    const split = roleDivergence([a, c], "secondary", "Arriba");
+    expect(split.none.map((x) => x.mac)).toEqual(["000000000003"]);
+    expect(roleDivergence([a, c], "secondary", null)).toMatchObject({ ssid: null, on: [], none: [c] });
+    expect(roleDivergence([a, c], "secondary", null).keeps.map(({ ssid }) => ssid)).toEqual(["Arriba"]);
+  });
+
+  it("a late copy follows the change's rule: on the SSID it replaces, or with none of the role", () => {
+    const next: RoleNext = { ...NEXT, id: "c9", ssid: "Casa" };
+    const holder = on("000000000001", row("c1", "Casa"), row("c9", "Casa", true));
+    const sameSsid = on("000000000002", row("u3", "Casa"));
+    const other = on("000000000003", row("c5", "Casa2"));
+    const empty = on("000000000004");
+    const blocked = sw("000000000005", { blocked: true, networks: [] });
+    const data = home([holder, sameSsid, other, empty, blocked], next);
+    expect(changeReplaces(data, "primary", next)).toBe("Casa");
+    expect(lateEligible(data, "primary", next).map((x) => x.mac)).toEqual(["000000000002", "000000000004"]);
+    expect(lateKept(data, "primary", next).map(({ item, ssid }) => [item.mac, ssid])).toEqual([["000000000003", "Casa2"]]);
+  });
+
+  it("when no holder has a current network of the role, only switches with none take it late", () => {
+    const next: RoleNext = { ...NEXT, id: "c9", ssid: "Casa" };
+    const holder = on("000000000001", row("c9", "Casa", true));
+    const onCasa = on("000000000002", row("u3", "Casa"));
+    const empty = on("000000000003");
+    const data = home([holder, onCasa, empty], next);
+    expect(changeReplaces(data, "primary", next)).toBeNull();
+    expect(lateEligible(data, "primary", next).map((x) => x.mac)).toEqual(["000000000003"]);
+    expect(lateKept(data, "primary", next).map(({ item }) => item.mac)).toEqual(["000000000002"]);
+  });
+});
+
+// NEW-A: a send form's targets are frozen when it opens; a send seals only to the ones still the same.
+describe("frozen send targets", () => {
+  const casa = (mac: string, extra: Partial<HomeSwitch> = {}) => sw(mac, { wifi_pk: `${mac.slice(-1)}`.repeat(43), ...extra });
+
+  it("freezes usable switches with their key and role SSID, and names them", () => {
+    const frozen = freezeTargets([casa("000000000001", { label: "Kitchen" }), sw("000000000002", { key: "pending", wifi_pk: undefined })], "primary");
+    expect(frozen).toEqual([{ mac: "000000000001", wifi_pk: "1".repeat(43), ssid: "Casa", name: "Kitchen" }]);
+  });
+
+  it("keeps only targets with the same key, the same role state, still usable and still passing the rule", () => {
+    const frozen = freezeTargets([casa("000000000001"), casa("000000000002"), casa("000000000003"), casa("000000000004"), casa("000000000005")], "primary");
+    const fresh = home([
+      casa("000000000001"),
+      casa("000000000002", { wifi_pk: "x".repeat(43) }), // a new key since the form opened
+      casa("000000000003", { networks: [{ id: "u9", role: "primary", next: false, ssid: "Casa2", delivered: true }] }), // moved to another SSID
+      casa("000000000004", { conflict: "key" }), // no longer usable
+      // 000000000005 is gone
+      casa("000000000006"), // new: never added
+    ]);
+    const { send, dropped } = narrowTargets(frozen, fresh, "primary");
+    expect(send).toEqual([{ mac: "000000000001", wifi_pk: "1".repeat(43) }]);
+    expect(dropped.map((t) => t.mac)).toEqual(["000000000002", "000000000003", "000000000004", "000000000005"]);
+    expect(narrowTargets(frozen, fresh, "primary", () => false).send).toEqual([]);
+    expect(newTargets(frozen, fresh.switches).map((x) => x.mac)).toEqual(["000000000006"]);
+  });
+
+  it("a switch frozen without the role is dropped once it has one", () => {
+    const frozen = freezeTargets([casa("000000000001", { networks: [] })], "secondary");
+    expect(frozen[0].ssid).toBeNull();
+    const fresh = home([casa("000000000001", { networks: [{ id: "u2", role: "secondary", next: false, ssid: "Arriba", delivered: true }] })]);
+    expect(narrowTargets(frozen, fresh, "secondary").send).toEqual([]);
+  });
+});
+
+describe("visibleSsid (F2)", () => {
+  it("writes out invisible and bidi characters, and leaves the rest alone", () => {
+    expect(visibleSsid("Casa")).toBe("Casa");
+    expect(visibleSsid("Tomás’s iPhone 🏠")).toBe("Tomás’s iPhone 🏠");
+    expect(visibleSsid("Casa\u202Eevil")).toBe("Casa[U+202E]evil");
+    expect(visibleSsid("Ca\u200Bsa\uFEFF")).toBe("Ca[U+200B]sa[U+FEFF]");
+    expect(visibleSsid("a\u2066b\u2069\u0007")).toBe("a[U+2066]b[U+2069][U+0007]");
+    // Separators, fillers, the combining grapheme joiner, no-break spaces and tag characters.
+    expect(visibleSsid("a\u2028b\u2029")).toBe("a[U+2028]b[U+2029]");
+    expect(visibleSsid("\u115F\u1160\u3164\uFFA0\u034F")).toBe("[U+115F][U+1160][U+3164][U+FFA0][U+034F]");
+    expect(visibleSsid("Casa\u00A0Wifi\u3000")).toBe("Casa[U+00A0]Wifi[U+3000]");
+    expect(visibleSsid("Casa\u{E0041}")).toBe("Casa[U+E0041]");
+    // Spaces at either end are written out; spaces inside stay.
+    expect(visibleSsid(" Casa  Wifi  ")).toBe("[U+0020]Casa  Wifi[U+0020][U+0020]");
+    // A zero-width joiner inside an emoji sequence stays; anywhere else it is written out.
+    expect(visibleSsid("Home \u{1F468}\u200D\u{1F469}\u200D\u{1F467}")).toBe("Home \u{1F468}\u200D\u{1F469}\u200D\u{1F467}");
+    expect(visibleSsid("\u2764\uFE0F\u200D\u{1F525}")).toBe("\u2764\uFE0F\u200D\u{1F525}");
+    expect(visibleSsid("Ca\u200Dsa")).toBe("Ca[U+200D]sa");
   });
 });

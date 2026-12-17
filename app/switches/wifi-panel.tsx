@@ -14,6 +14,7 @@ import {
   onBackup,
   sinceText,
   switchName,
+  visibleSsid,
 } from "@/lib/wifi-home";
 import { wifiKeyFingerprint } from "@/lib/wifi-seal";
 
@@ -143,8 +144,9 @@ export function WifiBridgeLink({ bridgeid }: { bridgeid: string }) {
 export function BackupBanner({ home, link = false }: { home: HomeNetworks; link?: boolean }) {
   const backup = onBackup(home);
   if (backup.length === 0) return null;
-  const ssids = [...new Set(backup.map((item) => item.net_in_use?.ssid).filter(Boolean))];
-  const homeNames = [...new Set([...home.roles.primary.current, ...home.roles.secondary.current].map((group) => group.ssid))];
+  // Written out with visibleSsid: these names can come from the switches (F2).
+  const ssids = [...new Set(backup.map((item) => item.net_in_use?.ssid).filter((ssid): ssid is string => Boolean(ssid)))].map(visibleSsid);
+  const homeNames = [...new Set([...home.roles.primary.current, ...home.roles.secondary.current].map((group) => visibleSsid(group.ssid)))];
   const count = backup.length === 1 ? "1 switch is" : `${backup.length} switches are`;
   return (
     <div role="status" className="flex flex-wrap items-center gap-3 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-3 text-sm">
@@ -432,7 +434,7 @@ export function SwitchWifiPanel({
           {item.wifi_capable && item.networks.length > 0
             ? item.networks
                 .filter((network) => !network.next)
-                .map((network) => `${ROLE_LABEL[network.role]} ${network.ssid}`)
+                .map((network) => `${ROLE_LABEL[network.role]} ${visibleSsid(network.ssid)}`)
                 .join(" · ")
             : "One network, set up over USB"}
           {item.networks.some((network) => network.next) ? " · new password prepared" : ""}
