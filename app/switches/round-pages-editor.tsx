@@ -9,10 +9,34 @@ import {
 import { RoomGrid } from "@/app/switches/room-grid";
 import { RoundDial } from "@/app/switches/round-dial";
 import {
+  groupLights,
   summarizeGesture,
   targetInGroup,
   type GestureAction,
 } from "@/lib/gestures";
+import {
+  CONTROLS_OPTIONS,
+  PAIR_TO_SIDES_NOTICE,
+  SWAP_NOTICE,
+  TO_SIDES_NOTICE,
+  changeToSides,
+  changeToWholeScreen,
+  controlsNote,
+  pageControls,
+  pickSideLight,
+  roundGestureLabel,
+  setSidesDoubleTap,
+  sideSummary,
+  sidesBlockedReason,
+  sidesDimRow,
+  sidesDoubleTapNote,
+  sidesDoubleTapSummary,
+  sidesSceneNote,
+  toWholeNotice,
+  twoLightPairAsSides,
+  type PageControls,
+  type PageSide,
+} from "@/lib/page-controls";
 import {
   MAX_ROUND_PAGES,
   MAX_SCREEN_TIMEOUT_SEC,
@@ -29,8 +53,9 @@ import {
   pageHasTwoLights,
   pageNameFromGroup,
   pickableGroups,
+  recipeScenes,
+  recipeShapeFor,
   fillDimNote,
-  showsSplitFaceNote,
 } from "@/lib/pages";
 import { sortRoomsThenZones } from "@/lib/list-order";
 import { ROUND_THEMES, roundThemeById } from "@/lib/round-themes";
@@ -78,10 +103,10 @@ const FILL_FIRMWARE_NOTE =
 const FILL_AXIS_REASON =
   "Fill pages use up and down to dim, so pages change with a left or right swipe.";
 
-const GESTURES: { event: RoundEvent; label: string }[] = [
-  { event: "short", label: "Tap" },
-  { event: "double_click", label: "Double tap" },
-];
+const WHOLE_GESTURES: RoundEvent[] = ["short", "double_click"];
+const SIDES: PageSide[] = ["left", "right"];
+
+const CONTROLS_NOTE_ID = "page-controls-note";
 
 function moveItem<T>(list: T[], index: number, dir: -1 | 1): T[] {
   const to = index + dir;
@@ -122,6 +147,7 @@ function recipeAction(recipe: RoundRecipe | undefined): GestureAction {
 export function RoundPagesEditor({
   snapshot,
   draft,
+  firmware,
   openGesture,
   onOpenGesture,
   onChange,
@@ -129,6 +155,8 @@ export function RoundPagesEditor({
 }: {
   snapshot: TopologySnapshot;
   draft: RoundDraft;
+  /** The firmware this switch last reported; null when it never did. */
+  firmware: string | null;
   openGesture: string | null;
   onOpenGesture: (key: string | null) => void;
   onChange: (next: RoundDraft) => void;
@@ -150,7 +178,7 @@ export function RoundPagesEditor({
   const pageRecipes = page ? recipes.filter((recipe) => recipe.pageId === page.id) : [];
   const sample =
     pageRecipes
-      .map((recipe) => (recipe.action === "recall_scene" ? recipe.targets?.[0]?.name : null))
+      .map((recipe) => recipeScenes(recipe)[0]?.name ?? null)
       .find(Boolean) ?? null;
   const rooms = sortRoomsThenZones(pickableGroups(snapshot));
   const room = page?.group ? rooms.find((item) => item.id === page.group?.rid) : undefined;
@@ -248,7 +276,15 @@ export function RoundPagesEditor({
     const without = recipes.filter(
       (recipe) => !(recipe.pageId === page.id && recipe.event === event),
     );
-    onChange({ ...draft, recipes: next ? [...without, next] : without });
+    const list = next ? [...without, next] : without;
+    // Tap and double tap on two different lights is what a save stores as left and right:
+    // show it now, and say so, instead of changing the page behind the person's back.
+    const asSides = twoLightPairAsSides(list, page.id);
+    onChange({ ...draft, recipes: asSides ?? list });
+    if (asSides) {
+      onOpenGesture(null);
+      onNotice(PAIR_TO_SIDES_NOTICE);
+    }
   }
 
   function setAction(event: RoundEvent, action: GestureAction) {
@@ -261,7 +297,7 @@ export function RoundPagesEditor({
         pageId: page.id,
         event,
         action: "recall_scene",
-        targets: current?.action === "recall_scene" ? (current.targets ?? []) : [],
+        targets: recipeScenes(current),
       });
     } else if (action === "toggle" || action === "on" || action === "off") {
       setRecipe(event, {
@@ -284,15 +320,50 @@ export function RoundPagesEditor({
     setRecipe(event, { pageId: page.id, event, action: "recall_scene", targets });
   }
 
+  // What this switch runs: left and right need Round 0.17.0, and below it a two-light page is the
+  // older tap and double tap pair, drawn as the classic split face.
+  const shape = recipeShapeFor(firmware);
+  const controls: PageControls = page ? pageControls(recipes, page.id) : "whole";
+  const sided = controls === "sides";
+  const roomName = room?.name ?? "this group";
+  const roomLights = page?.group ? groupLights(snapshot, page.group) : [];
+  const sidesBlocked = sidesBlockedReason(roomName, roomLights.length);
   const pageSplit = page ? pageHasTwoLights(recipes, page.id) : false;
-  const pageFace = page ? drawnPageFace(page, recipes) : "classic";
+  const pageFace = page ? drawnPageFace(page, recipes, shape) : "classic";
   const dim = page ? computeDim(pageRecipes, page.group?.groupedLightRid, snapshot) : null;
-  const ringText =
-    dim?.mode === "group"
-      ? `Dims ${room?.name ?? "the group"} (lights that are on)`
-      : dim?.mode === "lights"
-        ? `Dims ${lightList(dim.rids.map((rid) => snapshot.lights.find((light) => light.id === rid)?.name ?? "a light"))}`
-        : "Unused";
+  const dimRow =
+    page && sided
+      ? sidesDimRow({ face: pageFace, dim, recipes, pageId: page.id, snapshot })
+      : {
+          label: "Ring",
+          text:
+            dim?.mode === "group"
+              ? `Dims ${room?.name ?? "the group"} (lights that are on)`
+              : dim?.mode === "lights"
+                ? `Dims ${lightList(dim.rids.map((rid) => snapshot.lights.find((light) => light.id === rid)?.name ?? "a light"))}`
+                : "Unused",
+        };
+
+  function setControls(next: PageControls) {
+    if (!page?.group || next === controls) return;
+    const changed =
+      next === "sides"
+        ? changeToSides(recipes, page.id, roomLights.map((light) => light.id))
+        : changeToWholeScreen(recipes, page.id, page.group);
+    if (!changed) return;
+    onChange({ ...draft, recipes: changed });
+    // The two lights are a start, not the person's choice: open the first side to check them.
+    onOpenGesture(next === "sides" ? `${page.id}:left` : null);
+    onNotice(next === "sides" ? TO_SIDES_NOTICE : toWholeNotice(roomName));
+  }
+
+  function setSideLight(side: PageSide, rid: string) {
+    if (!page) return;
+    const picked = pickSideLight(recipes, page.id, side, rid);
+    if (picked.recipes === recipes) return;
+    onChange({ ...draft, recipes: picked.recipes });
+    if (picked.swapped) onNotice(SWAP_NOTICE);
+  }
 
   return (
     <div className="border-t border-line">
@@ -358,7 +429,7 @@ export function RoundPagesEditor({
                         pageCount={0}
                         activeIndex={0}
                         on
-                        face={drawnPageFace(item, recipes)}
+                        face={drawnPageFace(item, recipes, shape)}
                         split={pageHasTwoLights(recipes, item.id)}
                         size={STRIP_DIAL}
                       />
@@ -461,7 +532,7 @@ export function RoundPagesEditor({
               </div>
               {page.face === "fill" ? (
                 <p className="text-xs text-pretty text-muted">
-                  {FILL_FIRMWARE_NOTE} {fillDimNote(Boolean(dim), showsSplitFaceNote(page, recipes))}
+                  {FILL_FIRMWARE_NOTE} {fillDimNote(Boolean(dim), sided, shape)}
                 </p>
               ) : null}
               <button
@@ -576,37 +647,145 @@ export function RoundPagesEditor({
               </div>
 
               {page.group ? (
-                <div className="flex flex-col gap-2">
-                  {GESTURES.map(({ event, label }) => {
-                    const recipe = findRoundRecipe(recipes, page.id, event);
-                    const action = recipeAction(recipe);
-                    const key = `${page.id}:${event}`;
-                    const scenes = recipe?.action === "recall_scene" ? (recipe.targets ?? []) : [];
-                    return (
-                      <GesturePicker
-                        key={key}
-                        label={label}
-                        summary={summarizeGesture(action, recipe?.target, scenes, snapshot, "Does nothing")}
-                        muted={action === "none"}
-                        open={openGesture === key}
-                        onToggle={() => onOpenGesture(openGesture === key ? null : key)}
-                        options={ROUND_OPTIONS}
-                        action={action}
-                        onAction={(next) => setAction(event, next)}
-                        group={page.group as PageGroup}
-                        snapshot={snapshot}
-                        target={recipe?.target ?? null}
-                        onTarget={(target) => setTarget(event, target)}
-                        scenes={scenes}
-                        onScenes={(next) => setScenes(event, next)}
-                      />
-                    );
-                  })}
-                  <p className="mt-1 flex gap-3.5 text-[13px] text-muted">
-                    <span className="w-[88px] shrink-0 text-xs font-medium">Ring</span>
-                    <span>{ringText}</span>
-                  </p>
-                </div>
+                <>
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 pl-[17px]">
+                      <span
+                        id="page-controls-label"
+                        className="w-[88px] shrink-0 text-xs font-medium text-muted"
+                      >
+                        Controls
+                      </span>
+                      <div
+                        className="flex flex-wrap gap-1.5"
+                        role="group"
+                        aria-labelledby="page-controls-label"
+                      >
+                        {CONTROLS_OPTIONS.map(({ value, label }) => {
+                          const selected = controls === value;
+                          // Focusable while unavailable, so the reason below is read out.
+                          const unavailable = value === "sides" && !selected && Boolean(sidesBlocked);
+                          return (
+                            <button
+                              key={value}
+                              type="button"
+                              aria-pressed={selected}
+                              aria-disabled={unavailable || undefined}
+                              aria-describedby={unavailable ? CONTROLS_NOTE_ID : undefined}
+                              onClick={() => {
+                                if (!unavailable) setControls(value);
+                              }}
+                              className={
+                                unavailable
+                                  ? "cursor-not-allowed rounded-md border border-line px-3 py-1.5 text-sm opacity-40"
+                                  : choiceClass(selected)
+                              }
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <p id={CONTROLS_NOTE_ID} className="pl-[17px] text-xs text-pretty text-muted">
+                      {controlsNote({ controls, blocked: sidesBlocked, shape })}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col gap-2">
+                    {sided
+                      ? SIDES.map((side) => {
+                          const other: PageSide = side === "left" ? "right" : "left";
+                          const recipe = findRoundRecipe(recipes, page.id, side);
+                          const otherRid = findRoundRecipe(recipes, page.id, other)?.target?.rid;
+                          const key = `${page.id}:${side}`;
+                          return (
+                            <GesturePicker
+                              key={key}
+                              label={roundGestureLabel(side)}
+                              summary={sideSummary(recipe, snapshot)}
+                              muted={!recipe?.target}
+                              open={openGesture === key}
+                              onToggle={() => onOpenGesture(openGesture === key ? null : key)}
+                              action="toggle"
+                              wholeGroup={false}
+                              targetLabel={`Light on the ${side}`}
+                              targetHint={(id) => (id === otherRid ? `on the ${other}, swaps` : null)}
+                              group={page.group as PageGroup}
+                              snapshot={snapshot}
+                              target={recipe?.target ?? null}
+                              onTarget={(target) => setSideLight(side, target.rid)}
+                              scenes={[]}
+                              onScenes={() => {}}
+                            />
+                          );
+                        })
+                      : null}
+                    {sided
+                      ? (() => {
+                          const recipe = findRoundRecipe(recipes, page.id, "double_click");
+                          const action = recipeAction(recipe);
+                          const key = `${page.id}:double_click`;
+                          return (
+                            <GesturePicker
+                              key={key}
+                              label={roundGestureLabel("double_click")}
+                              summary={sidesDoubleTapSummary(recipe, snapshot)}
+                              muted={action === "none"}
+                              open={openGesture === key}
+                              onToggle={() => onOpenGesture(openGesture === key ? null : key)}
+                              options={ROUND_OPTIONS}
+                              action={action}
+                              onAction={(next) =>
+                                onChange({
+                                  ...draft,
+                                  recipes: setSidesDoubleTap(recipes, page.id, next),
+                                })
+                              }
+                              fixedTarget
+                              note={sidesDoubleTapNote(action, shape)}
+                              sceneNote={sidesSceneNote(roomName, shape)}
+                              group={page.group as PageGroup}
+                              snapshot={snapshot}
+                              target={null}
+                              onTarget={() => {}}
+                              scenes={recipeScenes(recipe)}
+                              onScenes={(next) => setScenes("double_click", next)}
+                            />
+                          );
+                        })()
+                      : null}
+                    {(sided ? [] : WHOLE_GESTURES).map((event) => {
+                      const recipe = findRoundRecipe(recipes, page.id, event);
+                      const action = recipeAction(recipe);
+                      const key = `${page.id}:${event}`;
+                      const scenes = recipeScenes(recipe);
+                      return (
+                        <GesturePicker
+                          key={key}
+                          label={roundGestureLabel(event)}
+                          summary={summarizeGesture(action, recipe?.target, scenes, snapshot, "Does nothing")}
+                          muted={action === "none"}
+                          open={openGesture === key}
+                          onToggle={() => onOpenGesture(openGesture === key ? null : key)}
+                          options={ROUND_OPTIONS}
+                          action={action}
+                          onAction={(next) => setAction(event, next)}
+                          group={page.group as PageGroup}
+                          snapshot={snapshot}
+                          target={recipe?.target ?? null}
+                          onTarget={(target) => setTarget(event, target)}
+                          scenes={scenes}
+                          onScenes={(next) => setScenes(event, next)}
+                        />
+                      );
+                    })}
+                    <p className="mt-1 flex gap-3.5 pl-[17px] text-[13px] text-muted">
+                      <span className="w-[88px] shrink-0 text-xs font-medium">{dimRow.label}</span>
+                      <span>{dimRow.text}</span>
+                    </p>
+                  </div>
+                </>
               ) : (
                 <p className="text-sm text-muted">
                   Pick a room or zone. Tap will toggle it and double tap will

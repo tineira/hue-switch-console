@@ -62,6 +62,7 @@ vi.mock("@/lib/db", () => ({
   listPages: async () => [],
   listRoundRecipes: async () => [],
   persistPageGroupAndDim: async () => false,
+  syncRecipeShape: async (sw: Sw) => sw.rev,
   incrementSwitchRev: async () => 1,
   bumpSwitchRevPast: async () => 1,
   recordConfigPoll: async (input: Record<string, unknown>) => {

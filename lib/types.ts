@@ -88,7 +88,14 @@ export type PageSwipeAxis = "horizontal" | "vertical";
 
 /** How a Round page is drawn and touched (docs/round-pages.md, Page face). */
 export type PageFace = "classic" | "fill";
-export type RoundEvent = "short" | "double_click";
+/**
+ * A page has `short`, or `left` and `right` (two lights, docs/round-pages.md §8.3); `double_click`
+ * is optional on both.
+ */
+export type RoundEvent = "short" | "double_click" | "left" | "right";
+
+/** How a Round's poll writes a two-light page: `new` (left, right) from Round 0.17.0, else `old`. */
+export type RecipeShape = "old" | "new";
 
 export type PageGroup = {
   rtype: "room" | "zone";
@@ -106,6 +113,12 @@ export type SceneListItem = {
   name: string;
 };
 
+/** One light of a two-light double tap. */
+export type LightListItem = {
+  rtype: "light";
+  rid: string;
+};
+
 export type SwitchPage = {
   id: string;
   name: string;
@@ -121,7 +134,8 @@ export type RoundRecipe = {
   event: RoundEvent;
   action: HueAction;
   target?: RecipeTarget;
-  targets?: SceneListItem[];
+  /** Scenes for `recall_scene`; the page's two lights for `on` / `off` / `toggle` of its double tap. */
+  targets?: (SceneListItem | LightListItem)[];
 };
 
 export type TopologySnapshot = {

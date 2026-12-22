@@ -115,14 +115,14 @@ Not needed in v1: triple click, long-off, double_off. Noise and long wires eat t
 
 **`momentary` channel** (push button): `short` (click), `double_click` (two clicks within the window), `hold` (held past ~800 ms; fires once while still pressed). A push button does **not** generate stable `on`/`off`. All three are configurable on every push button, BOOT included. BOOT's 3 s long press re-pairs with the Bridge unless BOOT has a `hold` recipe.
 
-**Round:** does not use this GPIO state machine. Recipe events per page: `short` (tap) and `double_click` (double tap). There is **no** `double_click` → `on` fallback on the circle (empty slot = no-op). Details: `docs/round-pages.md`.
+**Round:** does not use this GPIO state machine. Recipe events per page: `short` (tap) and `double_click` (double tap); a page with two lights has `left` and `right` instead of `short` (Round firmware 0.17.0 and later; older firmware gets them as tap and double tap). There is **no** `double_click` → `on` fallback on the circle (empty slot = no-op). Details: `docs/round-pages.md`.
 
 ## Display and recipes (Simple: per channel and event)
 
 A switch is configured against its own Bridge only. **Switches** shows every switch in the account as tabs, grouped in one section per `bridgeid`; each switch has its own URL (`/switches/<mac>`), and tabs move between switches without losing unsaved changes (pages: `docs/archive/specs/page-structure.md`). **Lights** is read-only: per Bridge, which switch gestures reach each room, zone and light, directly or through a group. Each gesture is configured where it is shown: it opens in place and offers only choices valid for it (layout: `docs/archive/specs/design-bridge-v2/`).
 
 - **Simple:** switches, one per channel the user wired, plus BOOT. Each one gets a room or zone, a type (wall switch or push button), a target and an optional name. A wall switch adds a double-click scene list; a push button adds a double-click and a hold action. A pin with no switch does nothing. Layout: `docs/archive/specs/simple-editor-v2.md`.
-- **Round:** **pages**, not GPIO. Room/zone group, tap / double tap, scene list, theme, face, axis, timeout. `docs/round-pages.md`.
+- **Round:** **pages**, not GPIO. Room/zone group, tap / double tap (or left / right / double tap for two lights), scene list, theme, face, axis, timeout. `docs/round-pages.md`.
 
 The XIAO is not drawn inside the Hue tree. A gesture's light chips are the whole room or zone (`grouped_light`) and its lights; its scene chips are that group's scenes, shown only for Cycle scenes.
 
@@ -206,9 +206,9 @@ Round: Save (PUT pages) **requires a group** on every page. The device register 
 
 Firmware < 0.3.0 gets `{ rev, recipes: [] }`.
 
-**Round** (`product: "round"`): `rev`, `product`, `pageSwipeAxis`, `screenTimeoutSec`, `pages[]` (with `face`, `group` + `dim`), `recipes[]` with `pageId`. See `docs/round-pages.md` §11.2 and `docs/device-api.md`.
+**Round** (`product: "round"`): `rev`, `product`, `pageSwipeAxis`, `screenTimeoutSec`, `pages[]` (with `face`, `group` + `dim`), `recipes[]` with `pageId`, two-light pages in the shape its firmware runs. See `docs/round-pages.md` §8.3 and §11.2 and `docs/device-api.md`.
 
-If local `rev` ≥ remote `rev`, the firmware does **not** write NVS. If remote is higher, it **replaces** the whole local array (and pages). `rev = 0` is never used as an "empty" flag: a `bridgeid` change **deletes** recipes/pages and **increments** `rev`.
+When a Round update or downgrade crosses 0.17.0, the shape of two-light pages changes and the console raises `rev` by 1 at that switch's next poll. If local `rev` ≥ remote `rev`, the firmware does **not** write NVS. If remote is higher, it **replaces** the whole local array (and pages). `rev = 0` is never used as an "empty" flag: a `bridgeid` change **deletes** recipes/pages and **increments** `rev`.
 
 ### What the firmware must do (Simple)
 

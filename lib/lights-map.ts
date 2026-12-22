@@ -6,10 +6,19 @@ import { agoText, minutesSince } from "@/lib/ago";
 import type { BridgeSwitch, LoadedBridge } from "@/lib/bridge-switches";
 import { compareBase } from "@/lib/list-order";
 import { formatMac } from "@/lib/mac";
-import { computeDim } from "@/lib/pages";
+import { roundGestureLabel } from "@/lib/page-controls";
+import {
+  computeDim,
+  drawnPageFace,
+  pageHasSides,
+  recipeLights,
+  recipeScenes,
+  recipeShapeFor,
+} from "@/lib/pages";
 import { kindLabel } from "@/lib/simple-channels";
 import type {
   RecipeTarget,
+  RoundEvent,
   RoundRecipe,
   SceneListItem,
   SimpleGesture,
@@ -243,23 +252,47 @@ export function buildLightsModel(bridge: LoadedBridge, items: BridgeSwitch[]): L
         const u: Unit = { ctx: `page ${page.name}`, title: page.name, sub: `Page ${i + 1}` };
         sw.units.push(u);
         const recipes = item.roundRecipes.filter((recipe) => recipe.pageId === page.id);
-        const roundGesture = (name: string, recipe: RoundRecipe | undefined) => {
+        const sided = pageHasSides(recipes, page.id);
+        const shape = recipeShapeFor(item.firmware);
+        const roundGesture = (event: RoundEvent) => {
+          const recipe: RoundRecipe | undefined = recipes.find((item) => item.event === event);
           if (!recipe) return;
+          // Below Round 0.17.0 a page with left and right never gets its double tap.
+          if (event === "double_click" && sided && shape === "old") return;
+          const name = roundGestureLabel(event);
+          const both = recipeLights(recipe);
           if (recipe.action === "recall_scene") {
-            const list = recipe.targets ?? [];
+            const list = recipeScenes(recipe);
             add(u, name, "scenes", scenesTarget(page.group, list), names(list));
+          } else if (both.length > 0) {
+            // The double tap of a page with left and right: both lights at once.
+            const missing = both.find((light) => !lights[light.rid]);
+            add(
+              u,
+              name,
+              recipe.action,
+              missing
+                ? { k: "x", id: missing.rid, type: "light" }
+                : { k: "l", ids: both.map((light) => light.rid) },
+            );
           } else {
             add(u, name, recipe.action, target(recipe.target, page.group?.rtype));
           }
         };
-        roundGesture("Tap", recipes.find((recipe) => recipe.event === "short"));
-        roundGesture("Double tap", recipes.find((recipe) => recipe.event === "double_click"));
+        // A page has Tap, or Left and Right; Double tap is on both kinds.
+        (["short", "left", "right", "double_click"] as const).forEach(roundGesture);
         const dim = page.dim ?? computeDim(recipes, page.group?.groupedLightRid, snapshot);
         if (dim?.mode === "group") {
           add(u, "Ring", "dim", target({ rtype: "grouped_light", rid: dim.rid }, page.group?.rtype));
         } else if (dim?.mode === "lights") {
           const ids = dim.rids.filter((id) => lights[id]);
-          if (ids.length > 0) add(u, "Ring", "dim", { k: "l", ids });
+          // On the Fill face of a page with left and right, a drag dims only its side's light.
+          const drag = sided && drawnPageFace(page, recipes, shape) === "fill";
+          if (drag) {
+            for (const id of ids) add(u, "Drag", "dim", { k: "l", ids: [id] });
+          } else if (ids.length > 0) {
+            add(u, "Ring", "dim", { k: "l", ids });
+          }
         }
       });
     } else {

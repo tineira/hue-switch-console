@@ -5,6 +5,7 @@ import {
   dimsEqual,
   groupsEqual,
   inferPageGroup,
+  isRoundEvent,
   normalizePageFace,
   planRoundWrite,
   recipeToC1,
@@ -19,9 +20,11 @@ import { sql } from "@/lib/sql";
 import type {
   Channel,
   DimSet,
+  LightListItem,
   PageGroup,
   PageSwipeAxis,
   Recipe,
+  RecipeShape,
   RoundRecipe,
   SceneListItem,
   SimpleChannelConfig,
@@ -75,6 +78,8 @@ export type SwitchRow = {
   ota_error_at: string | null;
   /** The release `ota_error` was for (TIN-1791); null when not known. */
   ota_error_version: string | null;
+  /** Round: the shape its current `rev` stands for (docs/device-api.md, "Two lights on one page"). */
+  recipe_shape: RecipeShape;
 };
 
 export type BridgeRow = {
@@ -165,6 +170,7 @@ function mapSwitch(row: Record<string, unknown>): SwitchRow {
     ota_error: row.ota_error ? String(row.ota_error) : null,
     ota_error_at: row.ota_error_at ? String(row.ota_error_at) : null,
     ota_error_version: row.ota_error_version ? String(row.ota_error_version) : null,
+    recipe_shape: row.recipe_shape === "new" ? "new" : "old",
   };
 }
 
@@ -375,7 +381,7 @@ export async function getSwitchByMac(userId: string, mac: string) {
            api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
            screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
            editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
-           ota_error_version
+           ota_error_version, recipe_shape
     from switches
     where user_id = ${userId} and mac = ${mac}
     limit 1
@@ -390,7 +396,7 @@ export async function listSwitches(userId: string) {
            api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
            screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
            editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
-           ota_error_version
+           ota_error_version, recipe_shape
     from switches
     where user_id = ${userId}
     order by last_seen_at desc nulls last
@@ -423,10 +429,10 @@ export async function upsertSwitch(row: {
   const label = existing?.label ?? row.label ?? null;
   const firmware = row.firmware ?? existing?.firmware ?? null;
   const bridgeIp = row.bridgeIp ?? existing?.bridge_ip ?? null;
-  const rev =
-    bridgeChanged || wipeToSimple
-      ? (existing?.rev ?? 0) + 1
-      : (existing?.rev ?? 0);
+  const raiseRev = bridgeChanged || wipeToSimple;
+  // Only for a new row. An existing row keeps or raises the `rev` it has when this statement
+  // writes it, not the one read above: a poll or a save may have raised it since.
+  const rev = (existing?.rev ?? 0) + (raiseRev ? 1 : 0);
   const channels = JSON.stringify(row.channels);
   const axis =
     product === "round"
@@ -456,9 +462,9 @@ export async function upsertSwitch(row: {
       bridge_ip = excluded.bridge_ip,
       channels = excluded.channels,
       api_key_id = excluded.api_key_id,
-      rev = excluded.rev,
+      rev = case when ${raiseRev}::boolean then switches.rev + 1 else switches.rev end,
       rev_changed_at = case
-        when excluded.rev is distinct from switches.rev then now()
+        when ${raiseRev}::boolean then now()
         else switches.rev_changed_at
       end,
       last_seen_at = now(),
@@ -470,7 +476,7 @@ export async function upsertSwitch(row: {
               api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
               screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
               editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
-              ota_error_version
+              ota_error_version, recipe_shape
   `;
   const sw = mapSwitch(rows[0] as Record<string, unknown>);
   if (sw.product === "round") {
@@ -493,7 +499,7 @@ export async function updateSwitchLabel(
               api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
               screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
               editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
-              ota_error_version
+              ota_error_version, recipe_shape
   `;
   if (!rows[0]) return null;
   return mapSwitch(rows[0] as Record<string, unknown>);
@@ -610,6 +616,27 @@ export async function setOtaOffer(userId: string, switchIds: string[], version: 
         end
     where user_id = ${userId} and id = any(${switchIds}::uuid[])
   `;
+}
+
+/**
+ * The poll's shape step: when the shape this switch gets now is not the one its stored `rev`
+ * stands for, `rev` goes up by 1 with the new shape, in one statement, so the switch takes the
+ * recipes again. Two polls at once: the second waits for the row, no longer matches, and reads
+ * the `rev` the first one stored. Returns the `rev` to serve.
+ */
+export async function syncRecipeShape(
+  sw: Pick<SwitchRow, "id" | "rev" | "recipe_shape">,
+  shape: RecipeShape,
+): Promise<number> {
+  if (sw.recipe_shape === shape) return sw.rev;
+  const raised = await sql()`
+    update switches
+    set recipe_shape = ${shape}, rev = rev + 1, rev_changed_at = now()
+    where id = ${sw.id} and recipe_shape <> ${shape}
+    returning rev
+  `;
+  const rows = raised.length > 0 ? raised : await sql()`select rev from switches where id = ${sw.id}`;
+  return Number((rows[0] as { rev: number }).rev);
 }
 
 /** Moves `rev` past a revision the switch holds, so the console's config wins (§4.4). */
@@ -776,6 +803,25 @@ function asTargets(value: unknown): SceneListItem[] {
   return items;
 }
 
+/** The two lights of a stored two-light double tap, or null (every other recipe). */
+function asLightPair(value: unknown): LightListItem[] | null {
+  let raw = value;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(raw) || raw.length !== 2) return null;
+  const lights: LightListItem[] = [];
+  for (const item of raw as (Record<string, unknown> | null)[]) {
+    if (item?.rtype !== "light" || typeof item.rid !== "string" || !item.rid) return null;
+    lights.push({ rtype: "light", rid: item.rid });
+  }
+  return lights;
+}
+
 function asDim(value: unknown): DimSet | null {
   let raw = value;
   if (typeof raw === "string") {
@@ -830,7 +876,7 @@ function mapPage(row: Record<string, unknown>): SwitchPage {
 
 function mapRoundRecipe(row: Record<string, unknown>): RoundRecipe {
   const action = row.action as RoundRecipe["action"];
-  const event = row.event === "double_click" ? "double_click" : "short";
+  const event = isRoundEvent(row.event) ? row.event : "short";
   const pageId = String(row.page_id);
   if (action === "recall_scene") {
     const fromJson = asTargets(row.targets);
@@ -846,6 +892,8 @@ function mapRoundRecipe(row: Record<string, unknown>): RoundRecipe {
           ];
     return { pageId, event, action: "recall_scene", targets };
   }
+  const lights = event === "double_click" ? asLightPair(row.targets) : null;
+  if (lights) return { pageId, event, action, targets: lights };
   return {
     pageId,
     event,
@@ -1004,7 +1052,8 @@ async function migrateC1RecipesForSwitch(
 }
 
 async function insertRoundRecipe(switchId: string, recipe: RoundRecipe) {
-  if (recipe.action === "recall_scene") {
+  // A scene list, or the two lights of a two-light double tap (the left one first).
+  if (recipe.action === "recall_scene" || recipe.targets?.length) {
     const targets = recipe.targets ?? [];
     const first = targets[0];
     if (!first) return;

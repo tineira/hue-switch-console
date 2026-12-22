@@ -3,6 +3,7 @@ import type {
   ChannelKind,
   HueAction,
   Light,
+  LightListItem,
   PageGroup,
   PageSwipeAxis,
   RecipeTarget,
@@ -23,6 +24,7 @@ import {
   isRoundEvent,
   isScreenTimeoutSec,
   normalizePageName,
+  pageHasSides,
   type ParsedRoundPage,
 } from "@/lib/pages";
 import { isRoundThemeId, normalizeRoundTheme } from "@/lib/round-themes";
@@ -191,6 +193,22 @@ function parseSceneList(raw: unknown): SceneListItem[] | null {
   return targets;
 }
 
+/** The lights of a two-light double tap; null when an item is not a light. */
+function parseLightList(raw: unknown): LightListItem[] | null {
+  if (!Array.isArray(raw)) return null;
+  const targets: LightListItem[] = [];
+  for (const item of raw) {
+    const target = parseRecipeTarget(item);
+    if (target?.rtype !== "light") return null;
+    targets.push({ rtype: "light", rid: target.rid });
+  }
+  return targets;
+}
+
+/**
+ * Page recipes from a PUT. `targets` next to a `target` is kept only on a page with left and
+ * right, where validateRoundConfig refuses the pair; elsewhere it is ignored.
+ */
 export function parseRoundRecipes(raw: unknown): RoundRecipe[] | null {
   if (!Array.isArray(raw)) return null;
   const recipes: RoundRecipe[] = [];
@@ -219,16 +237,23 @@ export function parseRoundRecipes(raw: unknown): RoundRecipe[] | null {
       });
       continue;
     }
+    const hasTarget = row.target !== undefined && row.target !== null;
     const target = parseRecipeTarget(row.target);
-    if (!target) return null;
+    const lights = row.event === "double_click" ? parseLightList(row.targets) : null;
+    if (hasTarget ? !target : !lights) return null;
     recipes.push({
       pageId,
       event: row.event,
       action: row.action,
-      target,
+      ...(target ? { target } : {}),
+      ...(lights ? { targets: lights } : {}),
     });
   }
-  return recipes;
+  return recipes.map((recipe) =>
+    recipe.target && recipe.targets && !pageHasSides(recipes, recipe.pageId)
+      ? { pageId: recipe.pageId, event: recipe.event, action: recipe.action, target: recipe.target }
+      : recipe,
+  );
 }
 
 function parsePageGroup(raw: unknown): PageGroup | null | undefined {

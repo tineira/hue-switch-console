@@ -23,6 +23,7 @@ import {
 import {
   DEFAULT_SCREEN_TIMEOUT_SEC,
   prepareRoundSave,
+  recipesAsSides,
   validateRoundConfig,
   withSceneNames,
 } from "@/lib/pages";
@@ -58,7 +59,7 @@ export async function GET(
     const bridge = await getBridge(user.id, sw.bridgeid);
     const snapshot = snapshotFromJson(bridge?.snapshot);
     const pages = await listPages(sw.id);
-    const recipes = await listRoundRecipes(sw.id);
+    const recipes = recipesAsSides(await listRoundRecipes(sw.id));
     return jsonOk({
       ...toSwitchPublic(sw),
       pages,
@@ -106,6 +107,8 @@ export async function PUT(
   const faceError = roundPageFaceError(raw.pages);
   if (faceError) return jsonError(400, "validation_error", { details: faceError });
   const parsedPages = parseRoundPages(raw.pages);
+  // The old two-light pair (an editor tab from before left and right) is fine too:
+  // replaceRoundConfig stores it as sides.
   const recipes = parseRoundRecipes(raw.recipes);
   if (!parsedPages || !recipes) {
     return jsonError(400, "pages[] and recipes[] are required");

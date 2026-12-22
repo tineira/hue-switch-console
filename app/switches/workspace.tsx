@@ -63,6 +63,7 @@ import {
   wifiBadge,
 } from "@/app/switches/wifi-panel";
 import { firmwareChangelogHref } from "@/lib/changelog-href";
+import { roundGestureLabel } from "@/lib/page-controls";
 import type { FirmwareNotes } from "@/lib/firmware";
 import { notesBetween } from "@/lib/firmware-notes";
 import { compareVersions } from "@/lib/web-setup/devices";
@@ -154,7 +155,7 @@ function emptySceneList(draft: RoundDraft): string | null {
   for (const recipe of draft.recipes) {
     if (recipe.action === "recall_scene" && (recipe.targets ?? []).length === 0) {
       const page = draft.pages.find((item) => item.id === recipe.pageId);
-      const gesture = recipe.event === "double_click" ? "Double tap" : "Tap";
+      const gesture = roundGestureLabel(recipe.event);
       return `Pick at least one scene for ${gesture} on ${page?.name || "a page"}, or set it to Nothing.`;
     }
   }
@@ -489,7 +490,11 @@ export function SwitchesWorkspace({
   function staleFor(item: WorkspaceSwitch): number {
     const itemSnapshot = snapshotOf(item);
     if (isRoundItem(item)) {
-      return staleRoundCount(roundDrafts[item.mac]?.recipes ?? [], itemSnapshot);
+      return staleRoundCount(
+        roundDrafts[item.mac]?.pages ?? [],
+        roundDrafts[item.mac]?.recipes ?? [],
+        itemSnapshot,
+      );
     }
     return (drafts[item.mac] ?? []).filter((config) => isSimpleChannelStale(config, itemSnapshot))
       .length;
@@ -584,7 +589,7 @@ export function SwitchesWorkspace({
     if (round && roundDraft) {
       setRoundDraft(selected.mac, {
         ...roundDraft,
-        recipes: clearStaleRoundRecipes(roundDraft.recipes, snapshot),
+        recipes: clearStaleRoundRecipes(roundDraft.pages, roundDraft.recipes, snapshot),
       });
     } else {
       setSimpleFor(selected.mac, clearStaleSimple(simpleConfigs, snapshot));
@@ -1358,6 +1363,7 @@ export function SwitchesWorkspace({
               key={selected.mac}
               snapshot={snapshot}
               draft={roundDraft}
+              firmware={syncFor(selected).firmware}
               openGesture={openGesture}
               onOpenGesture={setOpenGesture}
               onChange={(next) => setRoundDraft(selected.mac, next)}

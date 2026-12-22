@@ -11,6 +11,7 @@ import {
   listSimpleChannels,
   persistPageGroupAndDim,
   recordConfigPoll,
+  syncRecipeShape,
 } from "@/lib/db";
 import { authenticateDevice } from "@/lib/device-auth";
 import { ensureSchema } from "@/lib/ensure-schema";
@@ -22,6 +23,8 @@ import {
   computeDim,
   deviceRoundConfig,
   inferPageGroup,
+  recipeShapeFor,
+  recipesForShape,
   resolvePageGroup,
   withSceneNames,
 } from "@/lib/pages";
@@ -95,6 +98,10 @@ export async function GET(req: Request) {
     let hasConfig: boolean;
     let body: Record<string, unknown>;
     if (isRoundSwitch(sw)) {
+      // Before the pages and recipes are read, and before `rev` is compared: a new firmware
+      // version can change how two-light pages are written, and then `rev` goes up.
+      const shape = recipeShapeFor(sw.firmware);
+      const current = await syncRecipeShape(sw, shape);
       const bridge = await getBridge(device.userId, sw.bridgeid);
       const snapshot = snapshotFromJson(bridge?.snapshot);
       const pages = await listPages(sw.id);
@@ -103,7 +110,7 @@ export async function GET(req: Request) {
       const persisted = await persistPageGroupAndDim(sw.id, pages, recipes, snapshot);
       // Every Round has a default page; it is configured once a gesture is set.
       hasConfig = recipes.length > 0;
-      rev = await serve(persisted ? await incrementSwitchRev(sw.id) : sw.rev, hasConfig);
+      rev = await serve(persisted ? await incrementSwitchRev(sw.id) : current, hasConfig);
       const filled = await listPages(sw.id);
       const payloadPages = filled.map((page) => {
         const pageRecipes = recipes.filter((recipe) => recipe.pageId === page.id);
@@ -120,7 +127,7 @@ export async function GET(req: Request) {
         pageSwipeAxis: sw.page_swipe_axis,
         screenTimeoutSec: sw.screen_timeout_sec,
         pages: payloadPages,
-        recipes,
+        recipes: recipesForShape(recipes, shape),
       });
     } else if (!supportsChannelTypes(sw.firmware)) {
       // Firmware < 0.3.0 cannot run channel settings: it gets nothing to do

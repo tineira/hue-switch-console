@@ -445,8 +445,9 @@ in that case whatever is stored (`docs/round-pages.md` rule 26).
 
 `pages[].group` is the room or zone. `pages[].dim` is `null` (no ring),
 `{ "mode": "group", "rid" }` (the page's `grouped_light`), or
-`{ "mode": "lights", "rids": ["…"] }` (child lights from tap/double). There is
-no `dimTarget`.
+`{ "mode": "lights", "rids": ["…"] }` (the page's child lights: both of them on a page
+with two lights, also when its double tap cycles scenes). There is no
+`dimTarget`.
 
 `pages[].name` is UTF-8 (NFC), at most 12 characters: ASCII plus the letters
 the Round's 5×7 font can draw (ñ, á, é, í, ó, ú, ü, ç, ¿, ¡, …; the list is in
@@ -456,10 +457,65 @@ letters and folds anything else to the plain letter or drops it. Older Round
 firmware folds every name to ASCII itself.
 
 Limits the Round firmware relies on, and the console never exceeds: at most
-**6 pages**, at most **2** `dim.rids` (the tap and double-tap lights), and so
-at most 12 recipes (the firmware keeps 16). Anything past a limit is dropped
+**6 pages**, at most **2** `dim.rids` (the page's child lights), and at
+most 18 recipes (6 pages × 3) from Round 0.17.0; below it, at most 12 (that
+firmware keeps 16). Anything past a limit is dropped
 on the board without an error, so a console change that raises one needs a
 spec and a firmware release first.
+
+#### Two lights on one page
+
+A Round page can control two lights, one on each side
+(`docs/round-pages.md` §8.3). The console picks how the poll writes it from the
+`firmware` in the poll. A `firmware` that is missing or not
+`major.minor.patch` counts as none, and then the last stored version decides.
+With no version at all, the switch gets the old shape.
+
+| Round firmware | Page with two lights |
+| --- | --- |
+| Below 0.17.0, or not known (old shape) | `short` = left light, `double_click` = right light, each with a `target`. The page's own double tap is not sent |
+| 0.17.0 or later (new shape) | `left`, `right`, and `double_click` if set |
+
+The new shape, with the double tap set to turn both lights off:
+
+```json
+"recipes": [
+  { "pageId": "p1", "event": "left", "action": "toggle", "target": { "rtype": "light", "rid": "light-a" } },
+  { "pageId": "p1", "event": "right", "action": "toggle", "target": { "rtype": "light", "rid": "light-b" } },
+  {
+    "pageId": "p1",
+    "event": "double_click",
+    "action": "off",
+    "targets": [
+      { "rtype": "light", "rid": "light-a" },
+      { "rtype": "light", "rid": "light-b" }
+    ]
+  }
+]
+```
+
+A two-light page saved before `left` and `right` existed (`short` and
+`double_click` on two different lights, each `toggle`, `on` or `off`) goes to
+new firmware as `left` and `right`, both `toggle`, and to older firmware
+exactly as stored. Pages with one target, `pages[]` and `dim` are the same in
+both shapes.
+
+**`rev` after an update or a downgrade.** A switch replaces its recipes only
+when the console's `rev` is higher than its own, so the console stores which
+shape each Round's current `rev` stands for (every Round starts as old). On
+each poll, before it reads the pages and compares `rev`, it works out the shape
+for that switch; if it is not the stored one, it raises `rev` by 1 and stores
+the new shape, in one statement. Two polls at the same time raise it once, and
+both answer with the raised `rev`. A register does not change the shape and
+never lowers `rev`. The rule for a switch with a higher `rev` (§ Response
+`204`) runs after this step. For a switch at `rev` 12 on 0.16.0:
+
+| Poll | Answer |
+| --- | --- |
+| `rev=12&firmware=0.16.0` | `204` |
+| `rev=12&firmware=0.17.0` (first poll after the update) | `200`, `rev` 13, new shape |
+| `rev=13&firmware=0.17.0` | `204` |
+| `rev=13&firmware=0.16.0` (after a downgrade) | `200`, `rev` 14, old shape |
 
 A Simple switch runs at most 7 channels and 21 recipes (3 per channel).
 
@@ -467,10 +523,10 @@ Unknown MAC for this key’s account: `404`.
 
 | Recipe field | Values |
 | --- | --- |
-| `event` | Simple: `on` \| `off` \| `double_click` (maintained) or `short` \| `double_click` \| `hold` (momentary). Round: `short` \| `double_click` |
+| `event` | Simple: `on` \| `off` \| `double_click` (maintained) or `short` \| `double_click` \| `hold` (momentary). Round: `short` \| `double_click`, and from 0.17.0 `left` \| `right` |
 | `action` | `on` \| `off` \| `recall_scene` \| `toggle` \| `dim` (Simple `hold` only, firmware ≥ 0.4.0) |
-| `target` | `{ rtype: light \| grouped_light, rid }` for `on` / `off` / `toggle` / `dim` |
-| `targets[]` | 1–8 `{ rtype: scene, rid, name }` for `recall_scene` |
+| `target` | `{ rtype: light \| grouped_light, rid }` for `on` / `off` / `toggle` / `dim`, except `double_click` on a page with `left` and `right` |
+| `targets[]` | 1–8 `{ rtype: scene, rid, name }` for `recall_scene`; exactly 2 `{ rtype: light, rid }`, in any order, for `on` / `off` / `toggle` of `double_click` on a page with `left` and `right` |
 
 A wall switch's and a push button's `double_click` are always a scene list.
 A push button's `hold` is `off` on the group's `grouped_light` (only when the
@@ -1072,8 +1128,8 @@ CI and webhook callers send no session cookie and are not checked.
 | `DELETE` | `/api/switches/{mac}` | remove the switch (its recipes, pages and Simple channels go with it) and revoke its key unless another switch of the account uses it → `{ removed: true, key_revoked }`; `404 not_found` only when there was no such switch when the request started; `409 switch_blocked` while the switch is Blocked (§ Home Wi‑Fi networks), read in the same statement as the delete; `503 busy` when the row changed under the delete and is neither gone nor Blocked (retry). A second request for a switch another request just removed answers `{ removed: true, key_revoked: false }`. The board then gets `401` (§ Auth) and keeps its NVS recipes; Setup's Link to console adds it back |
 | `GET` | `/api/switches/{mac}/channels` | Simple channel settings (`channelSettings[]`). Round Display: `400 round_switch_uses_pages` |
 | `PUT` | `/api/switches/{mac}/channels` | replace Simple channel settings; increments `rev`. Round: `400 round_switch_uses_pages` |
-| `GET` | `/api/switches/{mac}/pages` | round pages + recipes |
-| `PUT` | `/api/switches/{mac}/pages` | replace pages, swipe axis, timeout, and page recipes; increments `rev`. Every page must have a group |
+| `GET` | `/api/switches/{mac}/pages` | round pages + recipes. A page with two lights always comes as `left` and `right`, also when it is stored as the older `short` + `double_click` pair |
+| `PUT` | `/api/switches/{mac}/pages` | replace pages, swipe axis, timeout, and page recipes; increments `rev`. Every page must have a group. A page with two lights takes `left` and `right` (`docs/round-pages.md` §8.3 and §12); the older `short` + `double_click` pair on two lights is accepted and stored as sides, both `toggle`. A refused save is `400 validation_error` and stores nothing |
 | | `/api/bridges/{bridgeid}/networks…`, `/api/switches/{mac}/wifi-key…`, `/api/switches/{mac}/block` | home Wi‑Fi networks, the switch's Wi‑Fi key, Block: § Home Wi‑Fi networks, "Human API for a Bridge's networks" |
 
 ### `PUT /api/switches/{mac}/channels`

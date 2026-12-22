@@ -22,7 +22,12 @@ Page 1 "Living" (room Living)
 
 Page 2 "Lamps" (room Living)
  tap → toggle Bedside 1
- double → toggle Bedside 2
+ ring → dim only Bedside 1 (if it is on)
+
+Page 3 "Bedside" (room Living), two lights (§8.3)
+ left → toggle Bedside 1
+ right → toggle Bedside 2
+ double → off both
  ring → dim only Bedside 1 and 2 (whichever are on)
 ```
 
@@ -40,7 +45,7 @@ The touch chip (CHSC6X) does not deliver gestures: tap, double tap and swipe are
 
 **Page dots.** At the bottom of the inner disc. One dot per page, in console order. The **filled** dot is the active page; the others are dim. With a single page they are not drawn. The dots are the circle's chrome, not an ornament. **Never overflow:** the whole row stays inside the inner disc; it is not clipped against the round edge nor pushed into the ring. A single row, never wrapped. See §5.1.
 
-**Center gesture.** Happens on the inner disc (radius ≤ 88). Recipe events: `short` (tap) and `double_click` (double tap). In the console **both slots are always there**; the user assigns a recipe or leaves them empty. Empty = no-op. If double has no recipe, the tap does not wait for the second-touch window. **No hold** on screen.
+**Center gesture.** Happens on the inner disc (radius ≤ 88). Recipe events: `short` (tap) and `double_click` (double tap), or, on a page with two lights, `left`, `right` and `double_click` (§8.3). A page has either `short`, or both `left` and `right`. The user assigns a recipe to tap and to double tap or leaves them empty. Empty = no-op. If double has no recipe, the tap does not wait for the second-touch window. **No hold** on screen.
 
 **Ring / dimmer.** Outer disc (radius ~96–118). Not a recipe. Drag + brightness PUT on release. Target: the **group** or **the lights in the actions**, per §8.2. Like the Hue app: only lights that are **on**; if all of the target's lights are off, the drag **turns them on** at that %. The firmware does this by sending `on` with the brightness; the Bridge does not turn an off group on from a brightness alone (§8.2).
 
@@ -152,16 +157,21 @@ The CHSC6X delivers INT + one point. Everything in this section is firmware.
 
 A stroke is classified on touch-down. It is not reclassified mid-gesture.
 
+On a page with `left` and `right` (Round firmware 0.17.0 and later) the touch-down also picks the side: `x < 120` is left, the rest is right. The side does not change during the gesture. On Classic the sides are the two halves of the inner disc; on Fill, the two halves of the glass.
+
 ### 6.2 Center — recipes
 
 | Gesture | Recipe event | Condition |
 | --- | --- | --- |
-| Tap | `short` | Little movement on release. If double **has a recipe**, waits ~350 ms for a second tap |
-| Double tap | `double_click` | Second tap within the window, same disc. Only if double has a recipe |
+| Tap | `short` | Little movement on release. If double **has a recipe**, waits 400 ms for a second tap |
+| Tap on a side | `left` or `right` | Page with two lights, Round firmware 0.17.0 and later (§8.3). Same wait as a tap |
+| Double tap | `double_click` | Second tap within the window, same disc; on a page with sides, on the same side. Only if double has a recipe |
 
 Slot without a recipe: no-op. There is **no** `double_click` → `on` fallback on the circle (that belongs to the wall's `maintained` contact).
 
-If `double_click` **has no recipe**, the tap does not wait for the second-touch window. Having a recipe on double is what delays the tap ~350 ms. There is no separate "enable gesture" checkbox.
+If `double_click` **has no recipe**, the tap does not wait for the second-touch window. Having a recipe on double is what delays the tap 400 ms. There is no separate "enable gesture" checkbox.
+
+On a page with sides, left then right quickly is two taps, not a double tap: the second touch ends the first tap's wait, and both commands reach the Bridge. A waiting command (a side tap, a double tap or a drag) is replaced only by a newer command for the same light or lights.
 
 The tap fires on **release**, never on touch-down.
 
@@ -185,6 +195,7 @@ Angular position 1–100, PUT on release. Target = the page's **dimmer set** (§
 
 - **Group** target: GET the `grouped_light` first. If the group is off, one PUT of `on` + `dimming`, which turns it on at that level. If any light of the group is on, one PUT of `dimming` only, so the lights that are off stay off. If the GET fails, the PUT carries `dimming` only, as if the group were on: an off group stays off, and the face shows the level until the next poll brings the group's state back (about 20 s). (Round firmware 0.10.0 and later; older firmware sends only `dimming`, so dimming an off group shows the level and then falls back to off.)
 - **Action lights** target: GET those lights; PUT `dimming` only to the ones that are `on`. If none is on, PUT `on` + `dimming` to all of the set. The ring % is **absolute** (all lights that are on end at the same 1–100), not a relative scale.
+- A page with sides: the ring dims both lights, as an action lights target.
 - No target → no ring.
 
 The page swipe does **not** live on the ring. The ring is not "configured" as a recipe gesture.
@@ -205,9 +216,15 @@ On a page with `face: "fill"` the whole glass is the switch. There is no ring an
 | Vertical drag | Dim of the page's `dim` set (§8.2) to the finger's height (below). Sent once, on release. No `dim` → the drag does nothing |
 | Horizontal swipe | Page change (§6.3); the axis is always horizontal while a Fill page exists (rule 26) |
 
+**Two lights (Round firmware 0.17.0 and later, §8.3).** A tap on a side runs that side's recipe, and a double tap on either side runs `double_click`. A vertical drag dims only the light of the side where the finger went down, with the rules below, off at the bottom included. The firmware finds that light in `dim.rids` **by `rid`, never by position**; if it is not there, the drag on that side does nothing. A horizontal swipe still changes page.
+
 **Dim (Round firmware 0.10.0 and later).** The dim is absolute: once the drag starts, the finger's height is the level. A band at the top (about the top 12% of the glass) is 100%, a band at the bottom is the minimum, linear in between, so one slide reaches 100% or 1% from anywhere on the glass. When the drag starts, the fill glides quickly to the finger, then follows it. The bottom of the circle turns the light off: below a thin strip that holds 1%, the page shows `Off` while the finger is there, and releasing there sends only an off (no brightness). Moving back up in the same drag brings the level back. A drag that started with the light off and ends there sends nothing. A tap that turns the light back on (an on or toggle recipe) brings back the level it had before; a tap that recalls a scene sets the scene's own levels instead. The bands are measured up from the edge of the round glass under the finger, so they work away from the middle too. Older firmware dims relative to the start of the drag: up brighter, down dimmer.
 
 Drawing: the light fills the circle from the bottom up to its level, in the theme's `fillOn` over `bg`; off = no fill. The page name, the active-scene line (§5.2) and the level (or `Off`) are drawn in Figtree, the antialiased font the Round uses since firmware 0.9.0; the page dots stay at the bottom (§5.1). No instruction copy, as in §5.2.
+
+Text colors: the page name is in `ink` (`mute` with the light off), and the active-scene line is in `mute`. On a page with sides the active-scene line is in `ink` instead, because it can sit over the right light's wave and `mute` is under 3:1 on `bright` in 19 of the 20 themes. `ink` is at least 3:1 over both `fillOn` and `bright` in every theme (`tests/round-preview.test.ts`).
+
+A page with sides (Round firmware 0.17.0 and later) draws two waves: the left light's wave is high on the left and in front, and the right light's wave is high on the right, behind, in a second color. Each wave shows its own light's level on its own side. A light that is off has no wave. Only the wave of a light whose level is not confirmed moves. Older firmware draws the classic split face (rule 24).
 
 ---
 
@@ -279,7 +296,9 @@ A recipe is still a Hue action + target(s). On Round the key is `(pageId, event)
 | `short` | `toggle` | the group's `grouped_light`; or a **child** light; or a scene list from the group |
 | `double_click` | `off` | the group's `grouped_light` (typical); or a child light; or another scene list from the group |
 
-Empty = does nothing. Saving incomplete is valid (tap only, no double). A target outside the group is rejected by the console.
+| `left`, `right` | `toggle` | one **child** light each; the two lights differ (§8.3) |
+
+Empty = does nothing. Saving incomplete is valid (tap only, no double), except one side alone. A target outside the group is rejected by the console.
 
 **Dimmer:** the user does not pick a "ring" slot. The console computes the set on save (§8.2).
 
@@ -329,11 +348,14 @@ dim: null
 
 `null` → no ring.
 
+The console computes `dim` from the stored recipes read as sides (§8.3), the same for every firmware: which shape a switch gets never changes `dim`.
+
 Rules, in this order:
 
+0. **The page has `left` and `right`** → `mode: "lights"`, `rids` = both lights, whatever the double tap does, scenes included. A light that cannot dim is left out, and `dim` is `null` if neither can (rule 4).
 1. **There is a `recall_scene` on tap or double** → `mode: "group"` (the page's `grouped_light`). A scene paints the room; the ring is the Hue app's slider.
 2. **No scenes, and some recipe targets the group's `grouped_light`** (e.g. tap = bedside lamp, double = off Living) → `mode: "group"`.
-3. **No scenes and no group action: only child lights** (e.g. tap = Bedside 1, double = Bedside 2) → `mode: "lights"`, `rids` = those lights, without duplicates. The ring does **not** touch the ceiling light or the rest of the room.
+3. **No scenes and no group action: only a child light** (e.g. tap toggles Bedside 1, double turns it off) → `mode: "lights"`, `rids` = that light. The ring does **not** touch the ceiling light or the rest of the room.
 4. Nothing dimmable → `null`. In `mode: "lights"`, dimmable = the snapshot's `caps` includes `"dim"`. If no light in the set has it, `dim: null`. A `grouped_light` target **counts as dimmable** (the Bridge decides which lights it touches).
 
 Behavior on ring release (1–100 absolute):
@@ -344,6 +366,28 @@ Behavior on ring release (1–100 absolute):
 | `lights` | GET those `rid`s. PUT `dimming` only to the `on` ones. If **none** is on → PUT `on` + `dimming` to all of the set. |
 
 A stale rid (404) is skipped, like an orphan recipe. Two lights: at most two PUTs to `/light` (within the Bridge's rate limit).
+
+### 8.3 Two lights: left and right
+
+A page can control two lights of its group, one on each side.
+
+- `left` and `right` are always `toggle` on one `light`. A page has both or neither, never with `short`.
+- `double_click` is optional. It is `on`, `off` or `toggle` on the page's two lights (`targets`, no `target`), or `recall_scene` with scenes for the whole group (§8.1). A tap on a side does not restart the scene cycle.
+- `toggle` on two lights: if any of the two is on, both go off. If both are off, both go on.
+- A light the Bridge answers with 404 is skipped, for the read and for the command. The gesture fails if no light takes the command, or if a toggle cannot read a light's state for another reason.
+
+**Pages stored before sides.** A page whose tap and double tap are two different lights, each with `toggle`, `on` or `off`, is read as sides: tap is `left`, double tap is `right`, both `toggle`, and its new double tap is empty. The console does not rewrite it, and `rev` does not change; the next save stores it as sides.
+
+**What each firmware gets:**
+
+| Firmware | Page with two lights |
+| --- | --- |
+| Below 0.17.0, or not known | `short` = left light, `double_click` = right light. The page's own double tap is **not** sent. A page stored before sides goes as stored, `on` and `off` included |
+| 0.17.0 or later | `left`, `right`, and `double_click` if set |
+
+Pages with one target are the same for every firmware. How `rev` follows an update or a downgrade: [`device-api.md`](device-api.md), "Two lights on one page". Round 0.17.0 and later still runs a two-light `short` + `double_click` pair as older firmware does, until its first poll brings the sides.
+
+**Stale sides.** A side whose light is no longer in the page's room or zone is stale, and so is a two-light `double_click` that names it. The poll sends what is stored. **Clear stale** removes the stale side, turns the other side into `short` and removes the two-light `double_click`. Scenes on the double tap stay.
 
 ---
 
@@ -374,11 +418,19 @@ The device **register** may create `p1` without a group. The human **Save** (PUT
 
 - **Group** — room or zone, required. Changing the group **resets** tap and double tap to the new-page defaults (toggle / off on the new group) with a notice; nothing else survives a room change anyway. Gesture choices **only** show that group's lights and scenes.
 - **Name** — input, folded for the circle (`Niños` stays, `Ángel` → `Angel`), max 12 characters (warning if cut; the device truncates). It's what the circle shows.
-- **Face** — `Classic` or `Fill`, next to the theme. The previews draw the face the switch draws (Fill: the circle filled to a sample level; a page whose tap and double tap are two lights: the classic split face, rule 24, with a note next to the selector when Fill is chosen). Picking Fill while the swipe is up / down switches it to left / right and says so; while any page is Fill, `Up / down` is disabled with the reason.
+- **Face** — `Classic` or `Fill`, next to the theme. The previews draw the face this switch draws, from the firmware it last reported. Fill: the circle filled to a sample level. A page with left and right: on Classic the split disc; on Fill two waves at two sample levels, the left light's in front in `fillOn` and the right light's behind in `bright` (§10), and with the preview's lights off, a short line on each side where its light comes back. A switch below Round 0.17.0, or one that never reported a version, draws a Fill page with left and right as the classic split face (rule 24), so its previews do too, and the line under the selector says so until it updates. Picking Fill while the swipe is up / down switches it to left / right and says so; while any page is Fill, `Up / down` is disabled with the reason.
 - **Theme** — visual picker of **round dials**, the same dial as §10 (not the site's CSS dropdown). One palette per page: clicking a circle picks it (selection ring). On/Off in the preview to see lights on vs off. The name on the sample dial can be the page's. The user does not edit hex.
-- **Gestures** — always **Tap** and **Double tap**, each a card that opens in place: Nothing, Toggle, Turn on, Turn off (with a light chip: the whole group or one light) or Cycle scenes. Empty = no-op; if double is empty, the tap does not wait.
+- **Controls** — `Whole screen` or `Left and right` (§8.3), with one line under it that says what the choice means.
+  - `Left and right` needs two lights in the page's room or zone. With fewer, the choice cannot be picked and the line says why (*"Hall has one light. Left and right needs two."*).
+  - Changing to `Left and right` puts the group's first two lights on the sides, opens the **Left** card and asks to check both. Changing back to `Whole screen` makes the tap toggle the whole group. In both directions the double tap becomes Nothing, and a notice says what changed.
+  - A `Whole screen` page whose Tap and Double tap are set to two different lights (toggle, on or off) is what a save stores as left and right (§8.3). The editor changes it to `Left and right` at that moment, both sides Toggle and Nothing on the double tap, with a notice. Scenes or a whole-group target on either gesture do not do this.
+  - A page stored before sides with two lights (§8.3) opens as `Left and right`: its tap light on the left, its double-tap light on the right, and Nothing on the double tap.
+  - The line names the firmware `Left and right` needs (Round 0.17.0) only for a switch it applies to: one that last reported an older version, or none.
+- **Gestures, whole screen** — **Tap** and **Double tap**, each a card that opens in place: Nothing, Toggle, Turn on, Turn off (with a light chip: the whole group or one light) or Cycle scenes. Empty = no-op; if double is empty, the tap does not wait.
+- **Gestures, left and right** — **Left** and **Right** only pick a light of the group; a tap on a side is always Toggle. Picking the light that is on the other side swaps the two, with a notice, so a page never has the same light twice. **Double tap** has the same five actions and no light chips: Toggle, Turn on and Turn off act on both lights, and Cycle scenes says that scenes change the whole room or zone, by name, not only the two lights. For a switch below Round 0.17.0, or with no known version, the card says instead that the switch does not use this double tap until it updates (§8.3), once an action is set.
 - **Scene list** — clicking a scene chip of the group adds it (numbered in cycle order); clicking again removes it; reorder with ↑ ↓. Max 8. Off is not a list item.
-- Each card's header says in words what it does, e.g. *"Cycles Relax → Bright → Night"*, *"Turns off all of Living"*, and a **Ring** line says *"Dims Living (lights that are on)"*, *"Dims those lights"* or *"Unused"*.
+- Each card's header says in words what it does, e.g. *"Cycles Relax → Bright → Night"*, *"Turns off all of Living"*, *"Toggles Floor lamp"*, *"Turns off Floor lamp and Desk lamp"*. The last row is the dimmer. Whole screen: a **Ring** line says *"Dims Living (lights that are on)"*, *"Dims those lights"* or *"Unused"*. Left and right: **Drag** when the switch draws the page as Fill (*"Left side dims Floor lamp, right side dims Desk lamp"*), **Ring** when it draws it as Classic (*"Dims Floor lamp and Desk lamp together"*); a light that cannot dim is left out.
+- The same names are used wherever the console names a Round gesture (the Lights map, messages): **Tap**, **Left**, **Right**, **Double tap**, **Ring** and **Drag**. The Lights map leaves out the double tap of a page with left and right for a switch below Round 0.17.0 or with no known version, because that switch does not get it.
 
 ### 9.4 Simple switch
 
@@ -402,6 +454,7 @@ Fields per palette:
 | `ink` | Text and icons with the light on |
 | `mute` | Secondary text, light off |
 | `fillOn` / `fillOff` | Inner disc |
+| `bright` | Fill page with left and right: the right light's wave, behind the left light's wave in `fillOn` (§6.6) |
 | `accent` | Ring and "on" / pressed state |
 | `ringTrack` | Empty dimmer track |
 | `error` | Wi‑Fi fail, failed-command red rim (§7), rejected-token dot (can be shared) |
@@ -493,15 +546,23 @@ A Round's GET is **not** `{ rev, recipes[] }` with `channelId`. It sends `pages[
       ]
     },
     { pageId: "p1", event: "double_click", action: "off", target: { rtype: "grouped_light", rid: "living-gl-…" } },
-    { pageId: "p3", event: "short", action: "toggle", target: { rtype: "light", rid: "bedside-1-…" } },
-    { pageId: "p3", event: "double_click", action: "toggle", target: { rtype: "light", rid: "bedside-2-…" } }
+    { pageId: "p3", event: "left", action: "toggle", target: { rtype: "light", rid: "bedside-1-…" } },
+    { pageId: "p3", event: "right", action: "toggle", target: { rtype: "light", rid: "bedside-2-…" } },
+    {
+      pageId: "p3",
+      event: "double_click",
+      action: "off",
+      targets: [{ rtype: "light", rid: "bedside-1-…" }, { rtype: "light", rid: "bedside-2-…" }]
+    }
   ]
 }
 ```
 
-The order of `pages[]` **is** the swipe order. The order of `targets[]` in a `recall_scene` **is** the cycle order. Page `id` is stable (not reused after deletion). `rev` goes up when pages, recipes, group, theme, face, name or axis are saved.
+Page `p3` is what Round firmware 0.17.0 and later gets. Older firmware gets `short` = Bedside 1 and `double_click` = Bedside 2 for it, each `toggle` with a `target` (§8.3).
 
-`recall_scene` uses `targets` (1–8 scenes from the page's `group`, with `name`). `on` / `off` / `toggle` use a `target` that is the page's `grouped_light` or a child light. The firmware does not accept a bare `target` on `recall_scene`.
+The order of `pages[]` **is** the swipe order. The order of `targets[]` in a `recall_scene` **is** the cycle order. Page `id` is stable (not reused after deletion). `rev` goes up when pages, recipes, group, theme, face, name or axis are saved, and when the shape of the recipes changes with the firmware (§8.3).
+
+`recall_scene` uses `targets` (1–8 scenes from the page's `group`, with `name`). `on` / `off` / `toggle` use a `target` that is the page's `grouped_light` or a child light; the `double_click` of a page with sides uses `targets` with the page's two lights instead, in any order. The firmware does not accept a bare `target` on `recall_scene`.
 
 If remote `rev` > local, the firmware **replaces** pages + recipes + axis (not a patch).
 
@@ -511,11 +572,11 @@ Simple switch: the GET is still `{ rev, recipes[] }` with `channelId`. It ignore
 
 | Product | Recipe events |
 | --- | --- |
-| Round, per page | `short`, `double_click` |
+| Round, per page | `short`, `double_click`; from firmware 0.17.0 also `left`, `right` (§8.3) |
 | Simple, per `maintained` channel | `on`, `off`, `double_click` |
 | Simple, per `momentary` channel | `short` |
 
-Round introduces no new events compared to the shared schema. `double_click` on the circle is the off slot (or another recipe), not a hold.
+`left` and `right` exist only on Round. `double_click` on the circle is the off slot (or another recipe), not a hold.
 
 ---
 
@@ -526,7 +587,8 @@ The console stores (schema: `db/schema.sql`):
 - Product discriminator on `switches` (`product` text: `simple` | `round`).
 - Round settings on the switch: `page_swipe_axis`, `screen_timeout_sec` (default 30; 0 = always on).
 - A **pages** table per switch: `id`, `name`, `sort_order`, `theme`, `face` (`classic` \| `fill`, default `classic`), `group` (room/zone + grouped_light rid), `dim` (`group` \| `lights` \| null).
-- Round recipes tied to `page_id` + `event` (`short` | `double_click`).
+- Round recipes tied to `page_id` + `event` (`short` \| `double_click` \| `left` \| `right`). A two-light `double_click` keeps the left light in `target_rtype` and `target_rid`, and both lights in `targets`.
+- The recipe shape a Round's current `rev` stands for: `switches.recipe_shape` (`old` \| `new`, default `old`). Only the poll changes it, with `rev` (`device-api.md`, "Two lights on one page").
 - `recall_scene` on Round stores **several** ordered `rid`s, not a single `target_rid`.
 - Simple switch recipes keep one `rid` per recipe (they don't rotate).
 
@@ -539,10 +601,11 @@ Limits the server validates:
 | Theme | id from the closed set | Predictable RGB565 |
 | Face | `classic` or `fill` (anything else: 400); a save without it keeps the page's face, a new page is `classic` | Two faces the firmware draws |
 | Gestures | tap and double always ready; recipe optional | Empty = no-op; no extra checkbox |
-| Recipes | ≤ 12 (6×2) | Fits NVS; firmware can keep `kMaxRecipes` at 16 or lower it |
+| Two lights | `left` and `right` together, without `short`; each `toggle` on a different `light` of the group; a `double_click` for lights names exactly those two in `targets`, with no `target` | §8.3 |
+| Recipes | ≤ 18 (6×3); below Round 0.17.0 the poll sends ≤ 12 | Firmware 0.17.0 keeps 18 or more, older firmware 16 |
 | Scenes per list | 1–8 | Usable cycle on the wall; JSON/NVS |
 | Group per page | 1 room or zone; required on the human PUT. Register may leave `p1` without a group | Filters lights and scenes |
-| Lights in `dim.mode=lights` | those of tap/double, ≤ 2 | One PUT per light that is on |
+| Lights in `dim.mode=lights` | the page's child lights, ≤ 2 | One PUT per light that is on |
 | Screen timeout | 0 or 10–600 s; default 30 | Disc sleep; 0 = always on |
 
 ---
@@ -563,7 +626,8 @@ Limits the server validates:
 - If a recipe's `pageId` no longer exists: ignore it. If the active index points to a deleted page: go to the first.
 - If the paired `bridgeid` changes: drop pages, recipes and `rev` in NVS **before** the poll (the `rid`s belong to another Bridge), leave one default empty page. Do not treat remote `rev` 0 as "don't replace" if the bid changed.
 - Revoked API key: the poll fails; what's in NVS **keeps** running on the LAN.
-- `kMaxRecipes` is 16; with 6×2 (tap + double), 16 is plenty.
+- `kMaxRecipes` is at least 18 (6 pages × left, right and double) from 0.17.0, in memory and in NVS. Older firmware keeps 16, which is plenty for 6×2.
+- Two lights (§8.3, 0.17.0 and later): the side comes from the touch-down, and its light is found in `dim.rids` by `rid`. The firmware does not convert recipes; a two-light `short` + `double_click` pair in NVS runs as before.
 
 ---
 
@@ -586,23 +650,23 @@ Numbered rules the console and the firmware rely on. Code and the Round repo cit
 5. **Swipe left = next** (index +1). Right = previous. Vertical: up = next, down = previous.
 6. **Wrap** in the carousel.
 7. **Last active page** is remembered in NVS. A reboot returns to it.
-8. **Page = one room or zone.** Recipes only from that group. **`dim` on save** (§8.2): scene or group action → `grouped_light`; only child lights → those lights; otherwise no ring. The ring is not a slot.
+8. **Page = one room or zone.** Recipes only from that group. **`dim` on save** (§8.2): a page with sides → its two lights; else scene or group action → `grouped_light`; only a child light → that light; otherwise no ring. The ring is not a slot.
 9. **No fallback** `double_click` → another recipe on the circle.
 10. **Themes = the 20 palettes of §10**, closed set. Picker = grid of round dials. One per page. Default `ember`. Not the site's CSS theme.
-11. **No hold on the circle.** Off lives on `double_click`. The swipe is decided by displacement, not a timer. BOOT 3 s hold (re-pair) does not change.
+11. **No hold on the circle.** Off lives on `double_click`, for both lights on a page with sides. The swipe is decided by displacement, not a timer. BOOT 3 s hold (re-pair) does not change.
 12. **Tap on release**, never on touch-down.
-13. **Classification by start zone** (center vs ring) so swipe and dimmer don't fight.
+13. **Classification by start zone** (center vs ring) so swipe and dimmer don't fight. On a page with sides, the start also picks left or right (§6.1).
 14. **`recall_scene` = ordered list** (1–8) from the same room/zone. Repeating the gesture rotates. Off is `grouped_light` on double tap, not a scene.
 15. **Scene order = console order.** The user edits it (drag / arrows).
 16. **Under the page name, the active scene** (size 1, ellipsis, or nothing if none). The title stays the page. The poll sends `targets[].name`.
 17. **Dots at the bottom = pages.** One dot per page, console order. The filled one is active. One page → no dots. One row inside the inner disc: shrink the gap, then the diameter; never overflow or two rows.
 18. **No explanatory text in Ready.** No `Tap to toggle` or `Drag ring to dim`. The disc does not teach gestures. System states do have a status line.
-19. **New page: tap and double visible and empty.** Assigned in the console or left empty. No gesture checkbox. The tap waits for double only if double has a recipe.
+19. **New page: tap and double visible and empty.** Assigned in the console or left empty. No gesture checkbox. The tap, or a tap on a side, waits for double only if double has a recipe.
 20. **Names on the circle = the circle set.** Page and scene: ASCII plus the accented letters the built-in 5×7 font has (`Niños` stays `Niños`); other letters fold to the plain letter (`Ángel` → `Angel`). Names are UTF-8 on the wire and in NVS; the firmware converts them to font codes when drawing.
-21. **Ring like the Hue app:** only the target's lights that are on. If the whole target is off, the drag turns it on at that %. `mode: lights` uses an absolute % on each light that is on, not a relative scale.
-22. **Tap = bedside lamp and double = group off** → `dim.mode = group` (rule 2), not the individual lights.
+21. **Ring like the Hue app:** only the target's lights that are on. If the whole target is off, the drag turns it on at that %. `mode: lights` uses an absolute % on each light that is on, not a relative scale. On a page with sides the Classic ring dims both lights; a Fill drag dims only its side's light.
+22. **Tap = bedside lamp and double = group off** → `dim.mode = group` (§8.2, rule 2), not the individual lights. A page with sides is always `lights`, also with scenes on the double tap.
 23. **Touches while Hue answers:** the disc keeps accepting input. Optimistic ack (invert, fill, scene, ring). Last-wins. No `UI_BUSY` in Ready. From Round firmware 0.8.0, a slow answer shows the rim comet and a failure reverts the page and turns the rim red for about 4 s (§7).
-24. **Tap = light A and double = light B** (two different `light`s): the disc fill is split (left = tap, right = double). The touch area and gestures do not change. Each side keeps the on state of its `rid`; the toggle does not use a single per-page bit. Any other layout: whole disc. "Two different lights" means both slots have a recipe whose target is a `light` with action `toggle`, `on` or `off`, and the two `rid`s differ; an empty double tap, a scene list or a `grouped_light` is not split. A page with `face: "fill"` and this layout draws this classic split face (Round firmware 0.9.0 and later; 0.8.0 draws one fill). Its `face` stays `fill` in the console and in the poll, and when the recipes change to any other layout the page draws Fill again. The console's previews draw the split face for it and the page editor says why next to the face selector.
+24. **Two lights on one page** (§8.3). From Round firmware 0.17.0, `left` and `right`: on Classic the disc fill is split and each half is its light's touch area; on Fill, two waves (§6.6), never the split face. Below 0.17.0, tap = light A and double = light B (two different `light`s), and the rest of this rule applies: the disc fill is split (left = tap, right = double). The touch area and gestures do not change. Each side keeps the on state of its `rid`; the toggle does not use a single per-page bit. Any other layout: whole disc. "Two different lights" means both slots have a recipe whose target is a `light` with action `toggle`, `on` or `off`, and the two `rid`s differ; an empty double tap, a scene list or a `grouped_light` is not split. A page with `face: "fill"` and this layout draws this classic split face (Round firmware 0.9.0 to 0.16.x; 0.8.0 draws one fill). Its `face` stays `fill` in the console and in the poll, and when the recipes change to any other layout the page draws Fill again. The console's previews draw what the switch's last reported firmware draws: the split face below 0.17.0 or with no known version (the page editor says so under the face selector), two waves from 0.17.0.
 25. **Screen sleep:** per-device timeout in the console (default 30 s, 0 = always on). Black disc; the first touch only wakes.
 26. **A Fill page forces a horizontal swipe.** On Fill a vertical drag dims, so if any page of a switch has `face: "fill"`, its `pageSwipeAxis` is `horizontal`. The console never stores `vertical` with a Fill page (a save that would do so stores `horizontal`) and sends `horizontal` in the poll whenever a page is Fill. A firmware that knows `face` also treats the axis as horizontal in that case, so an inconsistent config cannot make a page unreachable.
 27. **Battery sign only when low.** Hidden above 20%; an outline above the name at 20% (`ink`) and 10% (`error`); `Charge battery` and light sleep at 3%, except while a computer is connected over USB (§7.1). Below 3:1 contrast the outline sits on a black or white chip. No percentage on the circle.

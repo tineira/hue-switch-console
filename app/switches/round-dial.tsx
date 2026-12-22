@@ -1,4 +1,5 @@
 import { roundThemeById, type RoundTheme } from "@/lib/round-themes";
+import { ROUND_SCREEN, levelY, wavePath } from "@/lib/round-waves";
 import type { PageFace } from "@/lib/types";
 
 /**
@@ -6,6 +7,12 @@ import type { PageFace } from "@/lib/types";
  * line sit clearly over the background, with the dots over the fill.
  */
 const FILL_SAMPLE_LEVEL = 40;
+
+/** Sample levels of a Fill page with left and right: two different ones, so each side reads as its own light. */
+const LEFT_SAMPLE_LEVEL = 38;
+const RIGHT_SAMPLE_LEVEL = 54;
+const LEFT_WAVE = wavePath("left", LEFT_SAMPLE_LEVEL, RIGHT_SAMPLE_LEVEL);
+const RIGHT_WAVE = wavePath("right", LEFT_SAMPLE_LEVEL, RIGHT_SAMPLE_LEVEL);
 
 export function RoundDial({
   theme,
@@ -25,7 +32,10 @@ export function RoundDial({
   activeIndex: number;
   on: boolean;
   face?: PageFace;
-  /** Classic face only: tap and double tap are two lights, so the disc is split in halves. */
+  /**
+   * The page controls two lights, left and right. Classic: the disc is split in halves. Fill: two
+   * waves, the left light's in front and the right light's behind in the theme's `bright`.
+   */
   split?: boolean;
   size?: number;
 }) {
@@ -47,14 +57,36 @@ export function RoundDial({
           ["--t-ink" as string]: ink,
           ["--t-fill" as string]: palette.bg,
           ["--t-level-fill" as string]: palette.fillOn,
-          ["--t-scene" as string]: palette.mute,
+          // Over the two waves the scene name is in ink: mute is under 3:1 on `bright`.
+          ["--t-scene" as string]: split ? ink : palette.mute,
           ["--level" as string]: `${on ? FILL_SAMPLE_LEVEL : 0}%`,
           ["--k" as string]: size / 104,
         }}
         aria-hidden="true"
       >
         <div className="round-dial-bg" />
-        <div className="round-dial-rise" />
+        {split ? (
+          <svg
+            className="round-dial-waves"
+            viewBox={`0 0 ${ROUND_SCREEN} ${ROUND_SCREEN}`}
+            preserveAspectRatio="none"
+          >
+            {on ? (
+              <>
+                <path d={RIGHT_WAVE} fill={palette.bright} />
+                <path d={LEFT_WAVE} fill={palette.fillOn} />
+              </>
+            ) : (
+              // Off: no water, only the line each light comes back at.
+              <>
+                <rect x={14} y={Math.round(levelY(LEFT_SAMPLE_LEVEL))} width={56} height={3} fill={palette.mute} />
+                <rect x={170} y={Math.round(levelY(RIGHT_SAMPLE_LEVEL))} width={56} height={3} fill={palette.mute} />
+              </>
+            )}
+          </svg>
+        ) : (
+          <div className="round-dial-rise" />
+        )}
         <div className="round-dial-copy">
           <div className="round-dial-name">{name || "Page"}</div>
           {showScene ? <div className="round-dial-scene">{scene}</div> : null}

@@ -13,7 +13,7 @@ import {
 } from "@/lib/db";
 import { ensureSchema } from "@/lib/ensure-schema";
 import { currentVersion } from "@/lib/firmware";
-import { withSceneNames } from "@/lib/pages";
+import { recipesAsSides, withSceneNames } from "@/lib/pages";
 import { snapshotFromJson } from "@/lib/recipes";
 import { withSnapshotNames } from "@/lib/simple-channels";
 import type {
@@ -82,7 +82,7 @@ export const loadSwitchesView = cache(
               : withSnapshotNames(await listSimpleChannels(item.id), snapshot),
             pages: round ? await listPages(item.id) : [],
             roundRecipes: round
-              ? withSceneNames(await listRoundRecipes(item.id), snapshot)
+              ? withSceneNames(recipesAsSides(await listRoundRecipes(item.id)), snapshot)
               : [],
           };
         }),

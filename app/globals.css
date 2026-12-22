@@ -444,6 +444,13 @@ option {
   height: var(--level);
   background: var(--t-level-fill);
 }
+/* Fill face with left and right: the two waves, drawn in the Round's 240 x 240 box. */
+.round-dial-waves {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
 .round-dial-fillface .round-dial-copy {
   inset: calc(12px * var(--k));
 }

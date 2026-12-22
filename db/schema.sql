@@ -74,6 +74,9 @@ alter table switches add column if not exists ota_error text;
 alter table switches add column if not exists ota_error_at timestamptz;
 -- The release the last ota_error was for (TIN-1791): an offer of that release again keeps the failure.
 alter table switches add column if not exists ota_error_version text;
+-- Round: the shape of two-light pages the current rev stands for (docs/device-api.md, "Two lights
+-- on one page"): 'new' = left and right (Round 0.17.0 or later), else 'old'. Only the poll changes it.
+alter table switches add column if not exists recipe_shape text not null default 'old' check (recipe_shape in ('old', 'new'));
 alter table switches drop constraint if exists switches_product_check;
 alter table switches add constraint switches_product_check check (product in ('simple', 'round'));
 alter table switches drop constraint if exists switches_page_swipe_axis_check;
@@ -114,7 +117,7 @@ create table if not exists recipes (
   switch_id uuid not null references switches (id) on delete cascade,
   channel_id text,
   page_id text,
-  event text not null check (event in ('on', 'off', 'double_click', 'short')),
+  event text not null check (event in ('on', 'off', 'double_click', 'short', 'left', 'right')),
   action text not null check (action in ('on', 'off', 'recall_scene', 'toggle')),
   target_rtype text not null check (target_rtype in ('light', 'grouped_light', 'scene')),
   target_rid text not null,
@@ -125,6 +128,10 @@ alter table recipes add column if not exists page_id text;
 alter table recipes add column if not exists targets jsonb not null default '[]'::jsonb;
 alter table recipes alter column channel_id drop not null;
 alter table recipes drop constraint if exists recipes_switch_id_channel_id_event_key;
+-- left and right: the two lights of a Round page (docs/round-pages.md §8). One statement, so two
+-- instances applying at once can't collide, and the table is never without the check.
+alter table recipes drop constraint if exists recipes_event_check,
+  add constraint recipes_event_check check (event in ('on', 'off', 'double_click', 'short', 'left', 'right'));
 
 create unique index if not exists recipes_simple_uniq
   on recipes (switch_id, channel_id, event)

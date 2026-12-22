@@ -50,6 +50,11 @@ export function GesturePicker({
   action,
   onAction,
   fixedTarget = false,
+  wholeGroup = true,
+  targetLabel,
+  targetHint,
+  note,
+  sceneNote,
   group,
   snapshot,
   target,
@@ -67,8 +72,18 @@ export function GesturePicker({
   options?: GestureOption[];
   action: GestureAction;
   onAction?: (action: GestureAction) => void;
-  /** The action has a fixed target (hold turn off): no light chips. */
+  /** The action has a fixed target (hold turn off, both lights of a page): no light chips. */
   fixedTarget?: boolean;
+  /** False for a slot that takes one light only (a side of a Round page): no whole-group chip. */
+  wholeGroup?: boolean;
+  /** Replaces "Which lights in {room}" over the light chips. */
+  targetLabel?: string;
+  /** Small text after a light's name, e.g. what picking it does besides. */
+  targetHint?: (lightId: string) => string | null;
+  /** A line under the choices, when the action has no lights or scenes to pick. */
+  note?: string | null;
+  /** A line under the scene chips. */
+  sceneNote?: string | null;
   group: PageGroup;
   snapshot: TopologySnapshot;
   target: RecipeTarget | null;
@@ -113,6 +128,7 @@ export function GesturePicker({
                   key={option.value}
                   type="button"
                   disabled={option.disabled}
+                  aria-pressed={option.value === action}
                   onClick={() => {
                     if (option.value !== action) onAction(option.value);
                   }}
@@ -126,32 +142,41 @@ export function GesturePicker({
 
           {showTargets ? (
             <div className="flex flex-col gap-2">
-              <span className="text-xs text-muted">Which lights in {roomName}</span>
+              <span className="text-xs text-muted">
+                {targetLabel ?? `Which lights in ${roomName}`}
+              </span>
               <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onTarget({ rtype: "grouped_light", rid: group.groupedLightRid })
-                  }
-                  className={`inline-flex items-baseline gap-2 ${choiceClass(
-                    target?.rtype === "grouped_light",
-                  )}`}
-                >
-                  <span>Whole {group.rtype}</span>
-                  <span className="text-xs text-muted">all lights</span>
-                </button>
-                {groupLights(snapshot, group).map((light) => (
+                {wholeGroup ? (
                   <button
-                    key={light.id}
                     type="button"
-                    onClick={() => onTarget({ rtype: "light", rid: light.id })}
-                    className={choiceClass(
-                      target?.rtype === "light" && target.rid === light.id,
-                    )}
+                    aria-pressed={target?.rtype === "grouped_light"}
+                    onClick={() =>
+                      onTarget({ rtype: "grouped_light", rid: group.groupedLightRid })
+                    }
+                    className={`inline-flex items-baseline gap-2 ${choiceClass(
+                      target?.rtype === "grouped_light",
+                    )}`}
                   >
-                    {light.name}
+                    <span>Whole {group.rtype}</span>
+                    <span className="text-xs text-muted">all lights</span>
                   </button>
-                ))}
+                ) : null}
+                {groupLights(snapshot, group).map((light) => {
+                  const picked = target?.rtype === "light" && target.rid === light.id;
+                  const hint = targetHint?.(light.id);
+                  return (
+                    <button
+                      key={light.id}
+                      type="button"
+                      aria-pressed={picked}
+                      onClick={() => onTarget({ rtype: "light", rid: light.id })}
+                      className={`inline-flex items-baseline gap-2 ${choiceClass(picked)}`}
+                    >
+                      <span>{light.name}</span>
+                      {hint ? <span className="text-xs text-muted">{hint}</span> : null}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           ) : null}
@@ -163,7 +188,10 @@ export function GesturePicker({
               snapshot={snapshot}
               scenes={scenes}
               onScenes={onScenes}
+              note={sceneNote}
             />
+          ) : note ? (
+            <p className="max-w-[460px] text-xs text-pretty text-muted">{note}</p>
           ) : null}
         </div>
       ) : null}
@@ -177,12 +205,14 @@ function SceneChooser({
   snapshot,
   scenes,
   onScenes,
+  note,
 }: {
   roomName: string;
   group: PageGroup;
   snapshot: TopologySnapshot;
   scenes: SceneListItem[];
   onScenes: (scenes: SceneListItem[]) => void;
+  note?: string | null;
 }) {
   const available = groupScenes(snapshot, group);
   const full = scenes.length >= MAX_SCENE_LIST;
@@ -213,6 +243,7 @@ function SceneChooser({
               key={scene.id}
               type="button"
               disabled={blocked}
+              aria-pressed={picked}
               onClick={() =>
                 onScenes(
                   picked
@@ -262,6 +293,7 @@ function SceneChooser({
           ))}
         </ol>
       ) : null}
+      {note ? <p className="max-w-[460px] text-xs text-pretty text-muted">{note}</p> : null}
       <p className="max-w-[460px] text-xs text-pretty text-muted">
         Want a color or warm or cool white? Save it as a scene in the Hue app. {SCENE_REFRESH}
       </p>

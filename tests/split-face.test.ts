@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  SPLIT_FACE_NOTE,
-  drawnPageFace,
-  fillDimNote,
-  pageHasTwoLights,
-  showsSplitFaceNote,
-} from "@/lib/pages";
+import { drawnPageFace, fillDimNote, pageHasTwoLights } from "@/lib/pages";
 import type { HueAction, RoundEvent, RoundRecipe, SwitchPage } from "@/lib/types";
 
 function light(event: RoundEvent, rid: string, action: HueAction = "toggle", pageId = "p1"): RoundRecipe {
@@ -76,31 +70,51 @@ describe("pageHasTwoLights", () => {
   });
 });
 
-describe("split face on a Fill page", () => {
-  it("shows the note only with face fill and two lights", () => {
-    expect(showsSplitFaceNote(page("fill"), twoLights)).toBe(true);
-    expect(showsSplitFaceNote(page("classic"), twoLights)).toBe(false);
-    expect(showsSplitFaceNote(page("fill"), [light("short", "a"), light("double_click", "a")])).toBe(false);
-    expect(showsSplitFaceNote(page("fill"), [light("short", "a")])).toBe(false);
+describe("the face a switch draws for a Fill page with two lights", () => {
+  const sides = [light("left", "lamp-a"), light("right", "lamp-b")];
+
+  it("below Round 0.17.0, or with no known firmware: the classic split face", () => {
+    expect(drawnPageFace(page("fill"), twoLights, "old")).toBe("classic");
+    expect(drawnPageFace(page("fill"), sides, "old")).toBe("classic");
   });
 
-  it("draws classic for that layout and Fill again once it changes", () => {
-    expect(drawnPageFace(page("fill"), twoLights)).toBe("classic");
-    expect(drawnPageFace(page("fill"), [light("short", "a")])).toBe("fill");
-    expect(drawnPageFace(page("classic"), twoLights)).toBe("classic");
+  it("from Round 0.17.0: Fill, with two waves", () => {
+    expect(drawnPageFace(page("fill"), sides, "new")).toBe("fill");
+    expect(drawnPageFace(page("fill"), twoLights, "new")).toBe("fill");
   });
 
-  it("says in one sentence where each face dims, never 'dims the dimmer' then 'the ring instead'", () => {
-    expect(fillDimNote(true, false)).toBe("Up and down dims the page's dimmer.");
-    expect(fillDimNote(true, true)).toBe(
-      `${SPLIT_FACE_NOTE} Up and down dims the page's dimmer on the Fill face; on the split face the ring dims.`,
+  it("any other layout draws the face it has, for every firmware", () => {
+    for (const shape of ["old", "new"] as const) {
+      expect(drawnPageFace(page("fill"), [light("short", "a")], shape)).toBe("fill");
+      expect(drawnPageFace(page("classic"), twoLights, shape)).toBe("classic");
+      expect(drawnPageFace(page("classic"), sides, shape)).toBe("classic");
+    }
+  });
+});
+
+describe("the sentence under the face selector of a Fill page", () => {
+  it("says where the page dims", () => {
+    expect(fillDimNote(true, false, "new")).toBe("Up and down dims the page's dimmer.");
+    expect(fillDimNote(true, false, "old")).toBe("Up and down dims the page's dimmer.");
+    expect(fillDimNote(true, true, "new")).toBe("Drag up or down on a side to dim its light.");
+    expect(fillDimNote(false, false, "new")).toBe("This page has no dimmer, so up and down does nothing.");
+    expect(fillDimNote(false, true, "new")).toBe("This page has no dimmer, so up and down does nothing.");
+  });
+
+  it("left and right on older or unknown firmware: what that switch shows until it updates", () => {
+    expect(fillDimNote(true, true, "old")).toBe(
+      "Until this switch has firmware 0.17.0 or later, it shows this page as Classic, split in two, and the ring dims both lights.",
     );
-    expect(fillDimNote(false, false)).toBe("This page has no dimmer, so up and down does nothing.");
-    expect(fillDimNote(false, true)).toBe(`This page has no dimmer, so up and down does nothing. ${SPLIT_FACE_NOTE}`);
+    expect(fillDimNote(false, true, "old")).toBe(
+      "Until this switch has firmware 0.17.0 or later, it shows this page as Classic, split in two.",
+    );
   });
 
-  it("names the firmware version, since 0.8.0 boards still draw Fill", () => {
-    expect(SPLIT_FACE_NOTE).toContain("classic split face");
-    expect(SPLIT_FACE_NOTE).toContain("0.9.0");
+  it("no longer carries the split-face note of Round 0.9.0", () => {
+    for (const shape of ["old", "new"] as const) {
+      for (const sides of [true, false]) {
+        expect(fillDimNote(true, sides, shape)).not.toContain("0.9.0");
+      }
+    }
   });
 });

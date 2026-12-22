@@ -155,6 +155,7 @@ export function tasks(product: Product): Task[] {
           steps: [
             "Open **Switches** and pick the switch from the tabs.",
             "On a page, click **Change** next to Tap or Double tap. Both start on the whole room. Pick another action, one light, or scenes.",
+            "To control two lights from one page, set **Controls** to **Left and right** and pick a light for each side. Double tap then acts on both lights, which needs Round firmware 0.17.0 or later. Setting Tap and Double tap to two different lights makes the page **Left and right** too, and the page says so.",
             "Several scenes make a list the press steps through: up to 8, from the page's room or zone.",
             "Click **Save changes**. The dimmer ring always follows the page's lights.",
           ],
