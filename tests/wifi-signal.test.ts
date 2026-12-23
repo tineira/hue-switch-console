@@ -1,7 +1,7 @@
 // The Wi-Fi report on the config poll (docs/device-api.md, "Wi-Fi report"; contract #121).
 
 import { describe, expect, it } from "vitest";
-import { parseWifiReport, reasonText, signalLevel, wifiSignalOfRow, wifiSignalRows } from "@/lib/wifi-signal";
+import { parseWifiReport, reasonText, signalLevel, wifiSignalCompact, wifiSignalOfRow, wifiSignalRows } from "@/lib/wifi-signal";
 
 const q = (query: string) => parseWifiReport(new URLSearchParams(query));
 
@@ -158,5 +158,36 @@ describe("wifiSignalRows", () => {
 
   it("is null for a report with only an up time", () => {
     expect(wifiSignalRows({ rssi: null, drops: null, reason: null, uptimeMin: 5, txPower: null, txLimit: null, seenAt: fresh }, now)).toBeNull();
+  });
+});
+
+describe("wifiSignalCompact (the Networks table)", () => {
+  const now = Date.parse("2026-12-22T20:00:00Z");
+  const fresh = "2026-12-22T19:50:00Z";
+
+  it("is null for a switch that never sent a report", () => {
+    expect(wifiSignalCompact(null, now)).toBeNull();
+  });
+
+  it("gives the level, arrows, limit, drops and the full words for tooltips", () => {
+    expect(
+      wifiSignalCompact({ rssi: -49, drops: 2, reason: 200, uptimeMin: 660, txPower: 8.5, txLimit: 14, seenAt: fresh }, now),
+    ).toEqual({
+      level: "strong",
+      rx: "↓-49",
+      tx: "↑8.5",
+      limit: "max 14",
+      signalTitle: "Strong · -49 dBm · transmits at 8.5 dBm · limited to 14 dBm on battery",
+      drops: 2,
+      span: "11 h",
+      dropsTitle: "2 in 11 h · the last: lost the access point's beacon",
+      stale: null,
+    });
+  });
+
+  it("leaves out what the firmware does not send", () => {
+    expect(
+      wifiSignalCompact({ rssi: -78, drops: 0, reason: null, uptimeMin: 0, txPower: null, txLimit: null, seenAt: fresh }, now),
+    ).toMatchObject({ level: "weak", rx: "↓-78", tx: null, limit: null, drops: 0, span: null, dropsTitle: "None since it started" });
   });
 });

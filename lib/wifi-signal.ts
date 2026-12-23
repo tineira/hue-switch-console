@@ -177,3 +177,46 @@ export function wifiSignalRows(signal: WifiSignal | null, nowMs: number): WifiSi
     txLimit: signal.txLimit !== null ? dbmText(signal.txLimit) : null,
   };
 }
+
+/** The Networks page's compact report cells (contract #121, #123): the full words go in `title`. */
+export type WifiSignalCompact = {
+  /** Strong, fair or weak; null when the report has no signal. */
+  level: SignalLevel | null;
+  /** "↓-49": received, dBm. */
+  rx: string | null;
+  /** "↑8.5": the transmit power cap, dBm. */
+  tx: string | null;
+  /** "max 14": the battery limit, dBm. */
+  limit: string | null;
+  /** The signal cell's words, for a tooltip and screen readers. */
+  signalTitle: string | null;
+  /** Drops since the switch started; null when not reported. */
+  drops: number | null;
+  /** "11 h" since it started; null right after a start. */
+  span: string | null;
+  /** The drops cell's words. */
+  dropsTitle: string | null;
+  /** "3 h ago" when the report is older than an idle check-in, else null. */
+  stale: string | null;
+};
+
+export function wifiSignalCompact(signal: WifiSignal | null, nowMs: number): WifiSignalCompact | null {
+  const rows = wifiSignalRows(signal, nowMs);
+  if (!signal || !rows) return null;
+  const level = signal.rssi !== null ? signalLevel(signal.rssi) : null;
+  const dbm = (value: number) => `${Number(value.toFixed(2))}`;
+  const stale = rows.stale ? ` · reported ${rows.stale}` : "";
+  const parts = [rows.signal, rows.tx ? `transmits at ${rows.tx}` : null, rows.txLimit ? `limited to ${rows.txLimit} on battery` : null];
+  const signalWords = parts.filter((part): part is string => part !== null).join(" · ");
+  return {
+    level,
+    rx: signal.rssi !== null ? `↓${signal.rssi}` : null,
+    tx: signal.txPower !== null ? `↑${dbm(signal.txPower)}` : null,
+    limit: signal.txLimit !== null ? `max ${dbm(signal.txLimit)}` : null,
+    signalTitle: signalWords ? `${signalWords}${stale}` : null,
+    drops: signal.drops,
+    span: signal.uptimeMin !== null && signal.uptimeMin >= 1 ? uptimeText(signal.uptimeMin) : null,
+    dropsTitle: rows.drops ? `${rows.drops}${rows.signal ? "" : stale}` : null,
+    stale: rows.stale,
+  };
+}

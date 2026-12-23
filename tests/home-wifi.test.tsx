@@ -99,13 +99,16 @@ const writes = () => calls.filter((call) => call.method !== "GET" && !call.url.e
 describe("HomeWifi: signal and drops in the Switches table", () => {
   const table = () => screen.getByRole("region", { name: "Switches on this Bridge" });
 
-  it("has no Signal or Wi-Fi drops column while no switch reports them", async () => {
+  it("has no Signal or Drops column while no switch reports them", async () => {
     await renderPage();
     expect(within(table()).queryByRole("columnheader", { name: "Signal" })).toBeNull();
-    expect(within(table()).queryByRole("columnheader", { name: "Wi-Fi drops" })).toBeNull();
+    expect(within(table()).queryByRole("columnheader", { name: "Drops" })).toBeNull();
   });
 
-  it("shows each switch's report, warns on a weak signal, and says Not reported for the rest", async () => {
+  const row = (name: string) => within(table()).getByRole("link", { name }).closest("tr") as HTMLElement;
+  const cells = (name: string) => within(row(name)).getAllByRole("cell");
+
+  it("shows each switch's signal as an icon and numbers, its drops compact, and Not reported for the rest", async () => {
     const seenAt = new Date().toISOString();
     view = homeOf([
       sw("aabbccddee01", "Kitchen", { wifi_signal: { rssi: -76, drops: 2, reason: 200, uptimeMin: 180, txPower: null, txLimit: null, seenAt } }),
@@ -114,15 +117,24 @@ describe("HomeWifi: signal and drops in the Switches table", () => {
     ]);
     await renderPage();
     expect(within(table()).getByRole("columnheader", { name: "Signal" })).toBeTruthy();
-    const row = (name: string) => within(table()).getByRole("link", { name }).closest("tr") as HTMLElement;
-    const cells = (name: string) => within(row(name)).getAllByRole("cell").map((cell) => cell.textContent);
-    expect(cells("Kitchen")).toEqual(expect.arrayContaining(["Weak · -76 dBm", "2 in 3 h · the last: lost the access point's beacon"]));
-    expect(within(row("Kitchen")).getByText("Weak · -76 dBm").className).toContain("text-warn");
-    expect(cells("Hall")).toEqual(expect.arrayContaining(["Strong · -50 dBm", "None in 3 h"]));
-    expect(cells("Office").filter((text) => text === "Not reported")).toHaveLength(2);
+    // The icon carries the words; the cell shows the received dBm; weak is in the warning color.
+    const weak = within(row("Kitchen")).getByRole("img", { name: "Weak · -76 dBm" });
+    expect(weak.getAttribute("class")).toContain("text-warn");
+    expect(cells("Kitchen").map((cell) => cell.textContent)).toContain("↓-76");
+    // Drops: "2 · 3 h" for the eye, the full words for tooltips and screen readers.
+    const drops = cells("Kitchen").find((cell) => cell.getAttribute("title")?.startsWith("2 in 3 h")) as HTMLElement;
+    expect(drops.className).toContain("text-warn");
+    expect(drops.getAttribute("title")).toBe("2 in 3 h · the last: lost the access point's beacon");
+    expect(drops.querySelector("[aria-hidden='true']")?.textContent).toBe("2 · 3 h");
+    expect(within(drops).getByText("2 in 3 h · the last: lost the access point's beacon").className).toContain("sr-only");
+    expect(within(row("Hall")).getByRole("img", { name: "Strong · -50 dBm" })).toBeTruthy();
+    expect(cells("Hall").map((cell) => cell.querySelector("[aria-hidden='true']")?.textContent)).toEqual(
+      expect.arrayContaining(["↓-50", "0 · 3 h"]),
+    );
+    expect(cells("Office").filter((cell) => cell.textContent === "Not reported")).toHaveLength(2);
   });
 
-  it("shows the transmit power under the signal, and a battery limit as a warning", async () => {
+  it("shows the transmit power next to the signal, and a battery limit as a warning", async () => {
     const seenAt = new Date().toISOString();
     view = homeOf([
       sw("aabbccddee01", "Kitchen", {
@@ -130,17 +142,25 @@ describe("HomeWifi: signal and drops in the Switches table", () => {
       }),
     ]);
     await renderPage();
-    const row = within(table()).getByRole("link", { name: "Kitchen" }).closest("tr") as HTMLElement;
-    expect(within(row).getByText("Transmits at 8.5 dBm")).toBeTruthy();
-    expect(within(row).getByText("Limited to 14 dBm on battery").className).toContain("text-warn");
+    expect(within(row("Kitchen")).getByText("↓-42 ↑8.5")).toBeTruthy();
+    expect(within(row("Kitchen")).getByText("max 14").className).toContain("text-warn");
+    expect(within(row("Kitchen")).getByRole("img", { name: "Strong · -42 dBm · transmits at 8.5 dBm · limited to 14 dBm on battery" })).toBeTruthy();
   });
 
-  it("says how old a report is once it is older than an idle check-in", async () => {
+  it("says how old a report is, in the signal's words, once it is older than an idle check-in", async () => {
     const seenAt = new Date(Date.now() - 3 * 60 * 60_000).toISOString();
     view = homeOf([sw("aabbccddee01", "Kitchen", { wifi_signal: { rssi: -60, drops: 0, reason: null, uptimeMin: 600, txPower: null, txLimit: null, seenAt } })]);
     await renderPage();
-    const row = within(table()).getByRole("link", { name: "Kitchen" }).closest("tr") as HTMLElement;
-    expect(within(row).getAllByRole("cell").map((cell) => cell.textContent)).toContain("Strong · -60 dBm · reported 3 h ago");
+    expect(within(row("Kitchen")).getByRole("img", { name: "Strong · -60 dBm · reported 3 h ago" })).toBeTruthy();
+    expect(within(row("Kitchen")).getByText("· 3 h ago")).toBeTruthy();  // visible too, for touch
+  });
+
+  it("shows the network in use as its role chip, with the name beside it", async () => {
+    view = homeOf([sw("aabbccddee01", "Kitchen")]);  // on Primary · Casa
+    await renderPage();
+    const chip = within(row("Kitchen")).getByText("Primary");
+    expect(chip.className).toContain("rounded-full");
+    expect(within(row("Kitchen")).getByText("Casa").className).toContain("text-muted");
   });
 });
 

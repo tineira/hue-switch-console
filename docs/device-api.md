@@ -67,8 +67,8 @@ Field messages on `400` are plain sentences in `error`, such as
 not from `/api/device/*`. `/api/ingest` answers `410` with `message` instead of
 `details`.
 
-Firmware treats every non-200 except `401` as a failed call and retries on its
-normal schedule, so `403`, `413`, `429`, `500` and `503` need no firmware change.
+Firmware treats every non-200 except `401` as a failed call and retries (§
+"Poll cadence"), so `403`, `413`, `429`, `500` and `503` need no firmware change.
 
 MAC is 12 hex digits, case-insensitive, `:` / `-` allowed on input. Stored and
 returned lowercase without separators (`aabbccddeeff`).
@@ -606,7 +606,11 @@ Poll cadence (firmware):
   the new `rev` (a confirmation; the answer is `204`). Not after keeping NVS or
   a parse failure.
 - After `401`: wait 3600 s.
-- Other errors: retry as before.
+- No answer, a `5xx`, `408` or `429`: Round from 0.18.0 retries after 60 s,
+  doubling up to its normal interval, counted from the end of the failed poll
+  (a failed first poll after a restart no longer waits the full hour); it does
+  not read `Retry-After`. Older firmware and Simple keep their normal interval.
+- Other errors: retry at the normal interval.
 
 GPIO never waits on this GET.
 

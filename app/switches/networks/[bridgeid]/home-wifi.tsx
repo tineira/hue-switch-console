@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChangeProgress } from "@/app/switches/networks/[bridgeid]/change-progress";
-import { BackupBanner, WifiIcon } from "@/app/switches/wifi-panel";
-import { wifiSignalRows } from "@/lib/wifi-signal";
+import { BackupBanner } from "@/app/switches/wifi-panel";
+import { wifiSignalCompact, type SignalLevel, type WifiSignalCompact } from "@/lib/wifi-signal";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON, DANGER_BUTTON, WifiNetworkForm } from "@/app/switches/wifi-network-form";
 import { SYNC_REFRESH_MS } from "@/lib/config-sync";
 import { submitNetwork, submitReenter, type NetworkForm, type SubmitOutcome } from "@/lib/wifi-actions";
@@ -42,7 +42,6 @@ import {
   roleDivergence,
   type FrozenTarget,
   missingText,
-  networkText,
   productName,
   reenterGroups,
   receivedCell,
@@ -939,15 +938,12 @@ function NetworkCard({
 
   return (
     <article className="flex flex-col gap-3 rounded-xl border border-line bg-cream p-4">
-      <div className="flex items-center gap-2">
-        <span className="text-[11px] font-semibold tracking-[0.08em] text-muted uppercase">{ROLE_LABEL[role]}</span>
-        <span className="ml-auto text-xs text-muted">{ROLE_TAG[role]}</span>
-      </div>
-      <div className="flex items-center gap-2.5">
-        <WifiIcon />
-        <span className={`text-lg font-semibold ${ssid ? "" : "text-muted"}`}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <RoleChip role={role} />
+        <span className={`min-w-0 break-all text-sm ${ssid ? "font-medium" : "text-muted"}`}>
           {ssid ? visibleSsid(ssid) : role === "primary" ? "Not known yet" : "None"}
         </span>
+        <span className="ml-auto text-xs text-muted">{ROLE_TAG[role]}</span>
       </div>
       {ssid && roleItem(home, role) === null ? (
         // Only boards reported this name (set over USB); the console never set it (TIN-1533 #5, F2).
@@ -963,15 +959,19 @@ function NetworkCard({
           ? "Switches report it once they run firmware with home Wi-Fi networks. It is set over USB in Setup."
           : ROLE_HELP[role]}
       </p>
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 rounded-lg bg-background px-3 py-2.5 text-sm">
-        <dt className="text-muted">Received by</dt>
-        <dd>
-          {delivered} of {plural(total, "switch", "switches")}
-        </dd>
-        {waiting > 0 ? <dd className="col-start-2 text-warn">{waiting} waiting for their next check-in</dd> : null}
-        <dt className="text-muted">In use by</dt>
-        <dd>{inUse === 0 ? "none" : plural(inUse, "switch", "switches")}</dd>
+      <dl className="flex flex-wrap gap-x-4 gap-y-0.5 text-sm">
+        <div className="flex gap-1.5">
+          <dt className="text-muted">Received by</dt>
+          <dd>
+            {delivered} of {total}
+          </dd>
+        </div>
+        <div className="flex gap-1.5">
+          <dt className="text-muted">In use by</dt>
+          <dd>{inUse === 0 ? "none" : inUse}</dd>
+        </div>
       </dl>
+      {waiting > 0 ? <p className="-mt-2 text-sm text-warn">{waiting} waiting for their next check-in</p> : null}
       {next ? (
         <div className="rounded-lg border border-filament/40 bg-filament-soft px-3 py-2.5 text-sm">
           <div className="font-semibold">{next.ssid !== ssid ? `New network prepared: ${visibleSsid(next.ssid)}` : "New password prepared"}</div>
@@ -1158,7 +1158,7 @@ function SwitchesTable({
 }) {
   const nexts = ROLES.map((role) => home.roles[role].next).filter((next): next is RoleNext => next !== null);
   // Signal and drops come from firmware that reports them; the columns show once one switch does.
-  const reports = new Map(home.switches.map((item) => [item.mac, wifiSignalRows(item.wifi_signal, nowMs)]));
+  const reports = new Map(home.switches.map((item) => [item.mac, wifiSignalCompact(item.wifi_signal, nowMs)]));
   const showReport = [...reports.values()].some((rows) => rows !== null);
   return (
     <section aria-label="Switches on this Bridge" className="overflow-hidden rounded-xl border border-line bg-cream">
@@ -1166,8 +1166,8 @@ function SwitchesTable({
         <h2 className="text-base font-medium">Switches</h2>
         <span className="text-sm text-muted">What each switch has and which network it is on now</span>
       </div>
-      <div className="overflow-x-auto">
-        <table className={`w-full ${showReport ? "min-w-[920px]" : "min-w-[720px]"} border-collapse text-sm`}>
+      <div className="relative overflow-x-auto">
+        <table className={`w-full ${showReport ? "min-w-[820px]" : "min-w-[640px]"} border-collapse text-sm`}>
           <thead>
             <tr className="text-left text-muted">
               <th className="px-4 py-2.5 font-medium">Switch</th>
@@ -1176,10 +1176,10 @@ function SwitchesTable({
               {showReport ? (
                 <>
                   <th className="px-3 py-2.5 font-medium">Signal</th>
-                  <th className="px-3 py-2.5 font-medium">Wi-Fi drops</th>
+                  <th className="px-3 py-2.5 font-medium">Drops</th>
                 </>
               ) : null}
-              <th className="px-4 py-2.5 font-medium">Wi-Fi key</th>
+              <th className="px-4 py-2.5 font-medium">Key</th>
             </tr>
           </thead>
           <tbody>
@@ -1189,64 +1189,213 @@ function SwitchesTable({
                   <Link href={`/switches/${item.mac}`} className="font-medium hover:text-filament">
                     {switchName(item)}
                   </Link>{" "}
-                  <span className="text-muted">· {productName(item.product)}</span>
+                  <span className="text-xs text-muted">{productName(item.product)}</span>
                 </td>
-                <td className="px-3 py-2">
+                <td className="whitespace-nowrap px-3 py-2">
                   <OnNowChip item={item} />
                 </td>
                 <td className={`px-3 py-2 ${item.wifi_capable ? "" : "text-warn"}`}>{networksCell(home, item, nexts, latest)}</td>
-                {showReport ? <ReportCells rows={reports.get(item.mac) ?? null} /> : null}
-                <td className={`px-4 py-2 ${keyAlert(item) ? "text-danger" : "text-muted"}`}>
-                  {keyAlert(item) && keyAlert(item) !== "blocked" ? (
-                    <Link href={`/switches/${item.mac}`} className="underline underline-offset-2">
-                      {keyText(item)}
-                    </Link>
-                  ) : (
-                    keyText(item)
-                  )}
+                {showReport ? <ReportCells report={reports.get(item.mac) ?? null} /> : null}
+                <td className="px-4 py-2">
+                  <KeyCell item={item} />
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      <Legend showReport={showReport} />
     </section>
   );
 }
 
-/** The Signal and Wi-Fi drops cells of a switch: the same words as its ⓘ details on Switches. */
-function ReportCells({ rows }: { rows: ReturnType<typeof wifiSignalRows> }) {
-  if (!rows) {
+/** The Signal and Drops cells of a switch: icons and numbers; the words of its ⓘ details on Switches in a tooltip. */
+function ReportCells({ report }: { report: WifiSignalCompact | null }) {
+  if (!report) {
     return (
       <>
-        <td className="px-3 py-2 text-muted">Not reported</td>
-        <td className="px-3 py-2 text-muted">Not reported</td>
+        <td className="px-3 py-2 text-xs text-muted">Not reported</td>
+        <td className="px-3 py-2 text-xs text-muted">Not reported</td>
       </>
     );
   }
-  const stale = rows.stale ? <span className="text-muted">{` · reported ${rows.stale}`}</span> : null;
   return (
     <>
-      <td className="whitespace-nowrap px-3 py-2">
-        <span className={rows.weak ? "text-warn" : undefined}>{rows.signal ?? <span className="text-muted">Not reported</span>}</span>
-        {rows.signal ? stale : null}
-        {rows.tx ? <div className="text-muted">{`Transmits at ${rows.tx}`}</div> : null}
-        {rows.txLimit ? <div className="text-warn">{`Limited to ${rows.txLimit} on battery`}</div> : null}
+      <td className="whitespace-nowrap px-3 py-2" title={report.signalTitle ?? undefined}>
+        {report.level ? <SignalIcon level={report.level} label={report.signalTitle ?? report.level} /> : null}
+        {/* The icon's label says it all; the numbers are for the eye. */}
+        <span aria-hidden={report.level ? true : undefined} className="ml-1.5 text-xs text-muted">
+          {[report.rx, report.tx].filter(Boolean).join(" ")}
+        </span>
+        {report.limit ? (
+          <span aria-hidden={report.level ? true : undefined} className="ml-1.5 text-xs text-warn">
+            {report.limit}
+          </span>
+        ) : null}
+        {!report.level && !report.rx && !report.tx ? <span className="text-xs text-muted">Not reported</span> : null}
+        {report.stale ? (
+          <span aria-hidden={report.level ? true : undefined} className="ml-1.5 text-xs text-muted">{`· ${report.stale}`}</span>
+        ) : null}
       </td>
-      <td className="px-3 py-2">
-        {rows.drops ?? <span className="text-muted">Not reported</span>}
-        {rows.signal ? null : stale}
+      <td className={`whitespace-nowrap px-3 py-2 ${report.drops ? "text-warn" : ""}`} title={report.dropsTitle ?? undefined}>
+        {report.drops === null ? (
+          <span className="text-xs text-muted">Not reported</span>
+        ) : (
+          <>
+            <span aria-hidden="true">
+              {report.drops}
+              {report.span ? <span className="text-xs text-muted">{` · ${report.span}`}</span> : null}
+            </span>
+            <span className="sr-only">{report.dropsTitle ?? String(report.drops)}</span>
+          </>
+        )}
       </td>
     </>
   );
 }
 
+/** Wi-Fi arcs, as many dark as the signal is strong (the rest faint). */
+function SignalIcon({ level, label }: { level: SignalLevel; label?: string }) {
+  const lit = level === "strong" ? 3 : level === "fair" ? 2 : 1;
+  const arc = (n: number) => (n <= lit ? 1 : 0.25);
+  return (
+    <svg
+      role={label ? "img" : undefined}
+      aria-label={label}
+      aria-hidden={label ? undefined : true}
+      width={18}
+      height={18}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      className={`inline-block align-[-4px] ${level === "weak" ? "text-warn" : ""}`}
+    >
+      <path d="M12 19h.01" />
+      <path d="M8.5 15.5a5 5 0 0 1 7 0" opacity={arc(1)} />
+      <path d="M5.3 12.3a9.5 9.5 0 0 1 13.4 0" opacity={arc(2)} />
+      <path d="M2 9a14 14 0 0 1 20 0" opacity={arc(3)} />
+    </svg>
+  );
+}
+
+/** The switch's Wi-Fi key as an icon; its words in a tooltip and for screen readers. */
+function KeyCell({ item }: { item: HomeSwitch }) {
+  const alert = keyAlert(item);
+  const text = keyText(item);
+  if (alert && alert !== "blocked") {
+    return (
+      <Link href={`/switches/${item.mac}`} title={text} aria-label={text} className="inline-block text-danger hover:opacity-80">
+        <KeyIcon kind="alert" />
+      </Link>
+    );
+  }
+  const kind = alert === "blocked" ? "blocked" : item.key === "confirmed" ? "confirmed" : item.key === "trusted" ? "trusted" : null;
+  if (!kind) return <span className="text-xs text-muted">{text}</span>;
+  const tone = kind === "confirmed" ? "text-ok" : kind === "blocked" ? "text-danger" : "text-muted";
+  return (
+    <span title={text} className={`inline-block ${tone}`}>
+      <KeyIcon kind={kind} label={text} />
+    </span>
+  );
+}
+
+function KeyIcon({ kind, label }: { kind: "confirmed" | "trusted" | "blocked" | "alert"; label?: string }) {
+  return (
+    <svg
+      role={label ? "img" : undefined}
+      aria-label={label}
+      aria-hidden={label ? undefined : true}
+      width={18}
+      height={18}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="inline-block align-[-4px]"
+    >
+      {kind === "alert" ? (
+        <>
+          <path d="M12 4l9 16H3z" />
+          <path d="M12 10v4M12 17h.01" />
+        </>
+      ) : (
+        <>
+          <path d="M12 3l7 3v5c0 4.5-3 8-7 10c-4-2-7-5.5-7-10V6z" />
+          {kind === "confirmed" ? <path d="M9 12l2 2l4-4" /> : null}
+          {kind === "blocked" ? <path d="M9.5 9.5l5 5M14.5 9.5l-5 5" /> : null}
+        </>
+      )}
+    </svg>
+  );
+}
+
+/** What the icons and numbers in the table mean. */
+function Legend({ showReport }: { showReport: boolean }) {
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 text-xs text-muted">
+      {showReport ? (
+        <>
+          <span className="whitespace-nowrap">
+            <SignalIcon level="strong" /> strong
+          </span>
+          <span className="whitespace-nowrap">
+            <SignalIcon level="fair" /> fair
+          </span>
+          <span className="whitespace-nowrap">
+            <SignalIcon level="weak" /> weak
+          </span>
+          <span>↓ received · ↑ transmit power, dBm · max: the limit on battery</span>
+          <span className="whitespace-nowrap">Drops · time since the switch started</span>
+        </>
+      ) : null}
+      <span className="whitespace-nowrap">
+        <span className="text-ok">
+          <KeyIcon kind="confirmed" />
+        </span>{" "}
+        confirmed over USB
+      </span>
+      <span className="whitespace-nowrap">
+        <KeyIcon kind="trusted" /> trusted on first use
+      </span>
+      <span className="whitespace-nowrap">
+        <span className="text-danger">
+          <KeyIcon kind="alert" />
+        </span>{" "}
+        needs a look
+      </span>
+      <span className="whitespace-nowrap">
+        <span className="text-danger">
+          <KeyIcon kind="blocked" />
+        </span>{" "}
+        blocked
+      </span>
+    </div>
+  );
+}
+
 export function OnNowChip({ item }: { item: HomeSwitch }) {
   const network = item.net_in_use;
-  if (!item.wifi_capable && !network) return <span className="text-muted">Not reported</span>;
-  if (!network) return <span className="text-muted">Not known yet</span>;
-  const tone = network.role === "backup" ? "bg-warn-soft text-warn" : "bg-ok-soft text-ok";
-  return <span className={`inline-block rounded-full px-2 py-0.5 text-xs ${tone}`}>{networkText(network)}</span>;
+  if (!item.wifi_capable && !network) return <span className="text-xs text-muted">Not reported</span>;
+  if (!network) return <span className="text-xs text-muted">Not known yet</span>;
+  return (
+    <>
+      <RoleChip role={network.role} /> <span className="text-xs text-muted">{visibleSsid(network.ssid)}</span>
+    </>
+  );
+}
+
+const ROLE_CHIP_TONE: Record<WifiRole, string> = {
+  primary: "bg-ok-soft text-ok",
+  secondary: "bg-ok-soft text-ok",
+  backup: "bg-warn-soft text-warn",
+};
+
+function RoleChip({ role }: { role: WifiRole }) {
+  return <span className={`inline-block rounded-full px-2 py-0.5 text-xs ${ROLE_CHIP_TONE[role]}`}>{ROLE_LABEL[role]}</span>;
 }
 
 function networksCell(home: HomeNetworks, item: HomeSwitch, nexts: RoleNext[], latest: { round: string; simple: string }): string {
