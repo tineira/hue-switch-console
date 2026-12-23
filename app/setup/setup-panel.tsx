@@ -39,6 +39,7 @@ import {
 import { hueNet, huePub, wifiKeyFingerprint, type NetSend } from "@/lib/web-setup/huenet";
 import {
   homeNetworksHref,
+  linkStopReason,
   loadHomeNetworks,
   pinWifiKey,
   type HomeNetworks,
@@ -160,7 +161,7 @@ type Panel = "none" | "flash" | "after-flash";
 
 // The switch's Wi-Fi key as `HUEPUB` gave it, and whether the console recorded it (the pin).
 // "unsupported": older firmware (`HUEERR unknown`), which also has no `HUENET`.
-type PinState = "pinning" | "pinned" | "unavailable" | { failed: string };
+type PinState = "pinning" | "pinned" | { failed: string };
 type WifiKey =
   | { kind: "unsupported" }
   | { kind: "silent" }
@@ -504,6 +505,9 @@ export function SetupPanel({
   const [pairLeft, setPairLeft] = useState<number | null>(null);
   const [flashed, setFlashed] = useState<ProductId | null>(null);
   const [wifiKey, setWifiKey] = useState<WifiKey | null>(null);
+  // The connected board showed that its firmware has Wi-Fi keys: later silence, or a damaged answer,
+  // does not undo it (TIN-1783).
+  const hasWifiKeys = useRef(false);
   // The home's networks (its Bridge), for the names in the Wi-Fi step and the backup hint.
   const [home, setHome] = useState<HomeNetworks | null>(null);
   // A backup was stored on this board in this session; the console learns it at the next register.
@@ -589,6 +593,7 @@ export function SetupPanel({
       setUsbLog([]);
       setRecheckTries(0);
       setWifiKey(null);
+      hasWifiKeys.current = false;
       setHome(null);
       setBackupSaved(false);
       const info = port.getInfo();
@@ -736,6 +741,7 @@ export function SetupPanel({
     setUsbLog([]);
     setPercent(null);
     setWifiKey(null);
+    hasWifiKeys.current = false;
     setHome(null);
     setBackupSaved(false);
     setRecheckTries(RECHECK_TRIES);
@@ -788,8 +794,10 @@ export function SetupPanel({
       } else if (answer.kind === "timeout") {
         next = { kind: "silent" };
       } else if (answer.kind === "failed") {
+        if (answer.hasKeys) hasWifiKeys.current = true;
         next = { kind: "failed", message: answer.reason };
       } else {
+        hasWifiKeys.current = true;
         const fingerprint = await wifiKeyFingerprint(answer.wifiPk);
         if (!isCurrent()) return null;
         setWifiKey({ kind: "key", mac, fingerprint, pin: "pinning" });
@@ -1102,24 +1110,14 @@ export function SetupPanel({
       // one step that may unblock a Blocked switch (design invariant 3), and HUECLR may have made
       // a new key since Detect. The MAC is read fresh from the board, so the pin names this board.
       let mac = detected?.huesta?.mac;
-      if (wifiKey?.kind !== "unsupported") {
+      if (hasWifiKeys.current || wifiKey?.kind !== "unsupported") {
         const fresh = await hueGet(session, 6000, appendUsbLog);
         if (!fresh?.mac) throw new Error("Could not read the board again. Check the cable and try again.");
         mac = fresh.mac;
         const key = await confirmWifiKey(session, mac, () => sessionRef.current === session, true);
-        // Firmware that answered HUEPUB at Detect must be confirmed now, or the link stops here.
-        // `unavailable` is NOT a confirmed pin: the console answered 404/405 to the pin route,
-        // which only a console from before TIN-1525 does. It is let through for compatibility
-        // with such a self-hosted console; drop it once every console has the route (TIN-1533
-        // #2 note, TIN-1783 decides the fail-closed change).
-        const confirmed = key?.kind === "key" && (key.pin === "pinned" || key.pin === "unavailable");
-        if (wifiKey?.kind === "key" && !confirmed) {
-          throw new Error(
-            key?.kind === "key" && typeof key.pin === "object"
-              ? `${key.pin.failed} Linking needs it: a switch the console blocked stays blocked without it. Try again.`
-              : "The board did not give its Wi-Fi key again, so it was not linked. Try again.",
-          );
-        }
+        // Before the device key is made: a link that can't confirm the board's key stops here.
+        const stop = linkStopReason(hasWifiKeys.current, key);
+        if (stop) throw new Error(stop);
       }
       const token = await mintUsbDeviceToken(usbKeyName({ mac, productId }));
       // HUEOK url never came, but HUEGET shows the board saved the link anyway.
@@ -1239,7 +1237,7 @@ export function SetupPanel({
       await hueClear(session, appendUsbLog);
       const card = await hueGetSettled(session, appendUsbLog);
       // HUECLR erased the Wi-Fi key; HUEPUB makes a new one, and Setup pins it.
-      if (card?.mac && wifiKey?.kind !== "unsupported") {
+      if (card?.mac && (hasWifiKeys.current || wifiKey?.kind !== "unsupported")) {
         await confirmWifiKey(session, card.mac, () => sessionRef.current === session);
       }
       const looked = await readConsole(card);
@@ -1522,8 +1520,6 @@ export function SetupPanel({
           "recording it with the console…"
         ) : wifiKey.pin === "pinned" ? (
           "confirmed with the console. Its Wi-Fi pages show the same fingerprint for this switch."
-        ) : wifiKey.pin === "unavailable" ? (
-          "this console doesn't record Wi-Fi keys yet."
         ) : (
           <span className="text-warn">{wifiKey.pin.failed}</span>
         )}

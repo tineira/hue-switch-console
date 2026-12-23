@@ -231,8 +231,9 @@ describe("the switch's Wi-Fi key", () => {
   it("reads HUEPUB answers, older firmware and failures", () => {
     expect(parseHuepubAnswer(`HUEPUB ${KEY}`)).toEqual({ kind: "key", wifiPk: KEY });
     expect(parseHuepubAnswer("HUEERR unknown")).toEqual({ kind: "unknown" });
-    expect(parseHuepubAnswer("HUEERR key")?.kind).toBe("failed");
+    expect(parseHuepubAnswer("HUEERR key")).toMatchObject({ kind: "failed", hasKeys: true });
     expect(parseHuepubAnswer("HUEPUB short")?.kind).toBe("failed");
+    expect(parseHuepubAnswer("HUEPUB short")).not.toHaveProperty("hasKeys");
     expect(parseHuepubAnswer("HUEOK url")).toBeNull();
   });
 

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   homeFromBody,
   homeNetworksHref,
+  linkStopReason,
   loadHomeNetworks,
   pickHomeBridge,
   pinWifiKey,
@@ -135,9 +136,11 @@ describe("pinWifiKey", () => {
     }
   });
 
-  it("carries on when the console has no pin route, and reports other failures", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 404 })));
-    expect(await pinWifiKey("aabbccddeeff", KEY)).toEqual({ kind: "unavailable" });
+  it("a missing pin route is a failure like any other (TIN-1783)", async () => {
+    for (const status of [404, 405]) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status })));
+      expect((await pinWifiKey("aabbccddeeff", KEY)).kind).toBe("failed");
+    }
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response(JSON.stringify({ error: "validation_error" }), { status: 400 })),
@@ -152,5 +155,35 @@ describe("pinWifiKey", () => {
       }),
     );
     expect((await pinWifiKey("aabbccddeeff", KEY)).kind).toBe("failed");
+  });
+});
+
+describe("linkStopReason (TIN-1783): before Link to console makes a device key", () => {
+  const key = (pin: "pinning" | "pinned" | { failed: string }) => ({ kind: "key" as const, pin });
+
+  it("stops when a key read now is not confirmed, also when Detect got no answer", () => {
+    for (const hasKeys of [true, false]) {
+      expect(linkStopReason(hasKeys, key({ failed: "HTTP 503." }))).toContain("HTTP 503. Linking needs it");
+      expect(linkStopReason(hasKeys, key("pinning"))).toContain("did not confirm");
+    }
+  });
+
+  it("a board that gave its key once stops on every try that goes unanswered", () => {
+    for (let i = 0; i < 2; i++) {
+      expect(linkStopReason(true, { kind: "silent" })).toContain("did not give its Wi-Fi key again");
+    }
+  });
+
+  it("stops when the board can't give its key, or is gone", () => {
+    const failed = { kind: "failed" as const, message: "The switch could not create its Wi-Fi key." };
+    expect(linkStopReason(false, failed)).toContain("could not create its Wi-Fi key. Linking needs it");
+    expect(linkStopReason(false, null)).toContain("was disconnected");
+  });
+
+  it("goes on with a confirmed key, and for a board that never gave one (older firmware)", () => {
+    expect(linkStopReason(true, key("pinned"))).toBeNull();
+    expect(linkStopReason(false, key("pinned"))).toBeNull();
+    expect(linkStopReason(false, { kind: "silent" })).toBeNull();
+    expect(linkStopReason(false, { kind: "unsupported" })).toBeNull();
   });
 });

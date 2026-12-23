@@ -15,15 +15,14 @@ export function homeNetworksHref(bridgeid: string): string {
 
 export type PinResult =
   | { kind: "pinned" }
-  // The console has no pin route (TIN-1525 not deployed here): Setup carries on as before.
-  | { kind: "unavailable" }
   | { kind: "failed"; message: string };
 
 /**
  * `PUT /api/switches/{mac}/wifi-key` with the key the board gave over USB (`HUEPUB`). Works
  * before the switch row exists. `link: true` is sent only by Link to console, the one Setup step
  * that may unblock a Blocked switch (design invariant 3); Detect and Erase settings pin without it.
- * Pinned only when the console answers `{ status: "confirmed" }`.
+ * Pinned only when the console answers `{ status: "confirmed" }`; any other answer, a missing
+ * route included, is a failure (TIN-1783).
  */
 export async function pinWifiKey(
   mac: string,
@@ -47,7 +46,6 @@ export async function pinWifiKey(
       if (status === "confirmed") return { kind: "pinned" };
       return { kind: "failed", message: "The console did not confirm this switch's Wi-Fi key." };
     }
-    if (res.status === 404 || res.status === 405) return { kind: "unavailable" };
     let code: string | null = null;
     try {
       const body = (await res.json()) as { error?: unknown; details?: unknown };
@@ -67,6 +65,34 @@ export async function pinWifiKey(
   } catch {
     return { kind: "failed", message: "The console could not be reached to record this switch's Wi-Fi key." };
   }
+}
+
+/** What Link to console just read of the board's Wi-Fi key; the parts that decide the link. */
+type LinkKey =
+  | { kind: "unsupported" | "silent" }
+  | { kind: "failed"; message: string }
+  | { kind: "key"; pin: "pinning" | "pinned" | { failed: string } };
+
+/**
+ * Why Link to console must stop before it makes a device key, or null to go on (TIN-1783).
+ * `hasKeys`: since it was connected, this board showed that its firmware has Wi-Fi keys, so another try
+ * that goes unanswered does not get past the stop. Such a board must have its key confirmed now:
+ * without that, a switch the console blocked stays blocked while Setup says it is linked. So must
+ * one that answers that it can't give its key: only firmware that has keys answers that. A board
+ * that never gave a key and stays silent, or does not know the question (older firmware), links
+ * as before. `now` is null when the board was disconnected or changed meanwhile.
+ */
+export function linkStopReason(hasKeys: boolean, now: LinkKey | null): string | null {
+  if (now === null) return "The board was disconnected, so it was not linked. Connect it and try again.";
+  const needed = "Linking needs it: a switch the console blocked stays blocked without it. Try again.";
+  if (now.kind === "failed") return `${now.message} ${needed}`;
+  if (now.kind === "key") {
+    if (now.pin === "pinned") return null;
+    const why =
+      typeof now.pin === "object" ? now.pin.failed : "The console did not confirm this switch's Wi-Fi key.";
+    return `${why} ${needed}`;
+  }
+  return hasKeys ? "The board did not give its Wi-Fi key again, so it was not linked. Try again." : null;
 }
 
 /**

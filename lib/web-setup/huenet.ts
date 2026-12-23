@@ -210,7 +210,8 @@ export function decodeWifiPk(value: string): Uint8Array | null {
 export type HuePubAnswer =
   | { kind: "key"; wifiPk: string }
   | { kind: "unknown" }
-  | { kind: "failed"; reason: string };
+  /** `hasKeys`: the answer proves the firmware has Wi-Fi keys, although it could not give this one. */
+  | { kind: "failed"; reason: string; hasKeys?: true };
 
 /**
  * One line read after `HUEPUB`: the key, `HUEERR unknown` (older firmware: skip, no error), or a
@@ -227,7 +228,15 @@ export function parseHuepubAnswer(line: string): HuePubAnswer | null {
   if (trimmed.startsWith("HUEERR")) {
     const word = trimmed.slice("HUEERR".length).trim().split(/\s+/)[0] ?? "";
     if (word === "unknown") return { kind: "unknown" };
-    if (word === "key") return { kind: "failed", reason: "The switch could not create its Wi-Fi key." };
+    if (word === "key") {
+      return {
+        kind: "failed",
+        reason:
+          "The switch could not create its Wi-Fi key. If it keeps happening, use Erase settings under " +
+          "Maintenance, then set the switch up again.",
+        hasKeys: true,
+      };
+    }
     return { kind: "failed", reason: `The switch did not give its Wi-Fi key (${word || "no reason"}).` };
   }
   return null;
