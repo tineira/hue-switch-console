@@ -178,6 +178,28 @@ describe("every Wi-Fi query is scoped by the caller's account", () => {
   });
 });
 
+describe("the networks view carries each switch's Wi-Fi report", () => {
+  it("reads the report columns with the switch and returns them as wifi_signal", async () => {
+    respondWithSwitch(
+      switchRow({ wifi_rssi: -76, wifi_drops: 2, wifi_reason: 200, uptime_min: 300, wifi_seen_at: "2026-12-23T08:30:00.000Z" }),
+    );
+    const flow = await import("@/lib/wifi-flow");
+    const view = await flow.loadHomeView(USER_A, "001788FFFE123456", Date.parse("2026-12-23T09:00:00Z"));
+    const select = captured.find((q) => /wifi_pk_status/.test(q.text) && /bridgeid = \$2/.test(q.text));
+    for (const column of ["wifi_rssi", "wifi_drops", "wifi_reason", "uptime_min", "wifi_seen_at"]) {
+      expect(select?.text, column).toContain(column);
+    }
+    expect(view.switches[0].wifi_signal).toEqual({ rssi: -76, drops: 2, reason: 200, uptimeMin: 300, seenAt: "2026-12-23T08:30:00.000Z" });
+  });
+
+  it("a switch that never reported has wifi_signal null", async () => {
+    respondWithSwitch(switchRow());
+    const flow = await import("@/lib/wifi-flow");
+    const view = await flow.loadHomeView(USER_A, "001788FFFE123456", Date.now());
+    expect(view.switches[0].wifi_signal).toBeNull();
+  });
+});
+
 describe("compare-and-set: a stale read never writes", () => {
   it("writeNetworks: the guard is the update itself, so a stale update aborts the delete and insert", async () => {
     const db = await import("@/lib/wifi-db");

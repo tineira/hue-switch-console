@@ -353,10 +353,16 @@ describe("home view", () => {
       key: i === 0 ? { ...EMPTY_KEY_STATE, wifiPk: pk, status: "confirmed" } : { ...EMPTY_KEY_STATE, pendingPk: pk, status: "pending" },
       netInUse: sw.netInUse,
       netInUseSince: null,
+      wifiSignal: i === 0 ? { rssi: -76, drops: 2, reason: 200, uptimeMin: 300, seenAt: "2026-12-23T08:30:00.000Z" } : null,
       rows: sw.rows.map(({ sealed, ...r }) => ({ ...r, hasSealed: sealed !== null })),
     })),
     T0,
   );
+
+  it("carries each switch's Wi-Fi report, null without one", () => {
+    expect(view.switches[0].wifi_signal).toEqual({ rssi: -76, drops: 2, reason: 200, uptimeMin: 300, seenAt: "2026-12-23T08:30:00.000Z" });
+    expect(view.switches[1].wifi_signal).toBeNull();
+  });
 
   it("never carries a blob", () => {
     expect(JSON.stringify(view)).not.toContain(SEALED.slice(0, 40));
@@ -384,6 +390,7 @@ describe("home view counts: assigned and delivered", () => {
         key: { ...EMPTY_KEY_STATE, blockedAt: blocked.includes(i) ? AT : null },
         netInUse: null,
         netInUseSince: null,
+        wifiSignal: null,
         rows: rows.map(({ sealed, ...r }) => ({ ...r, hasSealed: sealed !== null })),
       })),
       T0,
@@ -622,6 +629,7 @@ describe("Send to {n} more switches: the card count and n agree, and the seals m
         key: { ...EMPTY_KEY_STATE, wifiPk: PK, status: "confirmed" as const },
         netInUse: sw.netInUse,
         netInUseSince: null,
+        wifiSignal: null,
         rows: sw.rows.map(({ sealed, ...r }) => ({ ...r, hasSealed: sealed !== null })),
       })),
       T0,
@@ -730,6 +738,7 @@ describe("seals over a credential a switch is on: role-aware (TIN-1547 item 1, T
         key: { ...EMPTY_KEY_STATE, wifiPk: PK, status: "confirmed" as const },
         netInUse: sw.netInUse,
         netInUseSince: null,
+        wifiSignal: null,
         rows: (out.rows.get(sw.switchId) ?? sw.rows).map(({ sealed, ...r }) => ({ ...r, hasSealed: sealed !== null })),
       })),
       T0,
@@ -780,6 +789,7 @@ describe("the role's newest item counts re-enter rows and skips Blocked-only ite
         key: { ...EMPTY_KEY_STATE, blockedAt: blocked.includes(i) ? AT : null },
         netInUse: null,
         netInUseSince: null,
+        wifiSignal: null,
         rows: rows.map(({ sealed, ...r }) => ({ ...r, hasSealed: sealed !== null })),
       })),
       T0,

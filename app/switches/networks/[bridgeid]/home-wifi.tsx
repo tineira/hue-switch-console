@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChangeProgress } from "@/app/switches/networks/[bridgeid]/change-progress";
 import { BackupBanner, WifiIcon } from "@/app/switches/wifi-panel";
+import { wifiSignalRows } from "@/lib/wifi-signal";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON, DANGER_BUTTON, WifiNetworkForm } from "@/app/switches/wifi-network-form";
 import { SYNC_REFRESH_MS } from "@/lib/config-sync";
 import { submitNetwork, submitReenter, type NetworkForm, type SubmitOutcome } from "@/lib/wifi-actions";
@@ -114,6 +115,8 @@ export function HomeWifi({
   latest: { round: string; simple: string };
 }) {
   const [home, setHome] = useState<HomeNetworks | null>(null);
+  /** The browser clock for "reported 3 h ago" in the table, set by an effect (never during render). */
+  const [nowMs, setNowMs] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
   const [busy, setBusy] = useState(false);
@@ -171,6 +174,16 @@ export function HomeWifi({
     if (seq === loadSeq.current) applyLoaded(fresh.data);
     return { data: fresh.data };
   }
+
+  // The clock for how old a switch's Wi-Fi report is; a minute is fine for "reported 3 h ago".
+  useEffect(() => {
+    function tick() {
+      setNowMs(Date.now());
+    }
+    tick();
+    const timer = window.setInterval(tick, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // While the page is visible: every switch on the Bridge polls fast, and the page follows.
   useEffect(() => {
@@ -763,7 +776,7 @@ export function HomeWifi({
         </p>
       ) : null}
       {body}
-      {total === 0 ? null : <SwitchesTable home={home} latest={latest} />}
+      {total === 0 ? null : <SwitchesTable home={home} latest={latest} nowMs={nowMs} />}
     </div>
   );
 }
@@ -1134,8 +1147,19 @@ function NotSentList({
   );
 }
 
-function SwitchesTable({ home, latest }: { home: HomeNetworks; latest: { round: string; simple: string } }) {
+function SwitchesTable({
+  home,
+  latest,
+  nowMs,
+}: {
+  home: HomeNetworks;
+  latest: { round: string; simple: string };
+  nowMs: number;
+}) {
   const nexts = ROLES.map((role) => home.roles[role].next).filter((next): next is RoleNext => next !== null);
+  // Signal and drops come from firmware that reports them; the columns show once one switch does.
+  const reports = new Map(home.switches.map((item) => [item.mac, wifiSignalRows(item.wifi_signal, nowMs)]));
+  const showReport = [...reports.values()].some((rows) => rows !== null);
   return (
     <section aria-label="Switches on this Bridge" className="overflow-hidden rounded-xl border border-line bg-cream">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-line px-4 py-3">
@@ -1143,12 +1167,18 @@ function SwitchesTable({ home, latest }: { home: HomeNetworks; latest: { round: 
         <span className="text-sm text-muted">What each switch has and which network it is on now</span>
       </div>
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[720px] border-collapse text-sm">
+        <table className={`w-full ${showReport ? "min-w-[920px]" : "min-w-[720px]"} border-collapse text-sm`}>
           <thead>
             <tr className="text-left text-muted">
               <th className="px-4 py-2.5 font-medium">Switch</th>
               <th className="px-3 py-2.5 font-medium">On now</th>
               <th className="px-3 py-2.5 font-medium">Networks</th>
+              {showReport ? (
+                <>
+                  <th className="px-3 py-2.5 font-medium">Signal</th>
+                  <th className="px-3 py-2.5 font-medium">Wi-Fi drops</th>
+                </>
+              ) : null}
               <th className="px-4 py-2.5 font-medium">Wi-Fi key</th>
             </tr>
           </thead>
@@ -1165,6 +1195,7 @@ function SwitchesTable({ home, latest }: { home: HomeNetworks; latest: { round: 
                   <OnNowChip item={item} />
                 </td>
                 <td className={`px-3 py-2 ${item.wifi_capable ? "" : "text-warn"}`}>{networksCell(home, item, nexts, latest)}</td>
+                {showReport ? <ReportCells rows={reports.get(item.mac) ?? null} /> : null}
                 <td className={`px-4 py-2 ${keyAlert(item) ? "text-danger" : "text-muted"}`}>
                   {keyAlert(item) && keyAlert(item) !== "blocked" ? (
                     <Link href={`/switches/${item.mac}`} className="underline underline-offset-2">
@@ -1180,6 +1211,31 @@ function SwitchesTable({ home, latest }: { home: HomeNetworks; latest: { round: 
         </table>
       </div>
     </section>
+  );
+}
+
+/** The Signal and Wi-Fi drops cells of a switch: the same words as its ⓘ details on Switches. */
+function ReportCells({ rows }: { rows: ReturnType<typeof wifiSignalRows> }) {
+  if (!rows) {
+    return (
+      <>
+        <td className="px-3 py-2 text-muted">Not reported</td>
+        <td className="px-3 py-2 text-muted">Not reported</td>
+      </>
+    );
+  }
+  const stale = rows.stale ? <span className="text-muted">{` · reported ${rows.stale}`}</span> : null;
+  return (
+    <>
+      <td className={`whitespace-nowrap px-3 py-2 ${rows.weak ? "text-warn" : ""}`}>
+        {rows.signal ?? <span className="text-muted">Not reported</span>}
+        {rows.signal ? stale : null}
+      </td>
+      <td className="px-3 py-2">
+        {rows.drops ?? <span className="text-muted">Not reported</span>}
+        {rows.signal ? null : stale}
+      </td>
+    </>
   );
 }
 

@@ -17,7 +17,7 @@ import { accountLimitLockKey } from "@/lib/limits";
 import { otaCapable } from "@/lib/ota";
 import { snapshotFromJson } from "@/lib/recipes";
 import { sql } from "@/lib/sql";
-import type { WifiReport, WifiSignal } from "@/lib/wifi-signal";
+import { wifiSignalOfRow, type WifiReport, type WifiSignal } from "@/lib/wifi-signal";
 import type {
   Channel,
   DimSet,
@@ -174,22 +174,8 @@ function mapSwitch(row: Record<string, unknown>): SwitchRow {
     ota_error_at: row.ota_error_at ? String(row.ota_error_at) : null,
     ota_error_version: row.ota_error_version ? String(row.ota_error_version) : null,
     recipe_shape: row.recipe_shape === "new" ? "new" : "old",
-    wifi_signal: row.wifi_seen_at
-      ? {
-          rssi: asIntOrNull(row.wifi_rssi),
-          drops: asIntOrNull(row.wifi_drops),
-          reason: asIntOrNull(row.wifi_reason),
-          uptimeMin: asIntOrNull(row.uptime_min),
-          seenAt: String(row.wifi_seen_at),
-        }
-      : null,
+    wifi_signal: wifiSignalOfRow(row),
   };
-}
-
-function asIntOrNull(value: unknown): number | null {
-  if (value === null || value === undefined) return null;
-  const n = Number(value);
-  return Number.isInteger(n) ? n : null;
 }
 
 function asRevOrNull(value: unknown): number | null {

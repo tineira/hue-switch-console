@@ -48,6 +48,7 @@ function sw(mac: string, extra: Partial<HomeSwitch> = {}): HomeSwitch {
     blocked: false,
     net_in_use: { id: "u1", role: "primary", next: false, ssid: "Casa" },
     net_in_use_since: null,
+    wifi_signal: null,
     networks: [{ id: "u1", role: "primary", next: false, ssid: "Casa", delivered: true }],
     reenter: [],
     ...extra,

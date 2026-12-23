@@ -6,6 +6,7 @@
 
 import { sql } from "@/lib/sql";
 import { jsonError } from "@/lib/http";
+import { wifiSignalOfRow, type WifiSignal } from "@/lib/wifi-signal";
 import {
   EMPTY_KEY_STATE,
   type ConflictKind,
@@ -35,6 +36,8 @@ export type WifiSwitch = {
   netError: string | null;
   netVersion: number;
   uHigh: number;
+  /** The switch's latest Wi-Fi report (signal, drops, up time), or null when it never sent one. */
+  wifiSignal: WifiSignal | null;
 };
 
 type Row = Record<string, unknown>;
@@ -113,6 +116,7 @@ function mapWifiSwitch(row: Row): WifiSwitch {
     netError: str(row.net_error),
     netVersion: Number(row.net_version) || 0,
     uHigh: Number(row.net_u_high) || 0,
+    wifiSignal: wifiSignalOfRow(row),
   };
 }
 
@@ -124,7 +128,7 @@ export async function getWifiSwitch(userId: string, mac: string): Promise<WifiSw
            wifi_conflict, wifi_conflict_key_ids, wifi_conflict_at, wifi_conflict_clean_at,
            wifi_blocked_at, wifi_grandfathered, wifi_grandfather_key_id, wifi_state_version,
            net_rev, net_applied_rev, net_in_use, net_in_use_since, net_wifi_list, net_error,
-           net_version, net_u_high
+           net_version, net_u_high, wifi_rssi, wifi_drops, wifi_reason, uptime_min, wifi_seen_at
     from switches
     where user_id = ${userId} and mac = ${mac}
     limit 1
@@ -140,7 +144,7 @@ export async function listWifiSwitchesOnBridge(userId: string, bridgeid: string)
            wifi_conflict, wifi_conflict_key_ids, wifi_conflict_at, wifi_conflict_clean_at,
            wifi_blocked_at, wifi_grandfathered, wifi_grandfather_key_id, wifi_state_version,
            net_rev, net_applied_rev, net_in_use, net_in_use_since, net_wifi_list, net_error,
-           net_version, net_u_high
+           net_version, net_u_high, wifi_rssi, wifi_drops, wifi_reason, uptime_min, wifi_seen_at
     from switches
     where user_id = ${userId} and bridgeid = ${bridgeid}
     order by created_at

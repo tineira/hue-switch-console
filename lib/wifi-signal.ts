@@ -23,6 +23,25 @@ export type WifiSignal = WifiReport & {
 
 const MAX_COUNT = 2_000_000_000;
 
+function intOrNull(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const n = Number(value);
+  return Number.isInteger(n) ? n : null;
+}
+
+/** The stored report of a `switches` row (`wifi_rssi`, `wifi_drops`, …), or null when it never sent one. */
+export function wifiSignalOfRow(row: Record<string, unknown>): WifiSignal | null {
+  if (!row.wifi_seen_at) return null;
+  const seen = row.wifi_seen_at;
+  return {
+    rssi: intOrNull(row.wifi_rssi),
+    drops: intOrNull(row.wifi_drops),
+    reason: intOrNull(row.wifi_reason),
+    uptimeMin: intOrNull(row.uptime_min),
+    seenAt: seen instanceof Date ? seen.toISOString() : String(seen),
+  };
+}
+
 function parseInteger(raw: string | null, min: number, max: number): number | null {
   if (raw === null) return null;
   const value = raw.trim();

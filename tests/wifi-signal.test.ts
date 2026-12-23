@@ -1,7 +1,7 @@
 // The Wi-Fi report on the config poll (docs/device-api.md, "Wi-Fi report"; contract #121).
 
 import { describe, expect, it } from "vitest";
-import { parseWifiReport, reasonText, signalLevel, wifiSignalRows } from "@/lib/wifi-signal";
+import { parseWifiReport, reasonText, signalLevel, wifiSignalOfRow, wifiSignalRows } from "@/lib/wifi-signal";
 
 const q = (query: string) => parseWifiReport(new URLSearchParams(query));
 
@@ -43,6 +43,25 @@ describe("parseWifiReport", () => {
     expect(q("rssi=-127")?.rssi).toBe(-127);
     expect(q("rssi=-70&wifi_reason=0")?.reason).toBe(0);
     expect(q("rssi=-70&wifi_reason=255")?.reason).toBe(255);
+  });
+});
+
+describe("wifiSignalOfRow", () => {
+  it("is null for a switch that never reported", () => {
+    expect(wifiSignalOfRow({ wifi_rssi: null, wifi_seen_at: null })).toBeNull();
+  });
+
+  it("reads the stored columns, a Date or a string time", () => {
+    expect(
+      wifiSignalOfRow({ wifi_rssi: -70, wifi_drops: "3", wifi_reason: null, uptime_min: 12, wifi_seen_at: new Date("2026-12-23T08:30:00Z") }),
+    ).toEqual({ rssi: -70, drops: 3, reason: null, uptimeMin: 12, seenAt: "2026-12-23T08:30:00.000Z" });
+    expect(wifiSignalOfRow({ wifi_rssi: "x", wifi_seen_at: "2026-12-23 08:30:00+00" })).toEqual({
+      rssi: null,
+      drops: null,
+      reason: null,
+      uptimeMin: null,
+      seenAt: "2026-12-23 08:30:00+00",
+    });
   });
 });
 

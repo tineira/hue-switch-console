@@ -1073,6 +1073,7 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
       "blocked": false,
       "net_in_use": { "id": "u1", "role": "primary", "next": false, "ssid": "Casa" },
       "net_in_use_since": "2026-12-08T14:02:00Z",
+      "wifi_signal": { "rssi": -76, "drops": 2, "reason": 200, "uptimeMin": 300, "seenAt": "2026-12-23T08:30:00.000Z" },
       "networks": [{ "id": "u1", "role": "primary", "next": false, "ssid": "Casa", "delivered": true }],
       "reenter": []
     }
@@ -1099,6 +1100,11 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
   `fingerprint` is the held key's fingerprint (§ "Switch Wi‑Fi key"), or
   `null`; `pending_fingerprint` the pending key's, or `null`. Show the
   unusual-key alert when `conflict` is not `null` or `key` is `pending`.
+- `wifi_signal` is the switch's latest Wi‑Fi report (§ `GET /api/device/config`,
+  "Wi‑Fi report"): `rssi`, `drops`, `reason` and `uptimeMin` as it sent them
+  (each may be `null`), and `seenAt`, when the console got it. It is `null`
+  for a switch that never sent one. The Networks page shows it as the
+  **Signal** and **Wi‑Fi drops** columns.
 - `reenter` lists items marked "re-enter the password" (`{ id, role, next, ssid }`):
   dropped after a `net_error`, or voided by a pin of a new key.
 - A role's newest console item counts its "re-enter" rows too (a newer item

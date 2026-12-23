@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { compareVersions } from "@/lib/web-setup/devices";
 import { roleNewestId } from "@/lib/wifi-home";
+import type { WifiSignal } from "@/lib/wifi-signal";
 
 export const SIMPLE_WIFI_MIN_FIRMWARE = "0.9.0";
 export const ROUND_WIFI_MIN_FIRMWARE = "0.11.0";
@@ -888,6 +889,8 @@ export type HomeViewSwitch = {
   key: KeyState;
   netInUse: string | null;
   netInUseSince: string | null;
+  /** The switch's latest Wi-Fi report; the Networks table shows it. */
+  wifiSignal: WifiSignal | null;
   /** Rows without blobs: `hasSealed` says whether one is held. */
   rows: (Omit<NetRow, "sealed"> & { hasSealed: boolean })[];
 };
@@ -991,6 +994,7 @@ export function homeView(bridgeid: string, switches: HomeViewSwitch[], now: numb
         blocked: key.blockedAt !== null,
         net_in_use: inUse ? { id: inUse.id, role: inUse.role, next: inUse.next, ssid: inUse.ssid } : null,
         net_in_use_since: sw.netInUseSince,
+        wifi_signal: sw.wifiSignal,
         networks: sortRows(
           sw.rows.filter((r) => !r.reenter).map((r) => ({ ...r, sealed: null })),
         ).map((r) => ({

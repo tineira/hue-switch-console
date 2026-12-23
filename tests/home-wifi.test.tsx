@@ -47,6 +47,7 @@ function sw(mac: string, label: string, extra: Partial<HomeSwitch> = {}): HomeSw
     blocked: false,
     net_in_use: { id: "u1", role: "primary", next: false, ssid: "Casa" },
     net_in_use_since: null,
+    wifi_signal: null,
     networks: [{ id: "u1", role: "primary", next: false, ssid: "Casa", delivered: true }],
     reenter: [],
     ...extra,
@@ -94,6 +95,41 @@ async function renderPage() {
 }
 
 const writes = () => calls.filter((call) => call.method !== "GET" && !call.url.endsWith("/sync"));
+
+describe("HomeWifi: signal and drops in the Switches table", () => {
+  const table = () => screen.getByRole("region", { name: "Switches on this Bridge" });
+
+  it("has no Signal or Wi-Fi drops column while no switch reports them", async () => {
+    await renderPage();
+    expect(within(table()).queryByRole("columnheader", { name: "Signal" })).toBeNull();
+    expect(within(table()).queryByRole("columnheader", { name: "Wi-Fi drops" })).toBeNull();
+  });
+
+  it("shows each switch's report, warns on a weak signal, and says Not reported for the rest", async () => {
+    const seenAt = new Date().toISOString();
+    view = homeOf([
+      sw("aabbccddee01", "Kitchen", { wifi_signal: { rssi: -76, drops: 2, reason: 200, uptimeMin: 180, seenAt } }),
+      sw("aabbccddee02", "Hall", { wifi_signal: { rssi: -50, drops: 0, reason: null, uptimeMin: 180, seenAt } }),
+      sw("aabbccddee03", "Office"),
+    ]);
+    await renderPage();
+    expect(within(table()).getByRole("columnheader", { name: "Signal" })).toBeTruthy();
+    const row = (name: string) => within(table()).getByRole("link", { name }).closest("tr") as HTMLElement;
+    const cells = (name: string) => within(row(name)).getAllByRole("cell").map((cell) => cell.textContent);
+    expect(cells("Kitchen")).toEqual(expect.arrayContaining(["Weak · -76 dBm", "2 in 3 h · the last: lost the access point's beacon"]));
+    expect(within(row("Kitchen")).getByText("Weak · -76 dBm").className).toContain("text-warn");
+    expect(cells("Hall")).toEqual(expect.arrayContaining(["Strong · -50 dBm", "None in 3 h"]));
+    expect(cells("Office").filter((text) => text === "Not reported")).toHaveLength(2);
+  });
+
+  it("says how old a report is once it is older than an idle check-in", async () => {
+    const seenAt = new Date(Date.now() - 3 * 60 * 60_000).toISOString();
+    view = homeOf([sw("aabbccddee01", "Kitchen", { wifi_signal: { rssi: -60, drops: 0, reason: null, uptimeMin: 600, seenAt } })]);
+    await renderPage();
+    const row = within(table()).getByRole("link", { name: "Kitchen" }).closest("tr") as HTMLElement;
+    expect(within(row).getAllByRole("cell").map((cell) => cell.textContent)).toContain("Strong · -60 dBm · reported 3 h ago");
+  });
+});
 
 describe("HomeWifi: a send form", () => {
   it("lists each switch that gets a copy with its key state, and names the one that won't", async () => {
