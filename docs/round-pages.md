@@ -165,13 +165,13 @@ On a page with `left` and `right` (Round firmware 0.17.0 and later) the touch-do
 | --- | --- | --- |
 | Tap | `short` | Little movement on release. If double **has a recipe**, waits 400 ms for a second tap |
 | Tap on a side | `left` or `right` | Page with two lights, Round firmware 0.17.0 and later (§8.3). Same wait as a tap |
-| Double tap | `double_click` | Second tap within the window, same disc; on a page with sides, on the same side. Only if double has a recipe |
+| Double tap | `double_click` | Second tap within the window, same disc; on a page with sides, on the same side or within 60 px (about 8 mm) of the first tap, also across the middle. Only if double has a recipe |
 
 Slot without a recipe: no-op. There is **no** `double_click` → `on` fallback on the circle (that belongs to the wall's `maintained` contact).
 
 If `double_click` **has no recipe**, the tap does not wait for the second-touch window. Having a recipe on double is what delays the tap 400 ms. There is no separate "enable gesture" checkbox.
 
-On a page with sides, left then right quickly is two taps, not a double tap: the second touch ends the first tap's wait, and both commands reach the Bridge. A waiting command (a side tap, a double tap or a drag) is replaced only by a newer command for the same light or lights.
+On a page with sides, left then right quickly, with the touches more than 60 px apart, is two taps, not a double tap: the second touch ends the first tap's wait, and both commands reach the Bridge. A waiting command (a side tap, a double tap or a drag) is replaced only by a newer command for the same light or lights.
 
 The tap fires on **release**, never on touch-down.
 
@@ -216,7 +216,7 @@ On a page with `face: "fill"` the whole glass is the switch. There is no ring an
 | Vertical drag | Dim of the page's `dim` set (§8.2) to the finger's height (below). Sent once, on release. No `dim` → the drag does nothing |
 | Horizontal swipe | Page change (§6.3); the axis is always horizontal while a Fill page exists (rule 26) |
 
-**Two lights (Round firmware 0.17.0 and later, §8.3).** A tap on a side runs that side's recipe, and a double tap on either side runs `double_click`. A vertical drag dims only the light of the side where the finger went down, with the rules below, off at the bottom included. The firmware finds that light in `dim.rids` **by `rid`, never by position**; if it is not there, the drag on that side does nothing. A horizontal swipe still changes page.
+**Two lights (Round firmware 0.17.0 and later, §8.3).** A tap on a side runs that side's recipe, and a double tap runs `double_click`, on either side or across the middle. A vertical drag dims only the light of the side where the finger went down, with the rules below, off at the bottom included. The firmware finds that light in `dim.rids` **by `rid`, never by position**; if it is not there, the drag on that side does nothing. A horizontal swipe still changes page.
 
 **Dim (Round firmware 0.10.0 and later).** The dim is absolute: once the drag starts, the finger's height is the level. A band at the top (about the top 12% of the glass) is 100%, a band at the bottom is the minimum, linear in between, so one slide reaches 100% or 1% from anywhere on the glass. When the drag starts, the fill glides quickly to the finger, then follows it. The bottom of the circle turns the light off: below a thin strip that holds 1%, the page shows `Off` while the finger is there, and releasing there sends only an off (no brightness). Moving back up in the same drag brings the level back. A drag that started with the light off and ends there sends nothing. A tap that turns the light back on (an on or toggle recipe) brings back the level it had before; a tap that recalls a scene sets the scene's own levels instead. The bands are measured up from the edge of the round glass under the finger, so they work away from the middle too. Older firmware dims relative to the start of the drag: up brighter, down dimmer.
 
