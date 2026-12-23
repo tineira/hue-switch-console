@@ -1,4 +1,5 @@
 import type { ConfigStatus } from "@/lib/config-sync";
+import type { WifiSignal } from "@/lib/wifi-signal";
 
 export type ChannelKind = "maintained" | "momentary";
 /** What a wall switch's lever does: set on/off by position, or toggle on each flip. */
@@ -189,4 +190,6 @@ export type SwitchPublic = {
   ota_error_at: string | null;
   /** The release `ota_error` was for (TIN-1791); null when not known. */
   ota_error_version: string | null;
+  /** The switch's last Wi-Fi report (docs/device-api.md, "Wi-Fi report"); null when it never sent one. */
+  wifi_signal: WifiSignal | null;
 };

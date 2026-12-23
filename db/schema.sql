@@ -433,6 +433,13 @@ alter table switches add column if not exists net_version integer not null defau
 -- The highest u counter recorded from wifi_list (dropped rows included); a Setup pin of a new key resets it.
 alter table switches add column if not exists net_u_high integer not null default 0;
 
+-- The Wi-Fi report of the switch's last poll that carried one (docs/device-api.md, "Wi-Fi report").
+alter table switches add column if not exists wifi_rssi integer;
+alter table switches add column if not exists wifi_drops integer;
+alter table switches add column if not exists wifi_reason integer;
+alter table switches add column if not exists uptime_min integer;
+alter table switches add column if not exists wifi_seen_at timestamptz;
+
 -- Trust on first use, only for switches registered before this feature: set once, on the rows
 -- that exist when the column is first added, with the device key each row had then. The block
 -- runs on every schema apply but changes nothing once the column exists; the lock serialises

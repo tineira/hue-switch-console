@@ -17,6 +17,7 @@ import { accountLimitLockKey } from "@/lib/limits";
 import { otaCapable } from "@/lib/ota";
 import { snapshotFromJson } from "@/lib/recipes";
 import { sql } from "@/lib/sql";
+import type { WifiReport, WifiSignal } from "@/lib/wifi-signal";
 import type {
   Channel,
   DimSet,
@@ -80,6 +81,8 @@ export type SwitchRow = {
   ota_error_version: string | null;
   /** Round: the shape its current `rev` stands for (docs/device-api.md, "Two lights on one page"). */
   recipe_shape: RecipeShape;
+  /** The last Wi-Fi report (lib/wifi-signal.ts); null when the switch never sent one. */
+  wifi_signal: WifiSignal | null;
 };
 
 export type BridgeRow = {
@@ -171,7 +174,22 @@ function mapSwitch(row: Record<string, unknown>): SwitchRow {
     ota_error_at: row.ota_error_at ? String(row.ota_error_at) : null,
     ota_error_version: row.ota_error_version ? String(row.ota_error_version) : null,
     recipe_shape: row.recipe_shape === "new" ? "new" : "old",
+    wifi_signal: row.wifi_seen_at
+      ? {
+          rssi: asIntOrNull(row.wifi_rssi),
+          drops: asIntOrNull(row.wifi_drops),
+          reason: asIntOrNull(row.wifi_reason),
+          uptimeMin: asIntOrNull(row.uptime_min),
+          seenAt: String(row.wifi_seen_at),
+        }
+      : null,
   };
+}
+
+function asIntOrNull(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const n = Number(value);
+  return Number.isInteger(n) ? n : null;
 }
 
 function asRevOrNull(value: unknown): number | null {
@@ -228,6 +246,7 @@ export function toSwitchPublic(row: SwitchRow): SwitchPublic {
     ota_error: row.ota_error,
     ota_error_at: row.ota_error_at,
     ota_error_version: row.ota_error_version,
+    wifi_signal: row.wifi_signal,
   };
 }
 
@@ -381,7 +400,8 @@ export async function getSwitchByMac(userId: string, mac: string) {
            api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
            screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
            editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
-           ota_error_version, recipe_shape
+           ota_error_version, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
+           uptime_min, wifi_seen_at
     from switches
     where user_id = ${userId} and mac = ${mac}
     limit 1
@@ -396,7 +416,8 @@ export async function listSwitches(userId: string) {
            api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
            screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
            editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
-           ota_error_version, recipe_shape
+           ota_error_version, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
+           uptime_min, wifi_seen_at
     from switches
     where user_id = ${userId}
     order by last_seen_at desc nulls last
@@ -476,7 +497,8 @@ export async function upsertSwitch(row: {
               api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
               screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
               editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
-              ota_error_version, recipe_shape
+              ota_error_version, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
+           uptime_min, wifi_seen_at
   `;
   const sw = mapSwitch(rows[0] as Record<string, unknown>);
   if (sw.product === "round") {
@@ -499,7 +521,8 @@ export async function updateSwitchLabel(
               api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
               screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
               editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
-              ota_error_version, recipe_shape
+              ota_error_version, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
+           uptime_min, wifi_seen_at
   `;
   if (!rows[0]) return null;
   return mapSwitch(rows[0] as Record<string, unknown>);
@@ -540,7 +563,10 @@ export async function recordConfigPoll(input: {
    * so Switches stops showing it as on its way; its last error is kept.
    */
   otaWithdrawn?: boolean;
+  /** The poll's Wi-Fi report; null keeps the stored one (a switch on older firmware sends none). */
+  wifiReport?: WifiReport | null;
 }) {
+  const report = input.wifiReport ?? null;
   await sql()`
     update switches
     set last_seen_at = now(),
@@ -574,7 +600,12 @@ export async function recordConfigPoll(input: {
           else ${input.applyFailed}
         end,
         served_rev = ${input.servedRev},
-        next_poll_at = now() + make_interval(secs => ${input.pollSec})
+        next_poll_at = now() + make_interval(secs => ${input.pollSec}),
+        wifi_rssi = case when ${report !== null} then ${report?.rssi ?? null}::integer else wifi_rssi end,
+        wifi_drops = case when ${report !== null} then ${report?.drops ?? null}::integer else wifi_drops end,
+        wifi_reason = case when ${report !== null} then ${report?.reason ?? null}::integer else wifi_reason end,
+        uptime_min = case when ${report !== null} then ${report?.uptimeMin ?? null}::integer else uptime_min end,
+        wifi_seen_at = case when ${report !== null} then now() else wifi_seen_at end
     where id = ${input.id}
   `;
 }

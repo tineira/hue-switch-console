@@ -198,7 +198,7 @@ from `channels`.
 
 ---
 
-## `GET /api/device/config?mac={mac}&rev={rev}&firmware={version}&ota_error={code}&net={rev}&wifi={id}&net_error={error}`
+## `GET /api/device/config?mac={mac}&rev={rev}&firmware={version}&ota_error={code}&net={rev}&wifi={id}&net_error={error}&rssi={dbm}&wifi_drops={n}&wifi_reason={code}&uptime={min}`
 
 Poll recipes. Does **not** return topology. Compare `rev` to NVS: if remote
 `rev` is greater, **replace** the whole local set (channels, pages, recipes).
@@ -244,6 +244,26 @@ Unknown codes are stored for display, never a `400`.
 switch's home Wi‑Fi list: the list revision it has applied, the credential it
 is on now, and a failed list. They are described in § Home Wi‑Fi networks,
 "Poll". A poll without `net` never gets `networks`.
+
+#### Wi‑Fi report
+
+`rssi`, `wifi_drops`, `wifi_reason` and `uptime` tell the console how the
+switch's Wi‑Fi is doing (contract #121). Firmware that has them sends them on
+every poll. They change nothing in the response.
+
+| Parameter | Value | Meaning |
+| --- | --- | --- |
+| `rssi` | integer dBm, -127 to 0 | Signal of the access point the switch is joined to, read at poll time |
+| `wifi_drops` | integer ≥ 0 | Wi‑Fi disconnects since the switch started, the first join not counted |
+| `wifi_reason` | integer 0 to 255 | ESP-IDF `wifi_err_reason_t` of the last disconnect; omitted when there was none since start |
+| `uptime` | integer minutes ≥ 0 | Minutes since the switch started; a smaller value than the last poll's means it restarted |
+
+A missing or malformed value is ignored, never a `400`. A poll that carries a
+valid `rssi`, `wifi_drops` or `uptime` is a report: the console stores its four
+values (a missing or malformed one as none) and the time, replacing the last
+report. A poll with none of the three keeps the stored report. `wifi_reason`
+alone is not a report. The console keeps no history; the Switches page shows
+the last report in the switch's ⓘ details, and nothing for a switch that never sent one.
 
 ### Response `204`
 

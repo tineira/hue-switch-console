@@ -39,6 +39,7 @@ import {
 import { normalizeMac } from "@/lib/tokens";
 import { firmwareSupportsWifi, parseNetError, parseNetParam, parseWifiParam } from "@/lib/wifi";
 import { getWifiSwitch, logWifiError, wifiDatabaseError } from "@/lib/wifi-db";
+import { parseWifiReport } from "@/lib/wifi-signal";
 import { wifiOnPoll } from "@/lib/wifi-flow";
 
 export const dynamic = "force-dynamic";
@@ -77,6 +78,8 @@ export async function GET(req: Request) {
   const { net, present: netPresent } = parseNetParam(url.searchParams.get("net"));
   const wifiInUse = parseWifiParam(url.searchParams.get("wifi"));
   const netError = parseNetError(url.searchParams.get("net_error"));
+  // Optional: signal, drops, last drop reason and up time (docs/device-api.md, "Wi-Fi report").
+  const wifiReport = parseWifiReport(url.searchParams);
 
   try {
     const stored = await getSwitchByMac(device.userId, mac);
@@ -200,6 +203,7 @@ export async function GET(req: Request) {
       otaDone,
       // A guarded offer is withdrawn, not left armed (it would show "Updating to …" for good).
       otaWithdrawn: wifiLoss && Boolean(sw.ota_offered_at),
+      wifiReport,
     });
 
     // Home Wi-Fi: nothing at all for a switch without a key that does not send `net`

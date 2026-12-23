@@ -1,0 +1,125 @@
+// The Wi-Fi report a switch sends on each config poll (docs/device-api.md, § `GET /api/device/config`,
+// "Wi-Fi report"; contract #121): signal, drops since start, last drop reason, up time.
+// The console keeps only the latest report; a switch on older firmware sends none.
+
+import { agoText, minutesSince } from "@/lib/ago";
+
+export type WifiReport = {
+  /** dBm of the access point the switch is joined to, read at poll time. */
+  rssi: number | null;
+  /** Wi-Fi disconnects since the switch started (the first join not counted). */
+  drops: number | null;
+  /** ESP-IDF `wifi_err_reason_t` of the last disconnect; null when there was none. */
+  reason: number | null;
+  /** Minutes since the switch started. */
+  uptimeMin: number | null;
+};
+
+/** The stored report, as the Switches page reads it. */
+export type WifiSignal = WifiReport & {
+  /** When the console got it. */
+  seenAt: string;
+};
+
+const MAX_COUNT = 2_000_000_000;
+
+function parseInteger(raw: string | null, min: number, max: number): number | null {
+  if (raw === null) return null;
+  const value = raw.trim();
+  if (!/^-?\d{1,10}$/.test(value)) return null;
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
+}
+
+/**
+ * The report in a poll's query, or null when it carries none of its values. A value that is missing
+ * or malformed is null, never an error. `wifi_reason` alone is not a report: it means nothing
+ * without the rest.
+ */
+export function parseWifiReport(params: URLSearchParams): WifiReport | null {
+  const rssi = parseInteger(params.get("rssi"), -127, 0);
+  const drops = parseInteger(params.get("wifi_drops"), 0, MAX_COUNT);
+  const uptimeMin = parseInteger(params.get("uptime"), 0, MAX_COUNT);
+  if (rssi === null && drops === null && uptimeMin === null) return null;
+  const reason = parseInteger(params.get("wifi_reason"), 0, 255);
+  return { rssi, drops, reason, uptimeMin };
+}
+
+export type SignalLevel = "strong" | "fair" | "weak";
+
+/** Plain-word signal level. Thresholds suit a 2.4 GHz home network and an ESP32 antenna. */
+export function signalLevel(rssi: number): SignalLevel {
+  if (rssi >= -67) return "strong";
+  if (rssi >= -75) return "fair";
+  return "weak";
+}
+
+// ESP-IDF `wifi_err_reason_t` values a home switch actually meets, in words.
+const REASONS: Record<number, string> = {
+  1: "unspecified",
+  2: "authentication expired",
+  3: "the access point ended the connection",
+  4: "idle too long",
+  5: "the access point is full",
+  6: "the access point no longer knew it",
+  7: "the access point no longer knew it",
+  8: "the switch disconnected",
+  15: "the password handshake timed out",
+  23: "802.1X authentication failed",
+  34: "too many lost packets",
+  200: "lost the access point's beacon",
+  201: "network not found",
+  202: "sign-in to the network failed",
+  203: "could not associate",
+  204: "the password handshake timed out",
+  205: "connection failed",
+  206: "the access point restarted",
+  207: "roaming",
+};
+
+export function reasonText(reason: number): string {
+  return REASONS[reason] ?? `reason ${reason}`;
+}
+
+export function uptimeText(min: number): string {
+  if (min < 60) return `${min} min`;
+  const hr = Math.floor(min / 60);
+  if (hr < 48) return `${hr} h`;
+  return `${Math.floor(hr / 24)} days`;
+}
+
+export type WifiSignalRows = {
+  /** "Strong · -58 dBm"; null when the report has no signal. */
+  signal: string | null;
+  weak: boolean;
+  /** "2 in 3 days · the last: lost the access point's beacon"; null when the report has no count. */
+  drops: string | null;
+  /** "3 h ago" when the report is older than an idle check-in, else null. */
+  stale: string | null;
+};
+
+const LEVEL_WORD: Record<SignalLevel, string> = { strong: "Strong", fair: "Fair", weak: "Weak" };
+
+/**
+ * The Wi-Fi report rows in a switch's details on the Switches page; null when it never sent one.
+ */
+export function wifiSignalRows(signal: WifiSignal | null, nowMs: number): WifiSignalRows | null {
+  if (!signal) return null;
+  const level = signal.rssi !== null ? signalLevel(signal.rssi) : null;
+  let drops: string | null = null;
+  if (signal.drops !== null) {
+    const span =
+      signal.uptimeMin !== null && signal.uptimeMin >= 1 ? ` in ${uptimeText(signal.uptimeMin)}` : " since it started";
+    drops = signal.drops === 0 ? `None${span}` : `${signal.drops}${span}`;
+    if (signal.drops > 0 && signal.reason !== null) drops += ` · the last: ${reasonText(signal.reason)}`;
+  }
+  if (level === null && drops === null) return null;
+  const age = minutesSince(signal.seenAt, nowMs);
+  return {
+    signal: level !== null ? `${LEVEL_WORD[level]} · ${signal.rssi} dBm` : null,
+    weak: level === "weak",
+    drops,
+    // An idle switch reports every 30 min; say how old the report is only when it is older than that.
+    stale: age !== null && age > 45 ? agoText(age) : null,
+  };
+}

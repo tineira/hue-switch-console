@@ -37,6 +37,7 @@ import { replyOrder } from "@/lib/reply-order";
 import { removeErrorText } from "@/lib/remove-text";
 import { CheckInRows, OnlineDot } from "@/app/switches/check-in-row";
 import { OtaLine } from "@/app/switches/ota-line";
+import { WifiSignalRows } from "@/app/switches/wifi-signal-rows";
 import type { BridgeSwitch, LoadedBridge } from "@/lib/bridge-switches";
 import type {
   RoundRecipe,
@@ -94,6 +95,7 @@ type SyncInfo = Pick<
   | "ota_error"
   | "ota_error_at"
   | "ota_error_version"
+  | "wifi_signal"
 >;
 
 function syncOf(item: SyncInfo): SyncInfo {
@@ -110,6 +112,7 @@ function syncOf(item: SyncInfo): SyncInfo {
     ota_error: item.ota_error,
     ota_error_at: item.ota_error_at,
     ota_error_version: item.ota_error_version,
+    wifi_signal: item.wifi_signal ?? null,
   };
 }
 
@@ -1287,6 +1290,7 @@ export function SwitchesWorkspace({
                     <SwitchWifiRows item={wifi} bridgeid={selected.bridgeid} nowMs={now} />
                   ) : null;
                 })()}
+                <WifiSignalRows signal={syncFor(selected).wifi_signal} nowMs={now} />
                 <dt className="text-muted">Board</dt>
                 <dd>
                   {round ? "Round" : "Simple"} · <span className="font-mono">{formatMac(selected.mac)}</span>

@@ -11,7 +11,7 @@ export const metadata = {
   alternates: { canonical: "/privacy" },
 };
 
-const UPDATED = "September 30, 2026";
+const UPDATED = "December 22, 2026";
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -80,8 +80,9 @@ function PrivacyContent() {
         </p>
         <p>
           <strong>Your switches and Bridges.</strong> What your switches send when they check in:
-          each switch&apos;s hardware address (MAC), firmware version and label, and your Hue
-          Bridge&apos;s id, local IP address and its list of rooms, zones, lights and scenes with
+          each switch&apos;s hardware address (MAC), firmware version and label, its last Wi-Fi
+          report (signal strength, how many times it lost Wi-Fi and why the last time, and how long
+          since it started), and your Hue Bridge&apos;s id, local IP address and its list of rooms, zones, lights and scenes with
           their names. Also what you set up in the console (pages, buttons, scenes) and when each
           switch last checked in. The key your switch uses to talk to your Hue Bridge stays on the
           switch; the console never receives it and never talks to your Bridge.
@@ -220,7 +221,7 @@ function SelfHostedPrivacy() {
         <p>
           The console software keeps your account (email address, sign-in method, sessions, and
           which version of the Safety notice and Terms you accepted), your API keys, and what your switches send when they check in: each switch&apos;s
-          hardware address, firmware version and settings, and your Hue Bridge&apos;s rooms,
+          hardware address, firmware version, settings and last Wi-Fi report, and your Hue Bridge&apos;s rooms,
           zones, lights and scenes. It has no ads, analytics or tracking built in.
         </p>
         <p>
