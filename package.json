@@ -20,14 +20,14 @@
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",
-    "better-auth": "^1.7.29",
+    "better-auth": "^1.7.31",
     "disposable-email-domains": "^1.0.62",
     "esptool-js": "^0.6.1",
-    "next": "16.5.0",
+    "next": "16.5.3",
     "pg": "^8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "resend": "^6.41.0",
+    "resend": "^6.50.0",
     "three": "^0.187.0"
   },
   "devDependencies": {
@@ -41,7 +41,7 @@
     "@types/three": "^0.187.0",
     "@types/w3c-web-serial": "^1.0.9",
     "eslint": "^9",
-    "eslint-config-next": "16.5.0",
+    "eslint-config-next": "16.5.3",
     "jsdom": "^31.3.0",
     "tailwindcss": "^4",
     "typescript": "^6",
