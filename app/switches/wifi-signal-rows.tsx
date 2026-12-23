@@ -1,4 +1,5 @@
-// A switch's Wi-Fi report in its details on Switches: signal and drops since start (contract #121).
+// A switch's Wi-Fi report in its details on Switches: signal, drops since start (contract #121) and
+// transmit power (contract #123).
 // A `<dl>` fragment like `CheckInRows`; nothing for a switch that never sent a report. It reads the
 // page's shared clock (`nowMs`), so server render and hydration agree.
 
@@ -25,6 +26,17 @@ export function WifiSignalRows({ signal, nowMs }: { signal: WifiSignal | null; n
           <dd>
             {rows.drops}
             {rows.signal ? null : stale}
+          </dd>
+        </>
+      ) : null}
+      {rows.tx || rows.txLimit ? (
+        <>
+          <dt className="text-muted">Transmit power</dt>
+          <dd>
+            {rows.tx}
+            {rows.txLimit ? (
+              <span className="text-warn">{`${rows.tx ? " · limited" : "Limited"} to ${rows.txLimit} on battery`}</span>
+            ) : null}
           </dd>
         </>
       ) : null}

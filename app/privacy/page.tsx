@@ -11,7 +11,7 @@ export const metadata = {
   alternates: { canonical: "/privacy" },
 };
 
-const UPDATED = "December 22, 2026";
+const UPDATED = "December 23, 2026";
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -81,8 +81,8 @@ function PrivacyContent() {
         <p>
           <strong>Your switches and Bridges.</strong> What your switches send when they check in:
           each switch&apos;s hardware address (MAC), firmware version and label, its last Wi-Fi
-          report (signal strength, how many times it lost Wi-Fi and why the last time, and how long
-          since it started), and your Hue Bridge&apos;s id, local IP address and its list of rooms, zones, lights and scenes with
+          report (signal strength, how many times it lost Wi-Fi and why the last time, how long
+          since it started, and how strongly it transmits), and your Hue Bridge&apos;s id, local IP address and its list of rooms, zones, lights and scenes with
           their names. Also what you set up in the console (pages, buttons, scenes) and when each
           switch last checked in. The key your switch uses to talk to your Hue Bridge stays on the
           switch; the console never receives it and never talks to your Bridge.

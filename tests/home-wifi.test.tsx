@@ -108,8 +108,8 @@ describe("HomeWifi: signal and drops in the Switches table", () => {
   it("shows each switch's report, warns on a weak signal, and says Not reported for the rest", async () => {
     const seenAt = new Date().toISOString();
     view = homeOf([
-      sw("aabbccddee01", "Kitchen", { wifi_signal: { rssi: -76, drops: 2, reason: 200, uptimeMin: 180, seenAt } }),
-      sw("aabbccddee02", "Hall", { wifi_signal: { rssi: -50, drops: 0, reason: null, uptimeMin: 180, seenAt } }),
+      sw("aabbccddee01", "Kitchen", { wifi_signal: { rssi: -76, drops: 2, reason: 200, uptimeMin: 180, txPower: null, txLimit: null, seenAt } }),
+      sw("aabbccddee02", "Hall", { wifi_signal: { rssi: -50, drops: 0, reason: null, uptimeMin: 180, txPower: null, txLimit: null, seenAt } }),
       sw("aabbccddee03", "Office"),
     ]);
     await renderPage();
@@ -122,9 +122,22 @@ describe("HomeWifi: signal and drops in the Switches table", () => {
     expect(cells("Office").filter((text) => text === "Not reported")).toHaveLength(2);
   });
 
+  it("shows the transmit power under the signal, and a battery limit as a warning", async () => {
+    const seenAt = new Date().toISOString();
+    view = homeOf([
+      sw("aabbccddee01", "Kitchen", {
+        wifi_signal: { rssi: -42, drops: 1, reason: 6, uptimeMin: 180, txPower: 8.5, txLimit: 14, seenAt },
+      }),
+    ]);
+    await renderPage();
+    const row = within(table()).getByRole("link", { name: "Kitchen" }).closest("tr") as HTMLElement;
+    expect(within(row).getByText("Transmits at 8.5 dBm")).toBeTruthy();
+    expect(within(row).getByText("Limited to 14 dBm on battery").className).toContain("text-warn");
+  });
+
   it("says how old a report is once it is older than an idle check-in", async () => {
     const seenAt = new Date(Date.now() - 3 * 60 * 60_000).toISOString();
-    view = homeOf([sw("aabbccddee01", "Kitchen", { wifi_signal: { rssi: -60, drops: 0, reason: null, uptimeMin: 600, seenAt } })]);
+    view = homeOf([sw("aabbccddee01", "Kitchen", { wifi_signal: { rssi: -60, drops: 0, reason: null, uptimeMin: 600, txPower: null, txLimit: null, seenAt } })]);
     await renderPage();
     const row = within(table()).getByRole("link", { name: "Kitchen" }).closest("tr") as HTMLElement;
     expect(within(row).getAllByRole("cell").map((cell) => cell.textContent)).toContain("Strong · -60 dBm · reported 3 h ago");

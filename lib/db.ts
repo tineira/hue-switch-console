@@ -387,7 +387,7 @@ export async function getSwitchByMac(userId: string, mac: string) {
            screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
            editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
            ota_error_version, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
-           uptime_min, wifi_seen_at
+           uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at
     from switches
     where user_id = ${userId} and mac = ${mac}
     limit 1
@@ -403,7 +403,7 @@ export async function listSwitches(userId: string) {
            screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
            editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
            ota_error_version, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
-           uptime_min, wifi_seen_at
+           uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at
     from switches
     where user_id = ${userId}
     order by last_seen_at desc nulls last
@@ -484,7 +484,7 @@ export async function upsertSwitch(row: {
               screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
               editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
               ota_error_version, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
-           uptime_min, wifi_seen_at
+           uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at
   `;
   const sw = mapSwitch(rows[0] as Record<string, unknown>);
   if (sw.product === "round") {
@@ -508,7 +508,7 @@ export async function updateSwitchLabel(
               screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
               editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
               ota_error_version, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
-           uptime_min, wifi_seen_at
+           uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at
   `;
   if (!rows[0]) return null;
   return mapSwitch(rows[0] as Record<string, unknown>);
@@ -591,6 +591,8 @@ export async function recordConfigPoll(input: {
         wifi_drops = case when ${report !== null} then ${report?.drops ?? null}::integer else wifi_drops end,
         wifi_reason = case when ${report !== null} then ${report?.reason ?? null}::integer else wifi_reason end,
         uptime_min = case when ${report !== null} then ${report?.uptimeMin ?? null}::integer else uptime_min end,
+        wifi_tx_power = case when ${report !== null} then ${report?.txPower ?? null}::numeric else wifi_tx_power end,
+        wifi_tx_limit = case when ${report !== null} then ${report?.txLimit ?? null}::numeric else wifi_tx_limit end,
         wifi_seen_at = case when ${report !== null} then now() else wifi_seen_at end
     where id = ${input.id}
   `;

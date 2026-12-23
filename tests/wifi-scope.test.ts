@@ -186,10 +186,10 @@ describe("the networks view carries each switch's Wi-Fi report", () => {
     const flow = await import("@/lib/wifi-flow");
     const view = await flow.loadHomeView(USER_A, "001788FFFE123456", Date.parse("2026-12-23T09:00:00Z"));
     const select = captured.find((q) => /wifi_pk_status/.test(q.text) && /bridgeid = \$2/.test(q.text));
-    for (const column of ["wifi_rssi", "wifi_drops", "wifi_reason", "uptime_min", "wifi_seen_at"]) {
+    for (const column of ["wifi_rssi", "wifi_drops", "wifi_reason", "uptime_min", "wifi_tx_power", "wifi_tx_limit", "wifi_seen_at"]) {
       expect(select?.text, column).toContain(column);
     }
-    expect(view.switches[0].wifi_signal).toEqual({ rssi: -76, drops: 2, reason: 200, uptimeMin: 300, seenAt: "2026-12-23T08:30:00.000Z" });
+    expect(view.switches[0].wifi_signal).toEqual({ rssi: -76, drops: 2, reason: 200, uptimeMin: 300, txPower: null, txLimit: null, seenAt: "2026-12-23T08:30:00.000Z" });
   });
 
   it("a switch that never reported has wifi_signal null", async () => {

@@ -353,14 +353,14 @@ describe("home view", () => {
       key: i === 0 ? { ...EMPTY_KEY_STATE, wifiPk: pk, status: "confirmed" } : { ...EMPTY_KEY_STATE, pendingPk: pk, status: "pending" },
       netInUse: sw.netInUse,
       netInUseSince: null,
-      wifiSignal: i === 0 ? { rssi: -76, drops: 2, reason: 200, uptimeMin: 300, seenAt: "2026-12-23T08:30:00.000Z" } : null,
+      wifiSignal: i === 0 ? { rssi: -76, drops: 2, reason: 200, uptimeMin: 300, txPower: null, txLimit: null, seenAt: "2026-12-23T08:30:00.000Z" } : null,
       rows: sw.rows.map(({ sealed, ...r }) => ({ ...r, hasSealed: sealed !== null })),
     })),
     T0,
   );
 
   it("carries each switch's Wi-Fi report, null without one", () => {
-    expect(view.switches[0].wifi_signal).toEqual({ rssi: -76, drops: 2, reason: 200, uptimeMin: 300, seenAt: "2026-12-23T08:30:00.000Z" });
+    expect(view.switches[0].wifi_signal).toEqual({ rssi: -76, drops: 2, reason: 200, uptimeMin: 300, txPower: null, txLimit: null, seenAt: "2026-12-23T08:30:00.000Z" });
     expect(view.switches[1].wifi_signal).toBeNull();
   });
 

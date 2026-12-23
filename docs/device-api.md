@@ -198,7 +198,7 @@ from `channels`.
 
 ---
 
-## `GET /api/device/config?mac={mac}&rev={rev}&firmware={version}&ota_error={code}&net={rev}&wifi={id}&net_error={error}&rssi={dbm}&wifi_drops={n}&wifi_reason={code}&uptime={min}`
+## `GET /api/device/config?mac={mac}&rev={rev}&firmware={version}&ota_error={code}&net={rev}&wifi={id}&net_error={error}&rssi={dbm}&wifi_drops={n}&wifi_reason={code}&uptime={min}&tx_power={dbm}&tx_limit={dbm}`
 
 Poll recipes. Does **not** return topology. Compare `rev` to NVS: if remote
 `rev` is greater, **replace** the whole local set (channels, pages, recipes).
@@ -247,9 +247,9 @@ is on now, and a failed list. They are described in § Home Wi‑Fi networks,
 
 #### Wi‑Fi report
 
-`rssi`, `wifi_drops`, `wifi_reason` and `uptime` tell the console how the
-switch's Wi‑Fi is doing (contract #121). Firmware that has them sends them on
-every poll. They change nothing in the response.
+`rssi`, `wifi_drops`, `wifi_reason`, `uptime`, `tx_power` and `tx_limit` tell
+the console how the switch's Wi‑Fi is doing (contracts #121 and #123). Firmware
+that has them sends them on every poll. They change nothing in the response.
 
 | Parameter | Value | Meaning |
 | --- | --- | --- |
@@ -257,9 +257,11 @@ every poll. They change nothing in the response.
 | `wifi_drops` | integer ≥ 0 | Wi‑Fi disconnects since the switch started, the first join not counted |
 | `wifi_reason` | integer 0 to 255 | ESP-IDF `wifi_err_reason_t` of the last disconnect; omitted when there was none since start |
 | `uptime` | integer minutes ≥ 0 | Minutes since the switch started; a smaller value than the last poll's means it restarted |
+| `tx_power` | dBm, 0 to 30, up to two decimals | The transmit power cap in use, sent while on a network (Round 0.18.0: 8.5, 14 or 20) |
+| `tx_limit` | dBm, 0 to 30, up to two decimals | The most the switch transmits on battery after it learned that more makes it drop; omitted while it has no such limit |
 
 A missing or malformed value is ignored, never a `400`. A poll that carries a
-valid `rssi`, `wifi_drops` or `uptime` is a report: the console stores its four
+valid `rssi`, `wifi_drops` or `uptime` is a report: the console stores its six
 values (a missing or malformed one as none) and the time, replacing the last
 report. A poll with none of the three keeps the stored report. `wifi_reason`
 alone is not a report. The console keeps no history; the Switches page shows
@@ -1073,7 +1075,7 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
       "blocked": false,
       "net_in_use": { "id": "u1", "role": "primary", "next": false, "ssid": "Casa" },
       "net_in_use_since": "2026-12-08T14:02:00Z",
-      "wifi_signal": { "rssi": -76, "drops": 2, "reason": 200, "uptimeMin": 300, "seenAt": "2026-12-23T08:30:00.000Z" },
+      "wifi_signal": { "rssi": -76, "drops": 2, "reason": 200, "uptimeMin": 300, "txPower": null, "txLimit": null, "seenAt": "2026-12-23T08:30:00.000Z" },
       "networks": [{ "id": "u1", "role": "primary", "next": false, "ssid": "Casa", "delivered": true }],
       "reenter": []
     }
@@ -1101,10 +1103,11 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
   `null`; `pending_fingerprint` the pending key's, or `null`. Show the
   unusual-key alert when `conflict` is not `null` or `key` is `pending`.
 - `wifi_signal` is the switch's latest Wi‑Fi report (§ `GET /api/device/config`,
-  "Wi‑Fi report"): `rssi`, `drops`, `reason` and `uptimeMin` as it sent them
-  (each may be `null`), and `seenAt`, when the console got it. It is `null`
-  for a switch that never sent one. The Networks page shows it as the
-  **Signal** and **Wi‑Fi drops** columns.
+  "Wi‑Fi report"): `rssi`, `drops`, `reason`, `uptimeMin`, `txPower` and
+  `txLimit` as it sent them (each may be `null`), and `seenAt`, when the
+  console got it. It is `null` for a switch that never sent one. The Networks
+  page shows it as the **Signal** and **Wi‑Fi drops** columns, with the
+  transmit power and any battery limit under the signal.
 - `reenter` lists items marked "re-enter the password" (`{ id, role, next, ssid }`):
   dropped after a `net_error`, or voided by a pin of a new key.
 - A role's newest console item counts its "re-enter" rows too (a newer item

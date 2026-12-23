@@ -1,5 +1,6 @@
 // The Wi-Fi report a switch sends on each config poll (docs/device-api.md, § `GET /api/device/config`,
-// "Wi-Fi report"; contract #121): signal, drops since start, last drop reason, up time.
+// "Wi-Fi report"; contracts #121 and #123): signal, drops since start, last drop reason, up time,
+// and the transmit power in use with the battery's limit.
 // The console keeps only the latest report; a switch on older firmware sends none.
 
 import { agoText, minutesSince } from "@/lib/ago";
@@ -13,6 +14,10 @@ export type WifiReport = {
   reason: number | null;
   /** Minutes since the switch started. */
   uptimeMin: number | null;
+  /** Transmit power cap in use, dBm (Round 0.18.0). */
+  txPower: number | null;
+  /** The most the switch transmits on battery, dBm, when it learned that more makes it drop. */
+  txLimit: number | null;
 };
 
 /** The stored report, as the Switches page reads it. */
@@ -29,6 +34,13 @@ function intOrNull(value: unknown): number | null {
   return Number.isInteger(n) ? n : null;
 }
 
+// Postgres numeric comes back as a string.
+function numOrNull(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
 /** The stored report of a `switches` row (`wifi_rssi`, `wifi_drops`, …), or null when it never sent one. */
 export function wifiSignalOfRow(row: Record<string, unknown>): WifiSignal | null {
   if (!row.wifi_seen_at) return null;
@@ -38,6 +50,8 @@ export function wifiSignalOfRow(row: Record<string, unknown>): WifiSignal | null
     drops: intOrNull(row.wifi_drops),
     reason: intOrNull(row.wifi_reason),
     uptimeMin: intOrNull(row.uptime_min),
+    txPower: numOrNull(row.wifi_tx_power),
+    txLimit: numOrNull(row.wifi_tx_limit),
     seenAt: seen instanceof Date ? seen.toISOString() : String(seen),
   };
 }
@@ -48,6 +62,15 @@ function parseInteger(raw: string | null, min: number, max: number): number | nu
   if (!/^-?\d{1,10}$/.test(value)) return null;
   const n = Number(value);
   return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
+}
+
+// dBm with up to two decimals, 0 to 30 (an ESP32 transmits 2 to 21).
+function parseDbm(raw: string | null): number | null {
+  if (raw === null) return null;
+  const value = raw.trim();
+  if (!/^\d{1,2}(\.\d{1,2})?$/.test(value)) return null;
+  const n = Number(value);
+  return n <= 30 ? n : null;
 }
 
 /**
@@ -61,7 +84,9 @@ export function parseWifiReport(params: URLSearchParams): WifiReport | null {
   const uptimeMin = parseInteger(params.get("uptime"), 0, MAX_COUNT);
   if (rssi === null && drops === null && uptimeMin === null) return null;
   const reason = parseInteger(params.get("wifi_reason"), 0, 255);
-  return { rssi, drops, reason, uptimeMin };
+  const txPower = parseDbm(params.get("tx_power"));
+  const txLimit = parseDbm(params.get("tx_limit"));
+  return { rssi, drops, reason, uptimeMin, txPower, txLimit };
 }
 
 export type SignalLevel = "strong" | "fair" | "weak";
@@ -115,7 +140,15 @@ export type WifiSignalRows = {
   drops: string | null;
   /** "3 h ago" when the report is older than an idle check-in, else null. */
   stale: string | null;
+  /** "8.5 dBm"; null when the report has no transmit power. */
+  tx: string | null;
+  /** "14 dBm" when the switch learned a lower maximum on battery, else null. */
+  txLimit: string | null;
 };
+
+function dbmText(dbm: number): string {
+  return `${Number(dbm.toFixed(2))} dBm`;
+}
 
 const LEVEL_WORD: Record<SignalLevel, string> = { strong: "Strong", fair: "Fair", weak: "Weak" };
 
@@ -140,5 +173,7 @@ export function wifiSignalRows(signal: WifiSignal | null, nowMs: number): WifiSi
     drops,
     // An idle switch reports every 30 min; say how old the report is only when it is older than that.
     stale: age !== null && age > 45 ? agoText(age) : null,
+    tx: signal.txPower !== null ? dbmText(signal.txPower) : null,
+    txLimit: signal.txLimit !== null ? dbmText(signal.txLimit) : null,
   };
 }

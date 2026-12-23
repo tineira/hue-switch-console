@@ -438,6 +438,9 @@ alter table switches add column if not exists wifi_rssi integer;
 alter table switches add column if not exists wifi_drops integer;
 alter table switches add column if not exists wifi_reason integer;
 alter table switches add column if not exists uptime_min integer;
+-- Transmit power in use and the battery's limit, dBm (contract #123; Round 0.18.0).
+alter table switches add column if not exists wifi_tx_power numeric(4, 2);
+alter table switches add column if not exists wifi_tx_limit numeric(4, 2);
 alter table switches add column if not exists wifi_seen_at timestamptz;
 
 -- Trust on first use, only for switches registered before this feature: set once, on the rows

@@ -12,7 +12,19 @@ describe("parseWifiReport", () => {
       drops: 2,
       reason: 200,
       uptimeMin: 4321,
+      txPower: null,
+      txLimit: null,
     });
+  });
+
+  it("reads the transmit power and the battery limit", () => {
+    expect(q("rssi=-42&wifi_drops=0&uptime=60&tx_power=8.5&tx_limit=14")).toMatchObject({ txPower: 8.5, txLimit: 14 });
+    expect(q("rssi=-42&uptime=60&tx_power=20.75")).toMatchObject({ txPower: 20.75, txLimit: null });
+    // Malformed or out of range: none, never an error.
+    expect(q("rssi=-42&tx_power=-3&tx_limit=31")).toMatchObject({ txPower: null, txLimit: null });
+    expect(q("rssi=-42&tx_power=8.555&tx_limit=abc")).toMatchObject({ txPower: null, txLimit: null });
+    // The transmit power alone is not a report.
+    expect(q("tx_power=8.5")).toBeNull();
   });
 
   it("is null for a poll from older firmware", () => {
@@ -31,6 +43,8 @@ describe("parseWifiReport", () => {
       drops: null,
       reason: null,
       uptimeMin: null,
+      txPower: null,
+      txLimit: null,
     });
   });
 
@@ -39,7 +53,7 @@ describe("parseWifiReport", () => {
   });
 
   it("accepts zero and the range edges", () => {
-    expect(q("rssi=0&wifi_drops=0&uptime=0")).toEqual({ rssi: 0, drops: 0, reason: null, uptimeMin: 0 });
+    expect(q("rssi=0&wifi_drops=0&uptime=0")).toEqual({ rssi: 0, drops: 0, reason: null, uptimeMin: 0, txPower: null, txLimit: null });
     expect(q("rssi=-127")?.rssi).toBe(-127);
     expect(q("rssi=-70&wifi_reason=0")?.reason).toBe(0);
     expect(q("rssi=-70&wifi_reason=255")?.reason).toBe(255);
@@ -54,12 +68,18 @@ describe("wifiSignalOfRow", () => {
   it("reads the stored columns, a Date or a string time", () => {
     expect(
       wifiSignalOfRow({ wifi_rssi: -70, wifi_drops: "3", wifi_reason: null, uptime_min: 12, wifi_seen_at: new Date("2026-12-23T08:30:00Z") }),
-    ).toEqual({ rssi: -70, drops: 3, reason: null, uptimeMin: 12, seenAt: "2026-12-23T08:30:00.000Z" });
+    ).toEqual({ rssi: -70, drops: 3, reason: null, uptimeMin: 12, txPower: null, txLimit: null, seenAt: "2026-12-23T08:30:00.000Z" });
+    // Postgres numeric comes back as a string.
+    expect(
+      wifiSignalOfRow({ wifi_rssi: -42, wifi_tx_power: "8.50", wifi_tx_limit: "14.00", wifi_seen_at: "2026-12-23 08:30:00+00" }),
+    ).toMatchObject({ txPower: 8.5, txLimit: 14 });
     expect(wifiSignalOfRow({ wifi_rssi: "x", wifi_seen_at: "2026-12-23 08:30:00+00" })).toEqual({
       rssi: null,
       drops: null,
       reason: null,
       uptimeMin: null,
+      txPower: null,
+      txLimit: null,
       seenAt: "2026-12-23 08:30:00+00",
     });
   });
@@ -90,37 +110,53 @@ describe("wifiSignalRows", () => {
 
   it("gives signal, drops in the up time and the last reason", () => {
     expect(
-      wifiSignalRows({ rssi: -58, drops: 2, reason: 200, uptimeMin: 3 * 24 * 60 + 5, seenAt: fresh }, now),
+      wifiSignalRows({ rssi: -58, drops: 2, reason: 200, uptimeMin: 3 * 24 * 60 + 5, txPower: null, txLimit: null, seenAt: fresh }, now),
     ).toEqual({
       signal: "Strong · -58 dBm",
       weak: false,
       drops: "2 in 3 days · the last: lost the access point's beacon",
       stale: null,
+      tx: null,
+      txLimit: null,
     });
   });
 
   it("marks a weak signal and says None for no drops", () => {
-    expect(wifiSignalRows({ rssi: -80, drops: 0, reason: 8, uptimeMin: 90, seenAt: fresh }, now)).toEqual({
+    expect(wifiSignalRows({ rssi: -80, drops: 0, reason: 8, uptimeMin: 90, txPower: null, txLimit: null, seenAt: fresh }, now)).toEqual({
       signal: "Weak · -80 dBm",
       weak: true,
       drops: "None in 1 h",
       stale: null,
+      tx: null,
+      txLimit: null,
     });
   });
 
   it("says how old a report is once it is older than a check-in", () => {
     expect(
-      wifiSignalRows({ rssi: -70, drops: null, reason: null, uptimeMin: null, seenAt: "2026-12-22T17:00:00Z" }, now),
-    ).toEqual({ signal: "Fair · -70 dBm", weak: false, drops: null, stale: "3 h ago" });
+      wifiSignalRows({ rssi: -70, drops: null, reason: null, uptimeMin: null, txPower: null, txLimit: null, seenAt: "2026-12-22T17:00:00Z" }, now),
+    ).toEqual({ signal: "Fair · -70 dBm", weak: false, drops: null, stale: "3 h ago", tx: null, txLimit: null });
   });
 
   it("says since it started right after a restart", () => {
-    expect(wifiSignalRows({ rssi: -60, drops: 0, reason: null, uptimeMin: 0, seenAt: fresh }, now)?.drops).toBe(
+    expect(wifiSignalRows({ rssi: -60, drops: 0, reason: null, uptimeMin: 0, txPower: null, txLimit: null, seenAt: fresh }, now)?.drops).toBe(
       "None since it started",
     );
   });
 
+  it("gives the transmit power and a battery limit", () => {
+    const rows = wifiSignalRows(
+      { rssi: -42, drops: 1, reason: 6, uptimeMin: 120, txPower: 8.5, txLimit: 14, seenAt: fresh },
+      now,
+    );
+    expect(rows?.tx).toBe("8.5 dBm");
+    expect(rows?.txLimit).toBe("14 dBm");
+    expect(
+      wifiSignalRows({ rssi: -42, drops: 0, reason: null, uptimeMin: 5, txPower: 20.75, txLimit: null, seenAt: fresh }, now),
+    ).toMatchObject({ tx: "20.75 dBm", txLimit: null });
+  });
+
   it("is null for a report with only an up time", () => {
-    expect(wifiSignalRows({ rssi: null, drops: null, reason: null, uptimeMin: 5, seenAt: fresh }, now)).toBeNull();
+    expect(wifiSignalRows({ rssi: null, drops: null, reason: null, uptimeMin: 5, txPower: null, txLimit: null, seenAt: fresh }, now)).toBeNull();
   });
 });

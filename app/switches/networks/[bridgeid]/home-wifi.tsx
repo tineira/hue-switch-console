@@ -1227,9 +1227,11 @@ function ReportCells({ rows }: { rows: ReturnType<typeof wifiSignalRows> }) {
   const stale = rows.stale ? <span className="text-muted">{` · reported ${rows.stale}`}</span> : null;
   return (
     <>
-      <td className={`whitespace-nowrap px-3 py-2 ${rows.weak ? "text-warn" : ""}`}>
-        {rows.signal ?? <span className="text-muted">Not reported</span>}
+      <td className="whitespace-nowrap px-3 py-2">
+        <span className={rows.weak ? "text-warn" : undefined}>{rows.signal ?? <span className="text-muted">Not reported</span>}</span>
         {rows.signal ? stale : null}
+        {rows.tx ? <div className="text-muted">{`Transmits at ${rows.tx}`}</div> : null}
+        {rows.txLimit ? <div className="text-warn">{`Limited to ${rows.txLimit} on battery`}</div> : null}
       </td>
       <td className="px-3 py-2">
         {rows.drops ?? <span className="text-muted">Not reported</span>}

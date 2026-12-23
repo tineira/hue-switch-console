@@ -12,7 +12,8 @@ The console has no version number. Each heading is the day the change went live.
 
 ### 2026-12-23
 
-- **Signal and Wi-Fi drops for every switch on the Networks page.** The **Switches** table on a Bridge's Wi-Fi networks page has two new columns, **Signal** and **Wi-Fi drops**, with the same words as each switch's ⓘ details: Strong, Fair or Weak with the dBm (Weak in the warning color), and how many times the switch lost Wi-Fi since it last started, with the reason for the last one. A switch whose firmware doesn't report them says **Not reported**. The columns show once one switch on the Bridge reports. Simple switches report them from firmware 0.10.0; Round switches don't yet.
+- **How strongly each switch transmits.** Round switches from firmware 0.18.0 choose their own Wi-Fi transmit power: only as strong as the signal needs, and lower on battery when the battery can't keep up. The switch's ⓘ details on **Switches** show it as **Transmit power**, and the **Signal** column on the Networks page shows it under the signal. When a switch had to limit its power on battery, both say **Limited to … on battery** in the warning color: it can be a sign of an ageing battery or loose wiring.
+- **Signal and Wi-Fi drops for every switch on the Networks page.** The **Switches** table on a Bridge's Wi-Fi networks page has two new columns, **Signal** and **Wi-Fi drops**, with the same words as each switch's ⓘ details: Strong, Fair or Weak with the dBm (Weak in the warning color), and how many times the switch lost Wi-Fi since it last started, with the reason for the last one. A switch whose firmware doesn't report them says **Not reported**. The columns show once one switch on the Bridge reports. Simple switches report them from firmware 0.10.0, Round switches from 0.18.0.
 
 ### 2026-12-22
 
