@@ -190,6 +190,12 @@ export type SwitchPublic = {
   ota_error_at: string | null;
   /** The release `ota_error` was for (TIN-1791); null when not known. */
   ota_error_version: string | null;
+  /** The console can restart it (contract #125): its firmware takes `restart` and it reported a `boot`. */
+  restart_capable: boolean;
+  /** Set while a restart waits for the switch's next check-in. */
+  restart_requested_at: string | null;
+  /** When the last restart asked for here was done; null again once another is asked for. */
+  restarted_at: string | null;
   /** The switch's last Wi-Fi report (docs/device-api.md, "Wi-Fi report"); null when it never sent one. */
   wifi_signal: WifiSignal | null;
 };

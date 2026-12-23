@@ -86,6 +86,12 @@ function parseAps(raw: string | null): ApReport["aps"] {
   return { aps, other: other ?? { seconds: 0, signalSum: 0 } };
 }
 
+/** The poll's `boot`, the random number of this start; null when missing or malformed. */
+export function parseBoot(params: URLSearchParams): string | null {
+  const raw = params.get("boot")?.trim();
+  return raw !== undefined && /^[0-9a-f]{8}$/.test(raw) ? raw : null;
+}
+
 /**
  * The access point part of a poll's query, or null when it carries nothing usable (older firmware
  * sends none of it). Each malformed value is ignored as a whole; `aps` and `no_wifi` count only
@@ -93,9 +99,8 @@ function parseAps(raw: string | null): ApReport["aps"] {
  */
 export function parseApReport(params: URLSearchParams): ApReport | null {
   const rawAp = params.get("ap")?.trim();
-  const rawBoot = params.get("boot")?.trim();
   const ap = isApId(rawAp) ? rawAp : null;
-  const boot = rawBoot !== undefined && /^[0-9a-f]{8}$/.test(rawBoot) ? rawBoot : null;
+  const boot = parseBoot(params);
   const aps = boot ? parseAps(params.get("aps")) : null;
   const noWifi = boot ? parseSeconds(params.get("no_wifi")?.trim() ?? "") : null;
   if (ap === null && aps === null && noWifi === null) return null;

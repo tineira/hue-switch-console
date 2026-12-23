@@ -15,6 +15,7 @@ import {
 import { configStatus } from "@/lib/config-sync";
 import { accountLimitLockKey } from "@/lib/limits";
 import { otaCapable } from "@/lib/ota";
+import { restartCapable } from "@/lib/restart";
 import { snapshotFromJson } from "@/lib/recipes";
 import { sql } from "@/lib/sql";
 import { wifiSignalOfRow, type WifiReport, type WifiSignal } from "@/lib/wifi-signal";
@@ -79,6 +80,10 @@ export type SwitchRow = {
   ota_error_at: string | null;
   /** The release `ota_error` was for (TIN-1791); null when not known. */
   ota_error_version: string | null;
+  /** The `boot` of the last poll that sent one: which start the switch is on. */
+  boot: string | null;
+  restart_requested_at: string | null;
+  restarted_at: string | null;
   /** Round: the shape its current `rev` stands for (docs/device-api.md, "Two lights on one page"). */
   recipe_shape: RecipeShape;
   /** The last Wi-Fi report (lib/wifi-signal.ts); null when the switch never sent one. */
@@ -173,6 +178,9 @@ function mapSwitch(row: Record<string, unknown>): SwitchRow {
     ota_error: row.ota_error ? String(row.ota_error) : null,
     ota_error_at: row.ota_error_at ? String(row.ota_error_at) : null,
     ota_error_version: row.ota_error_version ? String(row.ota_error_version) : null,
+    boot: row.boot ? String(row.boot) : null,
+    restart_requested_at: row.restart_requested_at ? String(row.restart_requested_at) : null,
+    restarted_at: row.restarted_at ? String(row.restarted_at) : null,
     recipe_shape: row.recipe_shape === "new" ? "new" : "old",
     wifi_signal: wifiSignalOfRow(row),
   };
@@ -232,6 +240,9 @@ export function toSwitchPublic(row: SwitchRow): SwitchPublic {
     ota_error: row.ota_error,
     ota_error_at: row.ota_error_at,
     ota_error_version: row.ota_error_version,
+    restart_capable: restartCapable(row),
+    restart_requested_at: row.restart_requested_at,
+    restarted_at: row.restarted_at,
     wifi_signal: row.wifi_signal,
   };
 }
@@ -386,7 +397,7 @@ export async function getSwitchByMac(userId: string, mac: string) {
            api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
            screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
            editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
-           ota_error_version, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
+           ota_error_version, boot, restart_requested_at, restarted_at, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
            uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at
     from switches
     where user_id = ${userId} and mac = ${mac}
@@ -402,7 +413,7 @@ export async function listSwitches(userId: string) {
            api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
            screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
            editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
-           ota_error_version, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
+           ota_error_version, boot, restart_requested_at, restarted_at, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
            uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at
     from switches
     where user_id = ${userId}
@@ -491,7 +502,7 @@ export async function upsertSwitch(row: {
               api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
               screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
               editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
-              ota_error_version, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
+              ota_error_version, boot, restart_requested_at, restarted_at, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
            uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at
   `;
   const sw = mapSwitch(rows[0] as Record<string, unknown>);
@@ -515,7 +526,7 @@ export async function updateSwitchLabel(
               api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
               screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
               editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
-              ota_error_version, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
+              ota_error_version, boot, restart_requested_at, restarted_at, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
            uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at
   `;
   if (!rows[0]) return null;
@@ -533,6 +544,11 @@ export async function touchSwitch(id: string, apiKeyId: string) {
  * One config poll (docs/archive/specs/config-sync.md §4.2): what the switch reported, what it
  * was served, and when it is next expected. `reported` null leaves the applied
  * revision and the failure flag as they were (firmware that does not send `rev`).
+ *
+ * Also settles a restart asked for on Switches (contract #125): a poll from another start than the
+ * one it was asked for closes it as done. Returns the `boot` to send in `restart` when it is still
+ * open for the start this poll is on, else null; it is read from the row this statement wrote, so
+ * a request or a Cancel that landed while the poll was being answered counts.
  */
 export async function recordConfigPoll(input: {
   id: string;
@@ -559,9 +575,15 @@ export async function recordConfigPoll(input: {
   otaWithdrawn?: boolean;
   /** The poll's Wi-Fi report; null keeps the stored one (a switch on older firmware sends none). */
   wifiReport?: WifiReport | null;
-}) {
+  /** The poll's `boot`; null keeps the stored one and settles nothing. */
+  boot?: string | null;
+  /** The switch's firmware does not take `restart`: an open request is dropped. */
+  restartUnsupported?: boolean;
+}): Promise<string | null> {
   const report = input.wifiReport ?? null;
-  await sql()`
+  const boot = input.boot ?? null;
+  const unsupported = input.restartUnsupported === true;
+  const rows = await sql()`
     update switches
     set last_seen_at = now(),
         api_key_id = ${input.apiKeyId},
@@ -594,6 +616,19 @@ export async function recordConfigPoll(input: {
           else ${input.applyFailed}
         end,
         served_rev = ${input.servedRev},
+        boot = coalesce(${boot}::text, boot),
+        restarted_at = case
+          when restart_requested_at is not null and restart_boot <> ${boot}::text then now()
+          else restarted_at
+        end,
+        restart_requested_at = case
+          when ${unsupported} or restart_boot <> ${boot}::text then null
+          else restart_requested_at
+        end,
+        restart_boot = case
+          when ${unsupported} or restart_boot <> ${boot}::text then null
+          else restart_boot
+        end,
         next_poll_at = now() + make_interval(secs => ${input.pollSec}),
         wifi_rssi = case when ${report !== null} then ${report?.rssi ?? null}::integer else wifi_rssi end,
         wifi_drops = case when ${report !== null} then ${report?.drops ?? null}::integer else wifi_drops end,
@@ -603,6 +638,31 @@ export async function recordConfigPoll(input: {
         wifi_tx_limit = case when ${report !== null} then ${report?.txLimit ?? null}::numeric else wifi_tx_limit end,
         wifi_seen_at = case when ${report !== null} then now() else wifi_seen_at end
     where id = ${input.id}
+    returning restart_boot
+  `;
+  const open = (rows[0] as { restart_boot?: string | null } | undefined)?.restart_boot ?? null;
+  return boot !== null && open === boot ? boot : null;
+}
+
+/**
+ * Asks the switch to restart at its next poll, or cancels that with false (contract #125). The
+ * request is for the start its last poll reported, so it can restart the switch only once. Asking
+ * again while one is open changes nothing. A switch that never reported a `boot` is left alone.
+ */
+export async function setRestartRequest(userId: string, switchId: string, on: boolean) {
+  if (!on) {
+    await sql()`
+      update switches
+      set restart_requested_at = null, restart_boot = null
+      where user_id = ${userId} and id = ${switchId}
+    `;
+    return;
+  }
+  await sql()`
+    update switches
+    set restart_requested_at = now(), restart_boot = boot, restarted_at = null
+    where user_id = ${userId} and id = ${switchId}
+      and boot is not null and restart_requested_at is null
   `;
 }
 

@@ -37,6 +37,9 @@ export async function POST() {
         ota_error: item.ota_error,
         ota_error_at: item.ota_error_at,
         ota_error_version: item.ota_error_version,
+        restart_capable: item.restart_capable,
+        restart_requested_at: item.restart_requested_at,
+        restarted_at: item.restarted_at,
         wifi_signal: item.wifi_signal,
       })),
     });

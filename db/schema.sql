@@ -74,6 +74,12 @@ alter table switches add column if not exists ota_error text;
 alter table switches add column if not exists ota_error_at timestamptz;
 -- The release the last ota_error was for (TIN-1791): an offer of that release again keeps the failure.
 alter table switches add column if not exists ota_error_version text;
+-- Restart from the console (contract #125): the start the last poll was on, the open request with
+-- the start it is for, and when the last request was done.
+alter table switches add column if not exists boot text;
+alter table switches add column if not exists restart_requested_at timestamptz;
+alter table switches add column if not exists restart_boot text;
+alter table switches add column if not exists restarted_at timestamptz;
 -- Round: the shape of two-light pages the current rev stands for (docs/device-api.md, "Two lights
 -- on one page"): 'new' = left and right (Round 0.17.0 or later), else 'old'. Only the poll changes it.
 alter table switches add column if not exists recipe_shape text not null default 'old' check (recipe_shape in ('old', 'new'));

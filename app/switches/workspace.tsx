@@ -37,6 +37,7 @@ import { replyOrder } from "@/lib/reply-order";
 import { removeErrorText } from "@/lib/remove-text";
 import { CheckInRows, OnlineDot } from "@/app/switches/check-in-row";
 import { OtaLine } from "@/app/switches/ota-line";
+import { RestartConfirm, RestartLine } from "@/app/switches/restart-line";
 import { WifiSignalRows } from "@/app/switches/wifi-signal-rows";
 import type { BridgeSwitch, LoadedBridge } from "@/lib/bridge-switches";
 import type {
@@ -95,6 +96,9 @@ type SyncInfo = Pick<
   | "ota_error"
   | "ota_error_at"
   | "ota_error_version"
+  | "restart_capable"
+  | "restart_requested_at"
+  | "restarted_at"
   | "wifi_signal"
 >;
 
@@ -112,6 +116,9 @@ function syncOf(item: SyncInfo): SyncInfo {
     ota_error: item.ota_error,
     ota_error_at: item.ota_error_at,
     ota_error_version: item.ota_error_version,
+    restart_capable: item.restart_capable,
+    restart_requested_at: item.restart_requested_at,
+    restarted_at: item.restarted_at,
     wifi_signal: item.wifi_signal ?? null,
   };
 }
@@ -345,6 +352,8 @@ export function SwitchesWorkspace({
   const { homes: wifiHomes, stale: wifiStale, reload: reloadWifi } = useHomeWifi(bridges.map((bridge) => bridge.bridgeid));
   // The switch mac or Bridge id an OTA request is running for.
   const [otaBusy, setOtaBusy] = useState<string | null>(null);
+  /** The switch whose Restart question is open. */
+  const [restartAsk, setRestartAsk] = useState<string | null>(null);
   // The update panel (what changes) and the details row, for the selected switch.
   const [updateOpen, setUpdateOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -867,6 +876,14 @@ export function SwitchesWorkspace({
     return otaRequest(item.mac, `/api/switches/${item.mac}/ota`, "DELETE", "Could not cancel the update");
   }
 
+  function askRestart(item: WorkspaceSwitch) {
+    return otaRequest(`restart:${item.mac}`, `/api/switches/${item.mac}/restart`, "POST", "Could not ask for the restart");
+  }
+
+  function cancelRestart(item: WorkspaceSwitch) {
+    return otaRequest(`restart:${item.mac}`, `/api/switches/${item.mac}/restart`, "DELETE", "Could not cancel the restart");
+  }
+
   function offerOtaToBridge(bridgeid: string) {
     return otaRequest(
       bridgeid,
@@ -1218,6 +1235,15 @@ export function SwitchesWorkspace({
               checkInUntil={checkInUntil(selected)}
               round={isRoundItem(selected)}
             />
+            <RestartLine
+              requestedAt={syncFor(selected).restart_requested_at}
+              restartedAt={syncFor(selected).restarted_at}
+              checkInUntil={checkInUntil(selected)}
+              nowMs={now}
+              busy={otaBusy !== null}
+              cancelling={otaBusy === `restart:${selected.mac}`}
+              onCancel={() => cancelRestart(selected)}
+            />
             {notSeenMin(selected) !== null ? (
               <p className="text-sm text-warn">
                 Offline for {notSeenText(notSeenMin(selected) as number)}. Changes and
@@ -1313,6 +1339,20 @@ export function SwitchesWorkspace({
                     Fix or reinstall over USB
                   </Link>
                 </dd>
+                {syncFor(selected).restart_capable && !syncFor(selected).restart_requested_at ? (
+                  <>
+                    <dt className="text-muted">Power</dt>
+                    <dd>
+                      <button
+                        type="button"
+                        onClick={() => setRestartAsk(selected.mac)}
+                        className="text-filament underline underline-offset-2"
+                      >
+                        Restart
+                      </button>
+                    </dd>
+                  </>
+                ) : null}
                 <dt className="text-muted">Console</dt>
                 <dd>
                   <button
@@ -1324,6 +1364,18 @@ export function SwitchesWorkspace({
                   </button>
                 </dd>
               </dl>
+            ) : null}
+            {restartAsk === selected.mac && !syncFor(selected).restart_requested_at ? (
+              <RestartConfirm
+                name={boardName(selected)}
+                checkInUntil={checkInUntil(selected)}
+                busy={otaBusy === `restart:${selected.mac}`}
+                onCancel={() => setRestartAsk(null)}
+                onConfirm={async () => {
+                  await askRestart(selected);
+                  setRestartAsk(null);
+                }}
+              />
             ) : null}
             {removeAsk === `switch:${selected.mac}` ? (
               <RemoveConfirm

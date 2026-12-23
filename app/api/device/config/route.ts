@@ -36,8 +36,9 @@ import {
   supportsChannelTypes,
   withSnapshotNames,
 } from "@/lib/simple-channels";
+import { restartFirmware } from "@/lib/restart";
 import { normalizeMac } from "@/lib/tokens";
-import { parseApReport } from "@/lib/wifi-ap";
+import { parseApReport, parseBoot } from "@/lib/wifi-ap";
 import { recordApReport, recordTxPower } from "@/lib/wifi-ap-db";
 import { firmwareSupportsWifi, parseNetError, parseNetParam, parseWifiParam } from "@/lib/wifi";
 import { getWifiSwitch, logWifiError, wifiDatabaseError } from "@/lib/wifi-db";
@@ -192,7 +193,7 @@ export async function GET(req: Request) {
       behind: reported !== null && reported < rev,
       mac,
     });
-    await recordConfigPoll({
+    const restartBoot = await recordConfigPoll({
       id: sw.id,
       apiKeyId: device.keyId,
       reported,
@@ -208,7 +209,11 @@ export async function GET(req: Request) {
       // A guarded offer is withdrawn, not left armed (it would show "Updating to …" for good).
       otaWithdrawn: wifiLoss && Boolean(sw.ota_offered_at),
       wifiReport,
+      boot: parseBoot(url.searchParams),
+      restartUnsupported: !restartFirmware(sw),
     });
+    // Tied to the start the switch is on (docs/device-api.md, § `restart`): it restarts once.
+    const restart = restartBoot ? { boot: restartBoot } : null;
 
     // History for the owner to look at: whatever goes wrong here, the poll is answered.
     if (wifiReport && wifiReport.txPower !== null) {
@@ -250,12 +255,19 @@ export async function GET(req: Request) {
     }
 
     const headers = { "X-Poll-Sec": String(pollSec) };
-    // A pending offer or a new network list needs a body even when the config is unchanged (§2.3).
-    if (reported === rev && !ota && !networks) {
+    // A pending offer, a new network list or a restart needs a body even when the config is
+    // unchanged (§2.3).
+    if (reported === rev && !ota && !networks && !restart) {
       return new Response(null, { status: 204, headers });
     }
     return NextResponse.json(
-      { ...body, ...(ota ? { ota } : {}), ...(networks ? { networks } : {}), pollSec },
+      {
+        ...body,
+        ...(ota ? { ota } : {}),
+        ...(networks ? { networks } : {}),
+        ...(restart ? { restart } : {}),
+        pollSec,
+      },
       { headers },
     );
   } catch (err) {

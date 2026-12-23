@@ -279,7 +279,8 @@ the switch and cleared when the switch registers on another Bridge.
 `boot`, `ap`, `aps` and `no_wifi` tell the console which access point the
 switch is on and how long it spent on each (contract #124). Firmware that has
 them sends them on every poll, with the Wi‑Fi report. They change nothing in
-the response.
+the response, except that `boot` decides whether it carries `restart` (§ `restart`
+below).
 
 | Parameter | Value | Meaning |
 | --- | --- | --- |
@@ -354,6 +355,9 @@ greater).
 Likewise, a poll that carries `net` gets a full `200` when the console has a
 `networks` list for it (§ Home Wi‑Fi networks, "Poll"), even when `rev`
 matches. NVS recipes still follow the `rev` rule.
+
+A poll from a switch whose owner asked for a restart gets a full `200` with
+`restart` (§ `restart` below), even when `rev` matches.
 
 A `rev` **greater** than the console's means the switch holds a config from a
 console state that no longer exists (e.g. after a database restore). If the
@@ -668,6 +672,33 @@ Present only when the switch's owner offered an update on Switches
 - The new image confirms itself after its first successful poll (`200` or
   `204`). If it restarts before that, the bootloader returns to the old slot,
   which reports `ota_error=boot`.
+
+### `restart` (Simple firmware ≥ 0.12.0, Round firmware ≥ 0.20.0)
+
+Present only when the switch's owner asked for a restart on Switches (contract
+#125):
+
+```json
+"restart": { "boot": "9f2c01ab" }
+```
+
+- `boot` is the value this poll sent: the start the restart was asked for. The
+  switch restarts only when it equals its own current `boot`, so a repeated or
+  late answer can never restart it twice.
+- The console sends it on every poll of that start until the switch polls with
+  another `boot`, which closes the request as done, whatever made the switch
+  start again (`HUECLR` also changes `boot`, so erasing it over USB closes the
+  request too, without a restart). A poll without a valid `boot` never gets `restart` and closes nothing.
+  Firmware older than the versions above, reported by the poll or stored from
+  register, drops the request.
+- Finish first what is being done: a press, a request to the Bridge, writing a
+  new `rev` or `networks`. Then restart. Nothing is erased.
+- With `ota` in the same answer: a switch that starts that update ignores
+  `restart`, since the update restarts it. A switch that is not going to try the
+  update now (it waits out its hour, or a restart after `size` or `sha`) does
+  restart.
+- A new image confirms itself before it restarts for this, or the bootloader
+  would go back to the previous one.
 
 Poll cadence (firmware):
 
@@ -1272,6 +1303,8 @@ CI and webhook callers send no session cookie and are not checked.
 | `POST` | `/api/switches/sync` | the Switches page calls it every 30 s while visible: every switch polls fast for 15 min; returns `{ switches: [{ mac, rev, applied_rev, config_status, rev_changed_at, next_poll_at, last_seen_at }] }` |
 | `POST` | `/api/switches/{mac}/ota` | offer the product's current release to this switch (a downgrade when the switch is ahead). `409 not_ota_capable` (not Simple ≥ 0.6.0 or Round ≥ 0.6.0), `409 no_release`, `409 already_current`, `409 wifi_downgrade_blocked` (the release is below the home Wi-Fi feature version, Simple 0.9.0 / Round 0.11.0, and the switch runs that version or later or holds a Wi-Fi key; `details` says why; nothing is offered, for a downgrade and for an update alike). The last failure (`ota_error`, `ota_error_at`) is kept when the release offered is the one that failed, since the switch still waits out its hour or a restart; an offer of another release clears it |
 | `DELETE` | `/api/switches/{mac}/ota` | cancel the offer; the last failure is kept |
+| `POST` | `/api/switches/{mac}/restart` | ask the switch to restart at its next poll (§ `restart`); returns the switch, with `restart_capable`, `restart_requested_at` and `restarted_at`. Asking again while one waits changes nothing. `409 not_restart_capable` when its firmware does not take `restart` (Simple < 0.12.0, Round < 0.20.0) or it has not reported a `boot` yet |
+| `DELETE` | `/api/switches/{mac}/restart` | cancel it, if the switch has not picked it up yet |
 | `POST` | `/api/bridges/{bridgeid}/ota` | offer the current release to every switch on that Bridge that can update over Wi-Fi and is behind (never a downgrade); returns `{ offered: [mac…] }`; a switch's last failure is kept as in `POST /api/switches/{mac}/ota` |
 | `POST` | `/api/switches/{mac}/replace-config` | switch `ahead`: moves `rev` past the switch's so its next poll takes the console's config. `409 not_ahead` otherwise |
 | `PATCH` | `/api/switches/{mac}` | `{ "label": "Kitchen" }` or `{ "label": null }` — console display name |

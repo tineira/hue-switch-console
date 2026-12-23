@@ -74,7 +74,7 @@ export class FakeRoundDb {
     const byId = (id: unknown) => this.switches.filter((sw) => sw.id === id);
 
     if (/^select id, user_id, mac, .* from switches where user_id = \$1 and mac = \$2 limit 1$/.test(text)) {
-      return this.switches.filter((sw) => sw.mac === values[1]);
+      return this.switches.filter((sw) => sw.mac === values[1] && (sw.user_id === undefined || sw.user_id === values[0]));
     }
     if (text === "select rev from switches where id = $1") return byId(values[0]);
     if (/^select .*snapshot.* from bridges where user_id = \$1 and bridgeid = \$2 limit 1$/.test(text)) {
@@ -111,14 +111,35 @@ export class FakeRoundDb {
       return byId(values[1]);
     }
     if (/^update switches set last_seen_at = now\(\), api_key_id = /.test(text)) {
-      for (const sw of byId(param(/where id = \$(\d+)$/))) {
+      const hit = byId(param(/ where id = \$(\d+) returning restart_boot$/));
+      const boot = param(/ boot = coalesce\(\$(\d+)::text, boot\)/) as string | null;
+      const unsupported = param(/ restart_boot = case when \$(\d+) or restart_boot <> /) === true;
+      for (const sw of hit) {
+        const other = boot !== null && Boolean(sw.restart_boot) && sw.restart_boot !== boot;
+        if (other) sw.restarted_at = new Date().toISOString();
+        if (other || unsupported) Object.assign(sw, { restart_requested_at: null, restart_boot: null });
+        sw.boot = boot ?? sw.boot ?? null;
         sw.firmware = (param(/ firmware = coalesce\(\$(\d+)::text, firmware\)/) as string | null) ?? sw.firmware;
         sw.applied_rev = param(/applied_rev = coalesce\(\$(\d+)::integer/) ?? sw.applied_rev;
         sw.served_rev = param(/served_rev = \$(\d+)/);
       }
-      return [];
+      return hit;
     }
     if (/^update switches set editing_until = /.test(text)) return [];
+    if (text === "update switches set restart_requested_at = null, restart_boot = null where user_id = $1 and id = $2") {
+      for (const sw of byId(values[1])) Object.assign(sw, { restart_requested_at: null, restart_boot: null });
+      return [];
+    }
+    if (
+      text ===
+      "update switches set restart_requested_at = now(), restart_boot = boot, restarted_at = null " +
+        "where user_id = $1 and id = $2 and boot is not null and restart_requested_at is null"
+    ) {
+      for (const sw of byId(values[1]).filter((item) => item.boot && !item.restart_requested_at)) {
+        Object.assign(sw, { restart_requested_at: new Date().toISOString(), restart_boot: sw.boot, restarted_at: null });
+      }
+      return [];
+    }
     if (/^update switches set page_swipe_axis = \$1, .* rev = rev \+ 1, .* where id = \$4 returning rev/.test(text)) {
       for (const sw of byId(values[3])) {
         Object.assign(sw, {
