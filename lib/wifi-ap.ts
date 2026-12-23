@@ -39,7 +39,7 @@ const MAX_SECONDS = 2_000_000_000;
 const MAX_DBM = 127;
 
 const SEC = 1000;
-const HOUR_MS = 3600 * SEC;
+export const HOUR_MS = 3600 * SEC;
 const DAY_MS = 24 * HOUR_MS;
 export const AP_RETENTION_MS = 30 * DAY_MS;
 
@@ -241,83 +241,26 @@ export const AP_PERIODS: { id: ApPeriodId; label: string; ms: number }[] = [
   { id: "30d", label: "30 days", ms: AP_RETENTION_MS },
 ];
 
-/** One stored line: the time on `ap` (an id, `other` or `none`) within a period. */
-export type ApPeriodRow = ApCount & {
-  period: ApPeriodId;
-  ap: string;
-  /** The first hour with time on it, ISO. */
-  first: string;
-};
-
-export type ApShare = {
-  /** An access point id, or `other`. */
+/** The access point of a switch's last report. */
+export type CurrentAp = {
   ap: string;
   name: string | null;
-  seconds: number;
-  /** Average signal, dBm. */
-  signal: number;
+  /** The signal (dBm) of that same report; null when it brought none, so another report's is never shown as this access point's. */
+  signal: number | null;
+  seen_at: string;
 };
 
-export type ApPeriod = {
-  id: ApPeriodId;
-  /** All the time the switch reported in the period, without Wi-Fi included. */
-  seconds: number;
-  /** The first hour with data (ISO), only when it is well after the period's start. */
-  since: string | null;
-  access_points: ApShare[];
-  no_wifi_seconds: number;
-};
-
-/** The body of `GET /api/switches/{mac}/access-points`. */
-export type ApDetails = {
-  mac: string;
-  bridgeid: string;
-  now: { ap: string; name: string | null; signal: number | null; seen_at: string } | null;
-  /** Only the periods that have data, shortest first. */
-  periods: ApPeriod[];
-};
-
-export function apDetails(input: {
-  mac: string;
-  bridgeid: string;
+export function currentAp(input: {
   ap: string | null;
+  name: string | null;
   seenAt: string | null;
   wifiSignal: WifiSignal | null;
-  names: Record<string, string>;
-  rows: ApPeriodRow[];
-  nowMs: number;
-}): ApDetails {
-  const { ap, seenAt, wifiSignal, names, nowMs } = input;
-  const nameOf = (id: string) => (Object.hasOwn(names, id) ? names[id] : null);
+}): CurrentAp | null {
+  const { ap, name, seenAt, wifiSignal } = input;
+  if (!ap || !seenAt) return null;
   // The signal belongs to `ap` only when both came with the same poll.
-  const together = wifiSignal && seenAt && Math.abs(Date.parse(wifiSignal.seenAt) - Date.parse(seenAt)) < 60 * SEC;
-  return {
-    mac: input.mac,
-    bridgeid: input.bridgeid,
-    now: ap && seenAt ? { ap, name: nameOf(ap), signal: together ? wifiSignal.rssi : null, seen_at: seenAt } : null,
-    periods: AP_PERIODS.flatMap(({ id, ms }) => {
-      const rows = input.rows.filter((row) => row.period === id && row.seconds > 0);
-      if (rows.length === 0) return [];
-      const first = Math.min(...rows.map((row) => Date.parse(row.first)));
-      return [
-        {
-          id,
-          seconds: rows.reduce((sum, row) => sum + row.seconds, 0),
-          since: first > nowMs - ms + 2 * HOUR_MS ? new Date(first).toISOString() : null,
-          access_points: rows
-            .filter((row) => row.ap !== AP_NONE)
-            .sort((a, b) => Number(a.ap === AP_OTHER) - Number(b.ap === AP_OTHER) || b.seconds - a.seconds || a.ap.localeCompare(b.ap))
-            .map((row) => ({
-              ap: row.ap,
-              name: nameOf(row.ap),
-              seconds: row.seconds,
-              signal: 0 - Math.round(row.signalSum / row.seconds),
-            })),
-          no_wifi_seconds: rows.find((row) => row.ap === AP_NONE)?.seconds ?? 0,
-        },
-      ];
-    }),
-  };
+  const together = wifiSignal && Math.abs(Date.parse(wifiSignal.seenAt) - Date.parse(seenAt)) < 60 * SEC;
+  return { ap, name, signal: together ? wifiSignal.rssi : null, seen_at: seenAt };
 }
 
 /**

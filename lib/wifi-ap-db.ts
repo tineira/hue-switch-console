@@ -1,22 +1,20 @@
-// SQL for the time on each Wi-Fi access point (lib/wifi-ap.ts; contract #124). Reads and names
+// SQL for the time on each Wi-Fi access point (lib/wifi-ap.ts; contract #124) and the transmit
+// power per hour (contract #123). Reads and names
 // are scoped by user_id. The poll's read-modify-write is a compare-and-set on
 // switches.wifi_ap_version, in one statement with the hours it adds.
 
 import { sql } from "@/lib/sql";
 import {
-  AP_PERIODS,
   AP_RETENTION_MS,
-  apDetails,
+  HOUR_MS,
   applyApReport,
   hourStart,
-  type ApDetails,
-  type ApPeriodId,
   type ApReport,
   type ApState,
   type ApTotals,
 } from "@/lib/wifi-ap";
 import { withRetry } from "@/lib/wifi-db";
-import { wifiSignalOfRow } from "@/lib/wifi-signal";
+import { HISTORY_HOURS, type ApHistory, type ApHourRow, type TxHourRow } from "@/lib/wifi-history";
 
 type Row = Record<string, unknown>;
 
@@ -91,11 +89,46 @@ export async function recordApReport(switchId: string, report: ApReport, nowMs: 
 }
 
 /**
- * Deletes hours past the 30 days, then the names given more than 30 days ago to access points that
+ * Keeps the hour's highest transmit power and lowest battery limit. greatest and least skip nulls,
+ * so a poll without a limit leaves the one seen earlier in the hour.
+ */
+export async function recordTxPower(switchId: string, power: number, limit: number | null, nowMs: number): Promise<void> {
+  const rows = await sql()`
+    insert into wifi_tx_hours (switch_id, hour, tx_power, tx_limit)
+    select id, ${iso(hourStart(nowMs))}::timestamptz, ${power}::numeric, ${limit}::numeric
+    from switches where id = ${switchId}
+    on conflict (switch_id, hour) do update set
+      tx_power = greatest(wifi_tx_hours.tx_power, excluded.tx_power),
+      tx_limit = least(wifi_tx_hours.tx_limit, excluded.tx_limit)
+    where wifi_tx_hours.tx_power is distinct from greatest(wifi_tx_hours.tx_power, excluded.tx_power)
+       or wifi_tx_hours.tx_limit is distinct from least(wifi_tx_hours.tx_limit, excluded.tx_limit)
+    returning (xmax = 0) as first
+  `;
+  // A poll that changes neither value writes nothing and returns no row.
+  // Once an hour per switch, as for access points, but also for switches that report none.
+  if (rows[0]?.first === true) await deleteOldTx(nowMs);
+}
+
+async function deleteOldTx(nowMs: number): Promise<void> {
+  await sql()`
+    delete from wifi_tx_hours
+    where (switch_id, hour) in (
+      select switch_id, hour from wifi_tx_hours
+      where hour < ${iso(nowMs - AP_RETENTION_MS)}::timestamptz
+      order by hour
+      limit ${PURGE_BATCH}
+      for update skip locked
+    )
+  `;
+}
+
+/**
+ * Deletes hours past the 30 days (access points and transmit power), then the names given more than 30 days ago to access points that
  * are neither in the history nor the current one of any switch of their home.
  */
 export async function deleteOldAps(nowMs: number): Promise<void> {
   const cutoff = iso(nowMs - AP_RETENTION_MS);
+  await deleteOldTx(nowMs);
   await sql()`
     delete from wifi_ap_hours
     where (switch_id, hour, ap) in (
@@ -118,45 +151,55 @@ export async function deleteOldAps(nowMs: number): Promise<void> {
   `;
 }
 
-/** A switch's access points now and per period, for its owner; null when it is not theirs. */
-export async function loadApDetails(userId: string, mac: string, nowMs: number): Promise<ApDetails | null> {
-  const found = await sql()`
-    select id, bridgeid, wifi_ap, wifi_ap_seen_at, wifi_rssi, wifi_drops, wifi_reason, uptime_min,
-           wifi_tx_power, wifi_tx_limit, wifi_seen_at
-    from switches
-    where user_id = ${userId} and mac = ${mac}
-    limit 1
-  `;
-  const sw = found[0] as Row | undefined;
-  if (!sw) return null;
-  const bridgeid = String(sw.bridgeid);
-  const periods = JSON.stringify(AP_PERIODS.map((p) => ({ id: p.id, start: iso(nowMs - p.ms) })));
+async function loadApNames(userId: string, bridgeid: string): Promise<Record<string, string>> {
+  const rows = await sql()`select ap, name from wifi_ap_names where user_id = ${userId} and bridgeid = ${bridgeid}`;
+  return Object.fromEntries(rows.map((row) => [String(row.ap), String(row.name)]));
+}
+
+/**
+ * The home's 30 days, the running hour included. The rows are put together as JSON arrays in the
+ * database: a home has tens of thousands of them. Both reads use the tables' primary keys.
+ */
+export async function loadApHistory(userId: string, bridgeid: string, nowMs: number): Promise<ApHistory> {
+  const end = hourStart(nowMs) + HOUR_MS;
+  const start = end - HISTORY_HOURS * HOUR_MS;
   const [rows, names] = await Promise.all([
     sql()`
-      select p.id as period, h.ap, sum(h.seconds)::float8 as seconds, sum(h.signal_sum)::float8 as signal_sum,
-             min(h.hour) as first
-      from jsonb_to_recordset(${periods}::jsonb) as p(id text, start timestamptz)
-      join wifi_ap_hours h on h.switch_id = ${String(sw.id)} and h.hour > p.start
-      group by p.id, h.ap
+      select s.mac,
+             coalesce(
+               (select json_agg(json_build_array(
+                         (extract(epoch from h.hour - ${iso(start)}::timestamptz) / 3600)::integer, h.ap, h.seconds, h.signal_sum
+                       ) order by h.hour, h.ap)
+                from wifi_ap_hours h
+                where h.switch_id = s.id and h.hour >= ${iso(start)}::timestamptz and h.hour < ${iso(end)}::timestamptz),
+               '[]'::json
+             ) as ap_hours,
+             coalesce(
+               (select json_agg(json_build_array(
+                         (extract(epoch from t.hour - ${iso(start)}::timestamptz) / 3600)::integer, t.tx_power, t.tx_limit
+                       ) order by t.hour)
+                from wifi_tx_hours t
+                where t.switch_id = s.id and t.hour >= ${iso(start)}::timestamptz and t.hour < ${iso(end)}::timestamptz),
+               '[]'::json
+             ) as tx_hours
+      from switches s
+      where s.user_id = ${userId} and s.bridgeid = ${bridgeid}
+      order by s.created_at
     `,
-    sql()`select ap, name from wifi_ap_names where user_id = ${userId} and bridgeid = ${bridgeid}`,
+    loadApNames(userId, bridgeid),
   ]);
-  return apDetails({
-    mac,
+  return {
     bridgeid,
-    ap: sw.wifi_ap ? String(sw.wifi_ap) : null,
-    seenAt: iso(ms(sw.wifi_ap_seen_at)),
-    wifiSignal: wifiSignalOfRow(sw),
-    names: Object.fromEntries(names.map((row) => [String(row.ap), String(row.name)])),
-    rows: rows.map((row) => ({
-      period: row.period as ApPeriodId,
-      ap: String(row.ap),
-      seconds: Number(row.seconds),
-      signalSum: Number(row.signal_sum),
-      first: iso(ms(row.first)) as string,
+    start: new Date(start).toISOString(),
+    hours: HISTORY_HOURS,
+    now: new Date(nowMs).toISOString(),
+    names,
+    switches: rows.map((row) => ({
+      mac: String(row.mac),
+      ap_hours: row.ap_hours as ApHourRow[],
+      tx_hours: row.tx_hours as TxHourRow[],
     })),
-    nowMs,
-  });
+  };
 }
 
 /**

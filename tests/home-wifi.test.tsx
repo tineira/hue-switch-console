@@ -48,7 +48,7 @@ function sw(mac: string, label: string, extra: Partial<HomeSwitch> = {}): HomeSw
     net_in_use: { id: "u1", role: "primary", next: false, ssid: "Casa" },
     net_in_use_since: null,
     wifi_signal: null,
-    reports_access_points: false,
+    reports_access_points: false, access_point: null,
     networks: [{ id: "u1", role: "primary", next: false, ssid: "Casa", delivered: true }],
     reenter: [],
     ...extra,
@@ -79,6 +79,10 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
     const call = { url: String(url), method: init.method ?? "GET", body: typeof init.body === "string" ? init.body : null };
     calls.push(call);
+    // The page's own load of the access point history (tests/access-points.test.tsx): none here.
+    if (call.url.endsWith("/networks/access-points")) {
+      return json({ bridgeid: BRIDGE, start: "2026-11-23T15:00:00.000Z", hours: 720, now: "2026-12-23T14:30:00.000Z", names: {}, switches: [] });
+    }
     return answer(call);
   });
 });
@@ -162,6 +166,86 @@ describe("HomeWifi: signal and drops in the Switches table", () => {
     const chip = within(row("Kitchen")).getByText("Primary");
     expect(chip.className).toContain("rounded-full");
     expect(within(row("Kitchen")).getByText("Casa").className).toContain("text-muted");
+  });
+});
+
+describe("HomeWifi: the key of each switch as an icon", () => {
+  const table = () => screen.getByRole("region", { name: "Switches on this Bridge" });
+  const row = (name: string) => within(table()).getByRole("link", { name }).closest("tr") as HTMLElement;
+  const icon = (name: string) => row(name).querySelector("svg[data-key]") as SVGElement;
+  const shield = (svg: SVGElement) => svg.querySelector("path") as SVGPathElement;
+
+  beforeEach(() => {
+    view = homeOf([
+      sw("aabbccddee01", "Kitchen"),
+      sw("aabbccddee02", "Hall", { key: "trusted" }),
+      sw("aabbccddee03", "Office", { key: "none", wifi_pk: undefined }),
+      sw("aabbccddee04", "Garage", { blocked: true }),
+      sw("aabbccddee05", "Porch", { conflict: "key" }),
+      sw("aabbccddee06", "Attic", { key: "pending", wifi_pk: undefined }),
+    ]);
+  });
+
+  it("tells confirmed, trusted and none apart by shape, each with its name", async () => {
+    await renderPage();
+    // Confirmed over USB: a solid green shield with a check.
+    const confirmed = within(row("Kitchen")).getByRole("img", { name: "Confirmed over USB" });
+    expect(confirmed).toBe(icon("Kitchen"));
+    expect(confirmed.getAttribute("data-key")).toBe("confirmed");
+    expect(shield(icon("Kitchen")).getAttribute("fill")).toBe("currentColor");
+    expect(icon("Kitchen").querySelectorAll("path")).toHaveLength(2);
+    expect(icon("Kitchen").parentElement?.className).toContain("text-ok");
+    // Trusted on first use: the same shield in outline, still green, still checked.
+    const trusted = within(row("Hall")).getByRole("img", { name: "Trusted on first use" });
+    expect(trusted.getAttribute("data-key")).toBe("trusted");
+    expect(shield(icon("Hall")).getAttribute("fill")).toBe("none");
+    expect(icon("Hall").querySelectorAll("path")).toHaveLength(2);
+    expect(icon("Hall").parentElement?.className).toContain("text-ok");
+    // None yet: a gray shield with nothing in it.
+    const none = within(row("Office")).getByRole("img", { name: "None yet" });
+    expect(none.getAttribute("data-key")).toBe("none");
+    expect(icon("Office").querySelectorAll("path")).toHaveLength(1);
+    expect(icon("Office").parentElement?.className).toContain("text-muted");
+    expect(icon("Office").parentElement?.getAttribute("title")).toBe("None yet");
+  });
+
+  it("shows a blocked switch as a red shield with a cross, and one that needs a look as a red sign that links to it", async () => {
+    await renderPage();
+    const blocked = within(row("Garage")).getByRole("img", { name: "Blocked" });
+    expect(blocked.getAttribute("data-key")).toBe("blocked");
+    expect(icon("Garage").parentElement?.className).toContain("text-danger");
+    for (const [name, words] of [["Porch", "New key reported · review"], ["Attic", "Unconfirmed key · review"]]) {
+      const link = within(row(name)).getByRole("link", { name: words });
+      expect(link.getAttribute("href")).toBe(`/switches/${view.switches.find((item) => item.label === name)?.mac}`);
+      expect(link.className).toContain("text-danger");
+      expect(link.querySelector("svg")?.getAttribute("data-key")).toBe("alert");
+    }
+  });
+
+  it("keeps the alerts above the table, and explains the icons under it", async () => {
+    await renderPage();
+    expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([
+      "Garage: blocked. It gets no Wi-Fi changes until it is set up again over USB. Review it",
+      "Porch: it came back with a different Wi-Fi key. It gets no Wi-Fi changes until you choose. Review it",
+      "Attic: it reported a Wi-Fi key the console hasn't confirmed. It gets no Wi-Fi changes until you choose. Review it",
+    ]);
+    const legend = within(table()).getByText("Key:").parentElement as HTMLElement;
+    expect(legend.textContent).toBe(
+      "Key:confirmed over USBtrusted on first usenone yetneeds a look: no Wi-Fi changes until you review itblocked: no longer syncs with the console",
+    );
+    expect([...legend.querySelectorAll("svg")].map((svg) => svg.getAttribute("data-key"))).toEqual(["confirmed", "trusted", "none", "alert", "blocked"]);
+    // The legend's icons are decoration: the words beside them say it.
+    expect(within(legend).queryByRole("img")).toBeNull();
+  });
+
+  it("adds the signal's signs to the legend once a switch reports its signal", async () => {
+    view = homeOf([sw("aabbccddee01", "Kitchen", { wifi_signal: { rssi: -60, drops: 0, reason: null, uptimeMin: 60, txPower: null, txLimit: null, seenAt: new Date().toISOString() } })]);
+    await renderPage();
+    const signs = within(table()).getByText("Signal:").parentElement as HTMLElement;
+    expect(signs.textContent).toBe("Signal: strong fair weak↓ received · ↑ transmit power (Round), dBm · max: the limit on batteryDrops: since the switch started");
+    // The three icons differ by how many arcs are lit; weak also wears the warning color.
+    expect(signs.querySelectorAll("svg")).toHaveLength(3);
+    expect([...signs.querySelectorAll("svg")].map((svg) => svg.getAttribute("class")?.includes("text-warn"))).toEqual([false, false, true]);
   });
 });
 

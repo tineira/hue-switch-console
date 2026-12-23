@@ -437,6 +437,7 @@ export async function upsertSwitch(row: {
     // Another home has other access points. The running totals stay on the row, so the time
     // already counted in the old home is not counted again in the new one.
     await sql()`delete from wifi_ap_hours where switch_id = ${existing.id}`;
+    await sql()`delete from wifi_tx_hours where switch_id = ${existing.id}`;
   }
   const label = existing?.label ?? row.label ?? null;
   const firmware = row.firmware ?? existing?.firmware ?? null;

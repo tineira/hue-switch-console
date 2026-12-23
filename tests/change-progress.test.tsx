@@ -25,7 +25,7 @@ function sw(mac: string): HomeSwitch {
     net_in_use: { id: "c1", role: "primary", next: false, ssid: "Casa" },
     net_in_use_since: null,
     wifi_signal: null,
-    reports_access_points: false,
+    reports_access_points: false, access_point: null,
     networks: [
       { id: "c1", role: "primary", next: false, ssid: "Casa", delivered: true },
       { id: "c4", role: "primary", next: true, ssid: "Casa", delivered: true },

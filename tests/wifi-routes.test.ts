@@ -19,10 +19,12 @@ const world = vi.hoisted(() => ({
   remove: { outcome: "removed", keyRevoked: false } as { outcome: string; keyRevoked: boolean },
   pollThrows: false,
   apThrows: false,
+  txThrows: false,
   calls: {
     ap: [] as unknown[],
     merge: [] as unknown[],
     listError: [] as string[],
+    tx: [] as unknown[],
     poll: [] as Record<string, unknown>[],
     homeView: 0,
     logged: 0,
@@ -110,6 +112,10 @@ vi.mock("@/lib/wifi-ap-db", () => ({
     world.calls.ap.push(report);
     if (world.apThrows) throw Object.assign(new Error("down"), { code: "57014" });
   },
+  recordTxPower: async (_id: string, power: number, limit: number | null) => {
+    world.calls.tx.push([power, limit]);
+    if (world.txThrows) throw Object.assign(new Error("down"), { code: "57014" });
+  },
 }));
 
 import { POST as register } from "@/app/api/device/register/route";
@@ -128,7 +134,8 @@ beforeEach(() => {
   world.remove = { outcome: "removed", keyRevoked: false };
   world.pollThrows = false;
   world.apThrows = false;
-  world.calls = { ap: [], merge: [], listError: [], poll: [], homeView: 0, logged: 0, keyIds: [] };
+  world.txThrows = false;
+  world.calls = { ap: [], tx: [], merge: [], listError: [], poll: [], homeView: 0, logged: 0, keyIds: [] };
 });
 
 function registerBody(extra: Record<string, unknown> = {}) {
@@ -229,6 +236,30 @@ describe("poll: access points (contract #124)", () => {
     expect([200, 204]).toContain(res.status);
     expect(res.headers.get("X-Poll-Sec")).toBeTruthy();
     expect(world.calls.logged).toBe(1);
+  });
+});
+
+describe("poll: transmit power per hour", () => {
+  it("is stored without an access point report, with the limit when there is one", async () => {
+    await poll(pollReq("&rssi=-60&tx_power=8.5"));
+    await poll(pollReq("&rssi=-60&tx_power=14&tx_limit=14"));
+    expect(world.calls.tx).toEqual([[8.5, null], [14, 14]]);
+    expect(world.calls.ap).toHaveLength(0);
+  });
+
+  it("a poll without a valid power stores nothing", async () => {
+    await poll(pollReq(""));
+    await poll(pollReq("&rssi=-60&wifi_drops=1&uptime=5"));
+    await poll(pollReq("&rssi=-60&tx_power=99&tx_limit=14"));
+    expect(world.calls.tx).toHaveLength(0);
+  });
+
+  it("a failure to store it fails neither the poll nor the access point report", async () => {
+    world.txThrows = true;
+    const res = await poll(pollReq("&rssi=-60&tx_power=8.5&boot=0123abcd&no_wifi=7"));
+    expect([200, 204]).toContain(res.status);
+    expect(world.calls.logged).toBe(1);
+    expect(world.calls.ap).toHaveLength(1);
   });
 });
 

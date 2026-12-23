@@ -1,17 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
-import { AccessPoints } from "@/app/switches/networks/[bridgeid]/access-points";
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { AccessPointsOverTime } from "@/app/switches/networks/[bridgeid]/access-points-over-time";
 import { ChangeProgress } from "@/app/switches/networks/[bridgeid]/change-progress";
+import { apColor } from "@/app/switches/networks/[bridgeid]/over-time-layout";
+import { SwitchHistory, type HistoryLoad } from "@/app/switches/networks/[bridgeid]/switch-history";
 import { BackupBanner } from "@/app/switches/wifi-panel";
-import { wifiSignalCompact, type SignalLevel, type WifiSignalCompact } from "@/lib/wifi-signal";
+import { staleText, wifiSignalCompact, type SignalLevel, type WifiSignalCompact } from "@/lib/wifi-signal";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON, DANGER_BUTTON, WifiNetworkForm } from "@/app/switches/wifi-network-form";
 import { SYNC_REFRESH_MS } from "@/lib/config-sync";
 import { submitNetwork, submitReenter, type NetworkForm, type SubmitOutcome } from "@/lib/wifi-actions";
+import { apSlots, presetWindow, rebaseWindow, type ApHistory, type ApSlot, type HistoryWindow } from "@/lib/wifi-history";
 import {
   cancelChange,
   finishChange,
+  getAccessPointHistory,
   getHomeNetworks,
   removeNetwork,
   syncHomeNetworks,
@@ -61,8 +65,6 @@ type PanelRequest =
   | { kind: "missing"; id: string; role: WifiRole; ssid: string }
   | { kind: "progress"; role: WifiRole }
   | { kind: "remove"; role: WifiRole }
-  /** A switch's access points (Details in the Switches table). */
-  | { kind: "details"; mac: string }
   | null;
 
 /**
@@ -86,8 +88,6 @@ type Panel =
   | { kind: "missing"; id: string; role: WifiRole; ssid: string; frozen: FrozenTarget[] }
   | { kind: "progress"; role: WifiRole }
   | { kind: "remove"; role: WifiRole }
-  /** A switch's access points (Details in the Switches table). */
-  | { kind: "details"; mac: string }
   | null;
 
 /** A send form's panel. */
@@ -100,6 +100,29 @@ const ROLE_TAG: Record<WifiRole, string> = {
   secondary: "Optional",
   backup: "Your phone’s hotspot",
 };
+
+/**
+ * The history is 30 days of hours for every switch: a big answer that changes little. It loads
+ * once with the page and again at most this often, while the page is visible.
+ */
+const HISTORY_REFRESH_MS = 10 * 60_000;
+
+/** The section the diagram's author renders (access-points-over-time.tsx). */
+const DIAGRAM_ID = "access-points-over-time";
+
+/** The answer has the history's shape: anything else counts as a failed load. */
+function isHistory(data: unknown): data is ApHistory {
+  const history = data as Partial<ApHistory> | null;
+  return (
+    !!history &&
+    typeof history.start === "string" &&
+    typeof history.now === "string" &&
+    typeof history.names === "object" &&
+    history.names !== null &&
+    Array.isArray(history.switches) &&
+    history.switches.every((sw) => sw && typeof sw.mac === "string" && Array.isArray(sw.ap_hours) && Array.isArray(sw.tx_hours))
+  );
+}
 
 const ROLE_HELP: Record<WifiRole, string> = {
   primary: "Your main home network. Every switch tries it first.",
@@ -132,7 +155,37 @@ export function HomeWifi({
   // so a slow poll never paints over the result of a change.
   const loadSeq = useRef(0);
   const alive = useRef(true);
-  const tableRef = useRef<HTMLElement>(null);
+  // The 30 days of history, for the open rows of the table and the diagram under it. It has its
+  // own load: the table never waits for it, and its failure shows only where it is used.
+  const [history, setHistory] = useState<ApHistory | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  /** The time the open rows and the diagram show: one window for the page. */
+  const [win, setWin] = useState<HistoryWindow>(() => presetWindow("7d"));
+  /** What the diagram holds on: "mac:<mac>" or "ap:<id>". */
+  const [pinned, setPinned] = useState<string | null>(null);
+  /** Counts the "Show in the diagram" clicks: each one is a request, also for the same switch. */
+  const [showAsk, setShowAsk] = useState(0);
+  /**
+   * The access points' names, for the whole page: whatever came last, the history's (all of
+   * them), the poll's (those the switches are on now) or one just saved here.
+   */
+  const [apNames, setApNames] = useState<Record<string, string>>({});
+  /** Rows of the Switches table that are open, by mac. */
+  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set());
+  const historySeq = useRef(0);
+  /** The history on screen, and when it was last asked for, with or without an answer (0: never). */
+  const shown = useRef<{ history: ApHistory | null; at: number }>({ history: null, at: 0 });
+  /** The window is being dragged in the diagram, and the history that came in meanwhile. */
+  const dragging = useRef(false);
+  const held = useRef<ApHistory | null>(null);
+  const slots = useMemo(() => apSlots(history ?? { switches: [] }), [history]);
+  const namedHistory = useMemo(() => history && { ...history, names: apNames }, [history, apNames]);
+  /** The switches' names for the diagram; the same list until the page's data changes. */
+  const diagramSwitches = useMemo(
+    () =>
+      (home?.switches ?? []).map((sw) => ({ mac: sw.mac, label: switchName(sw), product: productName(sw.product), reports: sw.reports_access_points })),
+    [home],
+  );
   // Fast polling (`sync`, a write) only once a switch on this Bridge can use home networks:
   // for a home of old firmware, opening the page only reads.
   const fastPoll = useRef(false);
@@ -152,6 +205,14 @@ export function HomeWifi({
   function applyLoaded(data: HomeNetworks) {
     setLoadError(null);
     setHome(data);
+    setApNames((known) => {
+      const names = { ...known };
+      for (const { access_point: now } of data.switches) {
+        if (now?.name) names[now.ap] = now.name;
+        else if (now) delete names[now.ap];
+      }
+      return names;
+    });
     const capable = data.switches.some((item) => item.wifi_capable);
     const startFast = capable && !fastPoll.current;
     fastPoll.current = capable;
@@ -178,6 +239,70 @@ export function HomeWifi({
     if (!fresh.ok) return { problem: "Couldn't check the switches' latest state. Nothing was sent." };
     if (seq === loadSeq.current) applyLoaded(fresh.data);
     return { data: fresh.data };
+  }
+
+  async function loadHistory(): Promise<void> {
+    const seq = ++historySeq.current;
+    // An attempt counts, answered or not: a refresh that fails is not tried again every minute.
+    shown.current.at = Date.now();
+    const result = await getAccessPointHistory(bridgeid);
+    if (!alive.current || seq !== historySeq.current) return;
+    if (!result.ok || !isHistory(result.data)) {
+      // A refresh that fails is quiet: the history on screen stays. Only a first load says so.
+      const failed = result.ok ? { status: 502, error: "error" } : result;
+      if (!shown.current.history) setHistoryError(wifiErrorText(failed, "Couldn't load the access point history"));
+      return;
+    }
+    // A newer history renumbers the hours: under a pointer that is dragging the window it would
+    // move the window away from it. It waits for the drag to end.
+    if (dragging.current) held.current = result.data;
+    else showHistory(result.data);
+  }
+
+  function showHistory(data: ApHistory) {
+    const old = shown.current.history;
+    shown.current.history = data;
+    setHistoryError(null);
+    setHistory(data);
+    setApNames(data.names);
+    // A window that ends now still does; any other keeps its dates.
+    if (old) setWin((known) => rebaseWindow(known, old, data));
+  }
+
+  /** The diagram says when a pointer starts and stops dragging its window. */
+  function windowDrag(active: boolean) {
+    dragging.current = active;
+    const waiting = held.current;
+    if (active || !waiting) return;
+    held.current = null;
+    showHistory(waiting);
+  }
+
+  /** The diagram saved a name: it shows everywhere at once, and for every switch. */
+  function named(ap: string, name: string | null) {
+    // A load read before the name was saved would paint the old one back: drop those in flight.
+    loadSeq.current++;
+    historySeq.current++;
+    held.current = null;
+    setApNames((known) => {
+      const names = { ...known };
+      if (name) names[ap] = name;
+      else delete names[ap];
+      return names;
+    });
+  }
+
+  function retryHistory() {
+    setHistoryError(null);
+    void loadHistory();
+  }
+
+  /** "Show in the diagram": holds the diagram on this switch and goes to it. */
+  function showInDiagram(mac: string) {
+    setPinned(`mac:${mac}`);
+    setShowAsk((n) => n + 1);
+    const calm = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    document.getElementById(DIAGRAM_ID)?.scrollIntoView?.({ block: "start", behavior: calm ? "auto" : "smooth" });
   }
 
   // The clock for how old a switch's Wi-Fi report is; a minute is fine for "reported 3 h ago".
@@ -211,16 +336,33 @@ export function HomeWifi({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one loop per Bridge; load reads only bridgeid
   }, [bridgeid]);
 
+  // The history: once with the page, then only when it is old enough to have changed.
+  useEffect(() => {
+    const seq = historySeq;
+    const waiting = held;
+    const page = shown;
+    async function refresh() {
+      if (document.visibilityState !== "visible") return;
+      if (shown.current.at !== 0 && Date.now() - shown.current.at < HISTORY_REFRESH_MS) return;
+      await loadHistory();
+    }
+    void refresh();
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      seq.current++; // a reply still in flight is dropped
+      page.current.at = 0; // and was no attempt: the next effect asks again
+      waiting.current = null;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one loop per Bridge; loadHistory reads only bridgeid
+  }, [bridgeid]);
+
   function open(request: PanelRequest) {
     setError(null);
     setNotice(null);
     setPanel(request && home ? freeze(request, home) : (request as Panel));
-  }
-
-  /** Closes a switch's Details and goes back to the button that opened them. */
-  function closeDetails(mac: string) {
-    open(null);
-    tableRef.current?.querySelector<HTMLButtonElement>(`[data-details="${mac}"]`)?.focus();
   }
 
   /** A send form's targets as they are now, fixed for as long as it stays open. */
@@ -597,12 +739,17 @@ export function HomeWifi({
     );
   }
 
-  const detailsOf = panel?.kind === "details" ? home.switches.find((sw) => sw.mac === panel.mac) : undefined;
+  const historyLoad: HistoryLoad = namedHistory
+    ? { status: "ready", history: namedHistory, slots }
+    : historyError
+      ? { status: "error", text: historyError }
+      : { status: "loading" };
+  // The diagram is about access points: it shows once a switch of the home has reported one.
+  const diagram =
+    home.switches.some((sw) => sw.reports_access_points) || (history?.switches.some((sw) => sw.ap_hours.length > 0) ?? false);
 
   let body: ReactNode;
-  if (detailsOf) {
-    body = <AccessPoints key={detailsOf.mac} item={detailsOf} nowMs={nowMs} opened={panel} onBack={() => closeDetails(detailsOf.mac)} />;
-  } else if (panel?.kind === "form") {
+  if (panel?.kind === "form") {
     const target = panel;
     const { form } = target;
     const live = liveTargets(target);
@@ -793,14 +940,50 @@ export function HomeWifi({
       {body}
       {total === 0 ? null : (
         <SwitchesTable
-          ref={tableRef}
           home={home}
           latest={latest}
           nowMs={nowMs}
-          // Leaving a send form clears the password typed in it, so Details waits until it closes.
-          locked={panel !== null && "frozen" in panel}
-          onDetails={(mac) => open({ kind: "details", mac })}
+          load={historyLoad}
+          onRetry={retryHistory}
+          names={apNames}
+          slots={slots}
+          win={win}
+          onWindow={setWin}
+          openRows={openRows}
+          onOpenRows={setOpenRows}
+          onShow={showInDiagram}
         />
+      )}
+      {total === 0 || !diagram ? null : namedHistory ? (
+        <AccessPointsOverTime
+          history={namedHistory}
+          switches={diagramSwitches}
+          slots={slots}
+          win={win}
+          onWindow={setWin}
+          pinned={pinned}
+          onPin={setPinned}
+          onDrag={windowDrag}
+          onNamed={named}
+          show={showAsk}
+        />
+      ) : (
+        // Until the history is here (or when it couldn't load), the diagram's place says so.
+        <section id={DIAGRAM_ID} aria-label="Access points over time" className="flex flex-col gap-2 rounded-xl border border-line bg-cream p-4">
+          <h2 className="text-base font-medium">Access points over time</h2>
+          {historyLoad.status === "error" ? (
+            <p role="alert" className="text-sm text-danger">
+              {historyLoad.text}{" "}
+              <button type="button" className="font-medium underline underline-offset-2" onClick={retryHistory}>
+                Try again
+              </button>
+            </p>
+          ) : (
+            <p role="status" className="text-sm text-muted">
+              Loading the history…
+            </p>
+          )}
+        </section>
       )}
     </div>
   );
@@ -1173,85 +1356,220 @@ function NotSentList({
   );
 }
 
+/** The table's columns and their shares of its width (fixed, so cells line up whatever they hold). */
+const COLUMNS = [
+  { id: "switch", label: "Switch", width: 22 },
+  { id: "on", label: "On now", width: 14 },
+  { id: "networks", label: "Networks", width: 13 },
+  { id: "ap", label: "Access point", width: 16 },
+  { id: "signal", label: "Signal", width: 17 },
+  { id: "drops", label: "Drops", width: 11 },
+  { id: "key", label: "Key", width: 7 },
+] as const;
+
+const TABLE_LINK = "inline-flex min-h-6 items-center text-xs text-muted underline underline-offset-2 hover:text-filament";
+
 function SwitchesTable({
-  ref,
   home,
   latest,
   nowMs,
-  locked,
-  onDetails,
+  load,
+  onRetry,
+  names,
+  slots,
+  win,
+  onWindow,
+  openRows,
+  onOpenRows,
+  onShow,
 }: {
-  ref: Ref<HTMLElement>;
   home: HomeNetworks;
   latest: { round: string; simple: string };
   nowMs: number;
-  /** A send form is open. */
-  locked: boolean;
-  onDetails: (mac: string) => void;
+  /** The home's history, for the rows that are open. */
+  load: HistoryLoad;
+  onRetry: () => void;
+  /** The access points' names as the page knows them: the same in every part of it. */
+  names: Record<string, string>;
+  slots: Map<string, ApSlot>;
+  win: HistoryWindow;
+  onWindow: (win: HistoryWindow) => void;
+  /** The open rows, by mac. The page keeps them, so a refresh of the table leaves them open. */
+  openRows: ReadonlySet<string>;
+  onOpenRows: (change: (rows: ReadonlySet<string>) => ReadonlySet<string>) => void;
+  /** "Show in the diagram" of a switch. */
+  onShow: (mac: string) => void;
 }) {
+  const ids = useId();
+  const scroller = useRef<HTMLDivElement>(null);
+  /** The width of the table's own box: an open row is that wide, also when the table scrolls sideways in it. */
+  const [boxWidth, setBoxWidth] = useState<number | null>(null);
   const nexts = ROLES.map((role) => home.roles[role].next).filter((next): next is RoleNext => next !== null);
   // Signal and drops come from firmware that reports them; the columns show once one switch does.
   const reports = new Map(home.switches.map((item) => [item.mac, wifiSignalCompact(item.wifi_signal, nowMs)]));
   const showReport = [...reports.values()].some((rows) => rows !== null);
+  const showAp = home.switches.some((item) => item.reports_access_points || item.access_point !== null);
+  const columns = COLUMNS.filter(({ id }) => (id === "ap" ? showAp : id === "signal" || id === "drops" ? showReport : true));
+  const widths = columns.reduce((sum, column) => sum + column.width, 0);
+  const allOpen = home.switches.every((item) => openRows.has(item.mac));
+
+  useEffect(() => {
+    const box = scroller.current;
+    if (!box || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => setBoxWidth(box.clientWidth));
+    watch.observe(box);
+    return () => watch.disconnect();
+  }, []);
+
+  function toggle(mac: string) {
+    onOpenRows((rows) => {
+      const next = new Set(rows);
+      if (!next.delete(mac)) next.add(mac);
+      return next;
+    });
+  }
+
   return (
-    <section ref={ref} aria-label="Switches on this Bridge" className="overflow-hidden rounded-xl border border-line bg-cream">
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-line px-4 py-3">
+    <section aria-label="Switches on this Bridge" className="overflow-hidden rounded-xl border border-line bg-cream">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
         <h2 className="text-base font-medium">Switches</h2>
-        <span className="text-sm text-muted">What each switch has and which network it is on now</span>
+        <span className="text-sm text-muted">
+          {showAp ? "Which network and access point each switch is on now" : "What each switch has and which network it is on now"}
+        </span>
+        <button
+          type="button"
+          className={`${TABLE_LINK} ml-auto`}
+          onClick={() => onOpenRows(() => new Set(allOpen ? [] : home.switches.map((item) => item.mac)))}
+        >
+          {allOpen ? "Close all" : "Open all"}
+        </button>
       </div>
-      <div className="relative overflow-x-auto">
-        <table className={`w-full ${showReport ? "min-w-[820px]" : "min-w-[640px]"} border-collapse text-sm`}>
+      <div ref={scroller} className="relative overflow-x-auto">
+        <table className="w-full table-fixed border-collapse text-sm" style={{ minWidth: Math.max(560, Math.round(widths * 9.4)) }}>
           <thead>
             <tr className="text-left text-muted">
-              <th className="px-4 py-2.5 font-medium">Switch</th>
-              <th className="px-3 py-2.5 font-medium">On now</th>
-              <th className="px-3 py-2.5 font-medium">Networks</th>
-              {showReport ? (
-                <>
-                  <th className="px-3 py-2.5 font-medium">Signal</th>
-                  <th className="px-3 py-2.5 font-medium">Drops</th>
-                </>
-              ) : null}
-              <th className="px-4 py-2.5 font-medium">Key</th>
+              {columns.map((column, i) => (
+                <th
+                  key={column.id}
+                  scope="col"
+                  className={`py-2.5 pr-3 font-medium ${i === 0 ? "pl-12" : "pl-3"}`}
+                  style={{ width: `${(column.width / widths) * 100}%` }}
+                >
+                  {column.label}
+                </th>
+              ))}
             </tr>
           </thead>
           <tbody>
-            {home.switches.map((item) => (
-              <tr key={item.mac} className="border-t border-line">
-                <td className="px-4 py-2">
-                  <Link href={`/switches/${item.mac}`} className="font-medium hover:text-filament">
-                    {switchName(item)}
-                  </Link>{" "}
-                  <span className="text-xs text-muted">{productName(item.product)}</span>
-                  {item.reports_access_points ? (
-                    <button
-                      type="button"
-                      data-details={item.mac}
-                      disabled={locked}
-                      title={locked ? "Close the form above first" : undefined}
-                      aria-label={`Details of ${switchName(item)}: its access points`}
-                      className="ml-2 min-h-6 rounded-md border border-line px-2 py-0.5 text-xs text-muted hover:border-filament/50 hover:text-filament disabled:opacity-50"
-                      onClick={() => onDetails(item.mac)}
-                    >
-                      Details
-                    </button>
+            {home.switches.map((item) => {
+              const open = openRows.has(item.mac);
+              const name = switchName(item);
+              const panel = `${ids}-${item.mac}`;
+              return (
+                <Fragment key={item.mac}>
+                  <tr
+                    className="cursor-pointer border-t border-line hover:bg-background"
+                    // The whole row opens it for a pointer; the button is the control, for everyone.
+                    onClick={(event: MouseEvent<HTMLTableRowElement>) => {
+                      if (!(event.target as HTMLElement).closest("a, button")) toggle(item.mac);
+                    }}
+                  >
+                    <th scope="row" className="py-2 pl-3.5 pr-3 text-left font-normal">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          aria-expanded={open}
+                          aria-controls={open ? panel : undefined}
+                          aria-label={`Details of ${name}`}
+                          className="-ml-0.5 grid size-7 flex-none place-items-center rounded-md hover:text-filament"
+                          onClick={() => toggle(item.mac)}
+                        >
+                          <svg
+                            aria-hidden="true"
+                            width={16}
+                            height={16}
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.8"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            className={`transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`}
+                          >
+                            <path d="M6 3.5 10.5 8 6 12.5" />
+                          </svg>
+                        </button>
+                        <Link href={`/switches/${item.mac}`} className="min-w-0 break-words font-medium hover:text-filament">
+                          {name}
+                        </Link>
+                        <span className="flex-none text-xs text-muted">{productName(item.product)}</span>
+                      </div>
+                    </th>
+                    <td className="px-3 py-2">
+                      <OnNowChip item={item} />
+                    </td>
+                    <td className={`px-3 py-2 ${item.wifi_capable ? "" : "text-warn"}`}>{networksCell(home, item, nexts, latest)}</td>
+                    {showAp ? (
+                      <td className="px-3 py-2">
+                        <AccessPointCell item={item} names={names} nowMs={nowMs} slots={load.status === "ready" ? slots : null} />
+                      </td>
+                    ) : null}
+                    {showReport ? <ReportCells report={reports.get(item.mac) ?? null} /> : null}
+                    <td className="px-3 py-2">
+                      <KeyCell item={item} />
+                    </td>
+                  </tr>
+                  {open ? (
+                    <tr id={panel} className="bg-background">
+                      <td colSpan={columns.length} className="p-0">
+                        <div className="sticky left-0 box-border px-4 pb-5 pt-3.5 sm:pl-12 sm:pr-5" style={{ width: boxWidth ?? undefined }}>
+                          <SwitchHistory item={item} load={load} onRetry={onRetry} win={win} onWindow={onWindow} onShow={() => onShow(item.mac)} />
+                        </div>
+                      </td>
+                    </tr>
                   ) : null}
-                </td>
-                <td className="whitespace-nowrap px-3 py-2">
-                  <OnNowChip item={item} />
-                </td>
-                <td className={`px-3 py-2 ${item.wifi_capable ? "" : "text-warn"}`}>{networksCell(home, item, nexts, latest)}</td>
-                {showReport ? <ReportCells report={reports.get(item.mac) ?? null} /> : null}
-                <td className="px-4 py-2">
-                  <KeyCell item={item} />
-                </td>
-              </tr>
-            ))}
+                </Fragment>
+              );
+            })}
           </tbody>
         </table>
       </div>
       <Legend showReport={showReport} />
     </section>
+  );
+}
+
+/** The access point of the switch's last report: its color on this page and its name, in full on hover. */
+function AccessPointCell({
+  item,
+  names,
+  nowMs,
+  slots,
+}: {
+  item: HomeSwitch;
+  names: Record<string, string>;
+  nowMs: number;
+  /** null until the history says which colors are whose. */
+  slots: Map<string, ApSlot> | null;
+}) {
+  const now = item.access_point;
+  if (!now) return <span className="text-xs text-muted">Not reported</span>;
+  const name = Object.hasOwn(names, now.ap) ? names[now.ap] : null;
+  const label = name ?? now.ap;
+  // The last one it reported: a switch that stopped reporting says how old that is, as its signal does.
+  const stale = staleText(now.seen_at, nowMs);
+  return (
+    <div className="flex items-center gap-2" title={stale ? `${label} · reported ${stale}` : undefined}>
+      <span
+        aria-hidden="true"
+        className={`size-2.5 flex-none rounded-[3px] ${slots ? "" : "border border-line"}`}
+        style={slots ? { background: apColor(slots, now.ap) } : undefined}
+      />
+      <span title={stale ? undefined : label} className={`min-w-0 truncate ${name ? "" : "font-mono"}`}>
+        {label}
+      </span>
+      {stale ? <span className="flex-none whitespace-nowrap text-xs text-muted">{`· ${stale}`}</span> : null}
+    </div>
   );
 }
 
@@ -1267,20 +1585,21 @@ function ReportCells({ report }: { report: WifiSignalCompact | null }) {
   }
   return (
     <>
-      <td className="whitespace-nowrap px-3 py-2" title={report.signalTitle ?? undefined}>
+      {/* Each part stays whole; a long one (a limit, an old report) goes to a second line. */}
+      <td className="px-3 py-2" title={report.signalTitle ?? undefined}>
         {report.level ? <SignalIcon level={report.level} label={report.signalTitle ?? report.level} /> : null}
         {/* The icon's label says it all; the numbers are for the eye. */}
-        <span aria-hidden={report.level ? true : undefined} className="ml-1.5 text-xs text-muted">
+        <span aria-hidden={report.level ? true : undefined} className="ml-1.5 whitespace-nowrap text-xs text-muted">
           {[report.rx, report.tx].filter(Boolean).join(" ")}
         </span>
         {report.limit ? (
-          <span aria-hidden={report.level ? true : undefined} className="ml-1.5 text-xs text-warn">
+          <span aria-hidden={report.level ? true : undefined} className="ml-1.5 whitespace-nowrap text-xs text-warn">
             {report.limit}
           </span>
         ) : null}
         {!report.level && !report.rx && !report.tx ? <span className="text-xs text-muted">Not reported</span> : null}
         {report.stale ? (
-          <span aria-hidden={report.level ? true : undefined} className="ml-1.5 text-xs text-muted">{`· ${report.stale}`}</span>
+          <span aria-hidden={report.level ? true : undefined} className="ml-1.5 whitespace-nowrap text-xs text-muted">{`· ${report.stale}`}</span>
         ) : null}
       </td>
       <td className={`whitespace-nowrap px-3 py-2 ${report.drops ? "text-warn" : ""}`} title={report.dropsTitle ?? undefined}>
@@ -1326,33 +1645,47 @@ function SignalIcon({ level, label }: { level: SignalLevel; label?: string }) {
   );
 }
 
+type KeyKind = "confirmed" | "trusted" | "none" | "blocked" | "alert";
+
+const KEY_TONE: Record<KeyKind, string> = {
+  confirmed: "text-ok",
+  trusted: "text-ok",
+  none: "text-muted opacity-70",
+  blocked: "text-danger",
+  alert: "text-danger",
+};
+
 /** The switch's Wi-Fi key as an icon; its words in a tooltip and for screen readers. */
 function KeyCell({ item }: { item: HomeSwitch }) {
   const alert = keyAlert(item);
   const text = keyText(item);
   if (alert && alert !== "blocked") {
     return (
-      <Link href={`/switches/${item.mac}`} title={text} aria-label={text} className="inline-block text-danger hover:opacity-80">
+      <Link href={`/switches/${item.mac}`} title={text} aria-label={text} className={`inline-block hover:opacity-80 ${KEY_TONE.alert}`}>
         <KeyIcon kind="alert" />
       </Link>
     );
   }
-  const kind = alert === "blocked" ? "blocked" : item.key === "confirmed" ? "confirmed" : item.key === "trusted" ? "trusted" : null;
-  if (!kind) return <span className="text-xs text-muted">{text}</span>;
-  const tone = kind === "confirmed" ? "text-ok" : kind === "blocked" ? "text-danger" : "text-muted";
+  const kind: KeyKind = alert === "blocked" ? "blocked" : item.key === "confirmed" ? "confirmed" : item.key === "trusted" ? "trusted" : "none";
   return (
-    <span title={text} className={`inline-block ${tone}`}>
+    <span title={text} className={`inline-block ${KEY_TONE[kind]}`}>
       <KeyIcon kind={kind} label={text} />
     </span>
   );
 }
 
-function KeyIcon({ kind, label }: { kind: "confirmed" | "trusted" | "blocked" | "alert"; label?: string }) {
+/**
+ * Confirmed over USB: a solid shield with a check. Trusted on first use: the same in outline.
+ * None yet: an empty shield. Blocked: a shield with a cross. Needs a look: a warning sign.
+ * The shape tells them apart; the color only repeats it.
+ */
+function KeyIcon({ kind, label }: { kind: KeyKind; label?: string }) {
   return (
     <svg
       role={label ? "img" : undefined}
       aria-label={label}
       aria-hidden={label ? undefined : true}
+      data-key={kind}
       width={18}
       height={18}
       viewBox="0 0 24 24"
@@ -1370,8 +1703,9 @@ function KeyIcon({ kind, label }: { kind: "confirmed" | "trusted" | "blocked" | 
         </>
       ) : (
         <>
-          <path d="M12 3l7 3v5c0 4.5-3 8-7 10c-4-2-7-5.5-7-10V6z" />
-          {kind === "confirmed" ? <path d="M9 12l2 2l4-4" /> : null}
+          <path d="M12 3l7 3v5c0 4.5-3 8-7 10c-4-2-7-5.5-7-10V6z" fill={kind === "confirmed" ? "currentColor" : "none"} />
+          {kind === "confirmed" ? <path d="M9 12l2 2l4-4" stroke="var(--cream)" /> : null}
+          {kind === "trusted" ? <path d="M9 12l2 2l4-4" /> : null}
           {kind === "blocked" ? <path d="M9.5 9.5l5 5M14.5 9.5l-5 5" /> : null}
         </>
       )}
@@ -1379,46 +1713,39 @@ function KeyIcon({ kind, label }: { kind: "confirmed" | "trusted" | "blocked" | 
   );
 }
 
+const KEY_LEGEND: { kind: KeyKind; text: string }[] = [
+  { kind: "confirmed", text: "confirmed over USB" },
+  { kind: "trusted", text: "trusted on first use" },
+  { kind: "none", text: "none yet" },
+  { kind: "alert", text: "needs a look: no Wi-Fi changes until you review it" },
+  { kind: "blocked", text: "blocked: no longer syncs with the console" },
+];
+
 /** What the icons and numbers in the table mean. */
 function Legend({ showReport }: { showReport: boolean }) {
   return (
-    <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 text-xs text-muted">
+    <div className="flex flex-wrap items-center gap-x-[18px] gap-y-1 border-t border-line px-4 py-2.5 text-xs text-muted">
+      <span>Key:</span>
+      {KEY_LEGEND.map(({ kind, text }) => (
+        <span key={kind} className="inline-flex items-center gap-[5px]">
+          <span className={`flex-none ${KEY_TONE[kind]}`}>
+            <KeyIcon kind={kind} />
+          </span>
+          {text}
+        </span>
+      ))}
       {showReport ? (
-        <>
-          <span className="whitespace-nowrap">
-            <SignalIcon level="strong" /> strong
-          </span>
-          <span className="whitespace-nowrap">
-            <SignalIcon level="fair" /> fair
-          </span>
-          <span className="whitespace-nowrap">
-            <SignalIcon level="weak" /> weak
-          </span>
-          <span>↓ received · ↑ transmit power, dBm · max: the limit on battery</span>
-          <span className="whitespace-nowrap">Drops · time since the switch started</span>
-        </>
+        <span className="flex basis-full flex-wrap items-center gap-x-3 gap-y-1">
+          <span>Signal:</span>
+          {(["strong", "fair", "weak"] as const).map((level) => (
+            <span key={level} className="whitespace-nowrap">
+              <SignalIcon level={level} /> {level}
+            </span>
+          ))}
+          <span>↓ received · ↑ transmit power (Round), dBm · max: the limit on battery</span>
+          <span className="whitespace-nowrap">Drops: since the switch started</span>
+        </span>
       ) : null}
-      <span className="whitespace-nowrap">
-        <span className="text-ok">
-          <KeyIcon kind="confirmed" />
-        </span>{" "}
-        confirmed over USB
-      </span>
-      <span className="whitespace-nowrap">
-        <KeyIcon kind="trusted" /> trusted on first use
-      </span>
-      <span className="whitespace-nowrap">
-        <span className="text-danger">
-          <KeyIcon kind="alert" />
-        </span>{" "}
-        needs a look
-      </span>
-      <span className="whitespace-nowrap">
-        <span className="text-danger">
-          <KeyIcon kind="blocked" />
-        </span>{" "}
-        blocked
-      </span>
     </div>
   );
 }

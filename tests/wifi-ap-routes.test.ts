@@ -1,16 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// Contract #124: storing a poll's access point report, and who can read the history and the names.
+// Contract #124: storing a poll's access point report and transmit power (contract #123), and who
+// can read the history and the names.
 // The statements of lib/wifi-ap-db.ts run against an in-memory stand-in that knows only them and
 // throws on any other. Their SQL itself is not executed here.
 
 type Hour = { switch_id: string; hour: string; ap: string; seconds: number; signal_sum: number };
+type Tx = { switch_id: string; hour: string; tx_power: number; tx_limit: number | null };
 type Sw = Record<string, unknown> & { id: string; user_id: string; mac: string; bridgeid: string; wifi_ap_version: number };
 
 const world = vi.hoisted(() => ({
   user: null as string | null,
   switches: [] as unknown[],
   hours: [] as unknown[],
+  tx: [] as unknown[],
+  /** Rows of wifi_tx_hours rewritten by a later poll of their hour. */
+  txWrites: 0,
   names: [] as { user_id: string; bridgeid: string; ap: string; name: string }[],
   failPurge: false,
   purges: [] as unknown[],
@@ -18,6 +23,7 @@ const world = vi.hoisted(() => ({
 }));
 const switches = () => world.switches as Sw[];
 const hours = () => world.hours as Hour[];
+const tx = () => world.tx as Tx[];
 
 vi.mock("@/lib/env", () => ({ isDbConfigured: () => true }));
 vi.mock("@/lib/auth", () => ({ getSessionUser: async () => (world.user ? { id: world.user } : null) }));
@@ -57,6 +63,47 @@ vi.mock("@/lib/sql", () => ({
       world.hours = hours().filter((h) => h.switch_id !== v[0]);
       return [];
     }
+    if (text === "delete from wifi_tx_hours where switch_id = ?") {
+      world.tx = tx().filter((h) => h.switch_id !== v[0]);
+      return [];
+    }
+    if (text.startsWith("insert into wifi_tx_hours (switch_id, hour, tx_power, tx_limit) select id,")) {
+      expect(text).toContain("tx_power = greatest(wifi_tx_hours.tx_power, excluded.tx_power), tx_limit = least(wifi_tx_hours.tx_limit, excluded.tx_limit)");
+      const [hour, power, limit, id] = v as [string, number, number | null, string];
+      if (!switches().some((s) => s.id === id)) return [];
+      const row = tx().find((h) => h.switch_id === id && h.hour === hour);
+      if (!row) {
+        tx().push({ switch_id: id, hour, tx_power: power, tx_limit: limit });
+        return [{ first: true }];
+      }
+      // As in Postgres, greatest and least skip nulls.
+      const limits = [row.tx_limit, limit].filter((x): x is number => x !== null);
+      const next = { tx_power: Math.max(row.tx_power, power), tx_limit: limits.length ? Math.min(...limits) : null };
+      // The statement's `where`: a row that would not change is not written, and returns nothing.
+      expect(text).toContain(
+        "where wifi_tx_hours.tx_power is distinct from greatest(wifi_tx_hours.tx_power, excluded.tx_power) or wifi_tx_hours.tx_limit is distinct from least(wifi_tx_hours.tx_limit, excluded.tx_limit) returning",
+      );
+      if (next.tx_power === row.tx_power && next.tx_limit === row.tx_limit) return [];
+      world.txWrites++;
+      Object.assign(row, next);
+      return [{ first: false }];
+    }
+    if (text.startsWith("delete from wifi_tx_hours where (switch_id, hour) in")) {
+      world.tx = tx().filter((h) => h.hour >= String(v[0]));
+      return [];
+    }
+    if (text.startsWith("select s.mac, coalesce(") && text.endsWith("where s.user_id = ? and s.bridgeid = ? order by s.created_at")) {
+      const [, start, end] = v as string[];
+      const at = (hour: string) => (Date.parse(hour) - Date.parse(start)) / 3_600_000;
+      const inside = (h: { hour: string }) => h.hour >= start && h.hour < end;
+      return switches()
+        .filter((s) => s.user_id === v.at(-2) && s.bridgeid === v.at(-1))
+        .map((s) => ({
+          mac: s.mac,
+          ap_hours: hours().filter((h) => h.switch_id === s.id && inside(h)).map((h) => [at(h.hour), h.ap, h.seconds, h.signal_sum]),
+          tx_hours: tx().filter((h) => h.switch_id === s.id && inside(h)).map((h) => [at(h.hour), h.tx_power, h.tx_limit]),
+        }));
+    }
     if (/^delete from (recipes|pages|simple_channels) where switch_id = \?$/.test(text)) return [];
     if (text.startsWith("select id, user_id, mac, label") && text.endsWith("where user_id = ? and mac = ? limit 1")) {
       return switches().filter((s) => s.user_id === v[0] && s.mac === v[1]).map((s) => ({ product: "simple", ...s }));
@@ -71,7 +118,7 @@ vi.mock("@/lib/sql", () => ({
       return [{ product: "simple", ...row }];
     }
     if (text.startsWith("select id, mac, label, product") && text.includes("wifi_ap_seen_at from switches where user_id = ? and bridgeid = ?")) {
-      return switches().filter((s) => s.user_id === v[0] && s.bridgeid === v[1]).map((s) => ({ product: "simple", firmware: "0.12.0", ...s }));
+      return switches().filter((s) => s.user_id === v[0] && s.bridgeid === v[1]).map((s) => ({ product: "simple", firmware: "0.12.0", ...s, wifi_ap_name: world.names.find((n) => n.user_id === v[0] && n.bridgeid === v[1] && n.ap === s.wifi_ap)?.name ?? null }));
     }
     if (text.startsWith("select switch_id, id, role, next, ssid,")) return [];
     if (text.startsWith("delete from wifi_ap_names n where n.named_at < ?")) return [];
@@ -80,24 +127,6 @@ vi.mock("@/lib/sql", () => ({
       world.purges.push(v[0]);
       world.hours = hours().filter((h) => h.hour >= String(v[0]));
       return [];
-    }
-    if (text.startsWith("select id, bridgeid, wifi_ap,") && text.includes("where user_id = ? and mac = ?")) {
-      return switches().filter((s) => s.user_id === v[0] && s.mac === v[1]);
-    }
-    if (text.startsWith("select p.id as period")) {
-      return (JSON.parse(String(v[0])) as { id: string; start: string }[]).flatMap((p) => {
-        const rows = hours().filter((h) => h.switch_id === v[1] && h.hour > p.start);
-        return [...new Set(rows.map((h) => h.ap))].map((ap) => {
-          const own = rows.filter((h) => h.ap === ap);
-          return {
-            period: p.id,
-            ap,
-            seconds: own.reduce((n, h) => n + h.seconds, 0),
-            signal_sum: own.reduce((n, h) => n + h.signal_sum, 0),
-            first: own.map((h) => h.hour).sort()[0],
-          };
-        });
-      });
     }
     if (text.startsWith("select ap, name from wifi_ap_names where user_id = ? and bridgeid = ?")) {
       return world.names.filter((n) => n.user_id === v[0] && n.bridgeid === v[1]);
@@ -118,11 +147,12 @@ vi.mock("@/lib/sql", () => ({
 }));
 
 import { GET as getHome } from "@/app/api/bridges/[bridgeid]/networks/route";
+import { GET as getHistory } from "@/app/api/bridges/[bridgeid]/networks/access-points/route";
 import { PUT as putName } from "@/app/api/bridges/[bridgeid]/networks/access-points/[ap]/route";
-import { GET as getDetails } from "@/app/api/switches/[mac]/access-points/route";
 import { upsertSwitch } from "@/lib/db";
-import { parseApReport, type ApDetails } from "@/lib/wifi-ap";
-import { recordApReport } from "@/lib/wifi-ap-db";
+import { parseApReport } from "@/lib/wifi-ap";
+import { recordApReport, recordTxPower } from "@/lib/wifi-ap-db";
+import type { ApHistory } from "@/lib/wifi-history";
 
 const MAC = "aabbccddeeff";
 const AP = "a1b2c3";
@@ -139,13 +169,14 @@ beforeEach(() => {
   // Two accounts can hold the same board and the same Bridge (it changed hands).
   world.switches = [sw("s1", "u1"), sw("s2", "u2")];
   world.hours = [];
+  world.tx = [];
+  world.txWrites = 0;
   world.names = [];
   world.purges = [];
   world.failPurge = false;
   world.before = null;
 });
 
-const details = (mac = MAC) => getDetails(new Request("http://x"), { params: Promise.resolve({ mac }) });
 const name = (body: unknown, ap = AP, bridgeid = "B1") =>
   putName(new Request("http://x", { method: "PUT", body: typeof body === "string" ? body : JSON.stringify(body) }), {
     params: Promise.resolve({ bridgeid, ap }),
@@ -197,6 +228,104 @@ describe("recordApReport", () => {
   });
 });
 
+describe("recordTxPower", () => {
+  const hour = new Date(NOW).toISOString();
+
+  it("keeps the hour's highest power and lowest limit; a poll without a limit doesn't erase it", async () => {
+    await recordTxPower("s1", 8.5, null, NOW);
+    expect(tx()).toEqual([{ switch_id: "s1", hour, tx_power: 8.5, tx_limit: null }]);
+    await recordTxPower("s1", 14, 14, NOW + 60_000);
+    await recordTxPower("s1", 11, 11.25, NOW + 120_000);
+    await recordTxPower("s1", 8.5, null, NOW + 180_000);
+    expect(tx()).toEqual([{ switch_id: "s1", hour, tx_power: 14, tx_limit: 11.25 }]);
+    await recordTxPower("s1", 8.5, null, NOW + HOUR);
+    expect(tx()).toHaveLength(2);
+  });
+
+  it("writes nothing when a poll changes neither value, and still cleans up with the hour's first", async () => {
+    const old: Tx = { switch_id: "s2", hour: new Date(NOW - 31 * 24 * HOUR).toISOString(), tx_power: 20, tx_limit: null };
+    world.tx = [old];
+    await recordTxPower("s1", 14, 14, NOW);
+    expect(tx().some((h) => h.hour === old.hour)).toBe(false);
+    world.tx.push(old);
+    await recordTxPower("s1", 14, 14, NOW + 60_000);
+    await recordTxPower("s1", 8.5, null, NOW + 120_000);
+    await recordTxPower("s1", 14, 20, NOW + 180_000);
+    expect(world.txWrites).toBe(0);
+    // Not the hour's first: the old row waits for the next hour.
+    expect(tx().some((h) => h.hour === old.hour)).toBe(true);
+    await recordTxPower("s1", 17, 14, NOW + 240_000);
+    expect(world.txWrites).toBe(1);
+  });
+
+  it("a switch that was removed meanwhile is nothing to store", async () => {
+    await recordTxPower("gone", 8.5, null, NOW);
+    expect(tx()).toEqual([]);
+  });
+
+  it("old rows go with the first power of an hour, and with an access point report when no switch sends power", async () => {
+    const old = (days: number): Tx => ({ switch_id: "s2", hour: new Date(NOW - days * 24 * HOUR).toISOString(), tx_power: 20, tx_limit: null });
+    world.tx = [old(31), old(29)];
+    await recordTxPower("s1", 8.5, null, NOW);
+    expect(tx().filter((h) => h.switch_id === "s2")).toEqual([old(29)]);
+    world.tx = [old(31), old(29)];
+    await recordApReport("s1", report(`boot=00000001&ap=${AP}&aps=${AP}.300.18000&no_wifi=5`), NOW);
+    expect(tx()).toEqual([old(29)]);
+  });
+});
+
+describe("GET /api/bridges/{bridgeid}/networks/access-points", () => {
+  const history = (bridgeid = "B1") => getHistory(new Request("http://x"), { params: Promise.resolve({ bridgeid }) });
+
+  beforeEach(async () => {
+    switches().push(sw("s3", "u1", { mac: "aabbccddee03" }), sw("s4", "u1", { mac: "aabbccddee04", bridgeid: "B2" }));
+    const now = Date.now();
+    await recordApReport("s1", report(`boot=00000001&ap=${AP}&aps=${AP}.300.18000&no_wifi=100`), now);
+    await recordTxPower("s1", 14, 14, now);
+    await recordApReport("s4", report(`boot=00000001&ap=${AP}&aps=${AP}.7.420&no_wifi=0`), now);
+    world.names = [{ user_id: "u1", bridgeid: "B1", ap: AP, name: "Hall" }, { user_id: "u2", bridgeid: "B1", ap: AP, name: "Theirs" }];
+  });
+
+  it("answers the owner every switch on the Bridge, by hour, and the range it covers", async () => {
+    const row = (back: number): Hour => ({ switch_id: "s1", hour: new Date(NOW - back * HOUR).toISOString(), ap: "none", seconds: 60, signal_sum: 0 });
+    hours().push(row(719), row(720));
+    const res = await history();
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as ApHistory;
+    expect(body).toMatchObject({ bridgeid: "B1", hours: 720, names: { [AP]: "Hall" } });
+    const last = (Date.parse(body.now) - Date.parse(body.start)) / HOUR;
+    expect(Math.floor(last)).toBe(719);
+    expect(body.switches).toEqual([
+      { mac: MAC, ap_hours: [[719, AP, 300, 18_000], [719, "none", 100, 0], [0, "none", 60, 0]], tx_hours: [[719, 14, 14]] },
+      { mac: "aabbccddee03", ap_hours: [], tx_hours: [] },
+    ]);
+  });
+
+  it("another account with the same Bridge gets only its own; no Bridge 404, no session 401", async () => {
+    world.user = "u2";
+    const body = (await (await history()).json()) as ApHistory;
+    expect(body.switches).toEqual([{ mac: MAC, ap_hours: [], tx_hours: [] }]);
+    expect(body.names).toEqual({ [AP]: "Theirs" });
+    expect((await history("B2")).status).toBe(404);
+    world.user = "u3";
+    expect((await history()).status).toBe(404);
+    world.user = null;
+    expect((await history()).status).toBe(401);
+  });
+
+  it("deletes old hours too, and answers when that fails", async () => {
+    const hour = new Date(Date.now() - 31 * 24 * HOUR).toISOString();
+    tx().push({ switch_id: "s2", hour, tx_power: 20, tx_limit: null });
+    await history();
+    expect(tx().some((h) => h.hour === hour)).toBe(false);
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    world.failPurge = true;
+    expect((await history()).status).toBe(200);
+    expect(quiet).toHaveBeenCalledTimes(1);
+    quiet.mockRestore();
+  });
+});
+
 describe("a switch in its home", () => {
   const first = report(`boot=00000001&ap=${AP}&aps=${AP}.300.18000&no_wifi=5`);
   const reports = async (bridgeid: string) => {
@@ -212,65 +341,39 @@ describe("a switch in its home", () => {
     expect(await reports("B1")).toEqual([true]);
   });
 
+  it("access_point is the last report's, with its name and only that report's signal", async () => {
+    const current = async () => {
+      const res = await getHome(new Request("http://x"), { params: Promise.resolve({ bridgeid: "B1" }) });
+      return ((await res.json()) as { switches: { access_point: unknown }[] }).switches[0].access_point;
+    };
+    expect(await current()).toBeNull();
+    await recordApReport("s1", first, NOW);
+    const seen_at = new Date(NOW).toISOString();
+    expect(await current()).toEqual({ ap: AP, name: null, signal: null, seen_at });
+    world.names = [{ user_id: "u2", bridgeid: "B1", ap: AP, name: "Theirs" }, { user_id: "u1", bridgeid: "B1", ap: AP, name: "Hall" }];
+    Object.assign(switches()[0], { wifi_rssi: -58, wifi_seen_at: new Date(NOW + 500) });
+    expect(await current()).toEqual({ ap: AP, name: "Hall", signal: -58, seen_at });
+    // A later poll brought a signal but no access point.
+    switches()[0].wifi_seen_at = new Date(NOW + HOUR);
+    expect(await current()).toEqual({ ap: AP, name: "Hall", signal: null, seen_at });
+  });
+
   it("moving to another Bridge clears its history, and does not count the old time again", async () => {
     await recordApReport("s1", first, NOW);
     await recordApReport("s2", first, NOW);
+    await recordTxPower("s1", 8.5, null, NOW);
+    await recordTxPower("s2", 8.5, null, NOW);
     await register("B1");
+    expect(tx()).toHaveLength(2);
     expect(hours().filter((h) => h.switch_id === "s1")).toHaveLength(2);
     await register("B2");
+    expect(tx().map((h) => h.switch_id)).toEqual(["s2"]);
     expect(hours().filter((h) => h.switch_id === "s1")).toEqual([]);
     expect(hours().filter((h) => h.switch_id === "s2")).toHaveLength(2);
     expect(await reports("B2")).toEqual([false]);
-    expect(await (await details()).json()).toEqual({ mac: MAC, bridgeid: "B2", now: null, periods: [] });
     await recordApReport("s1", report(`boot=00000001&ap=0d0e0f&aps=${AP}.300.18000,0d0e0f.60.3600&no_wifi=5`), NOW + 60_000);
     expect(hours().filter((h) => h.switch_id === "s1").map((h) => [h.ap, h.seconds])).toEqual([["0d0e0f", 60]]);
     expect(await reports("B2")).toEqual([true]);
-  });
-});
-
-describe("GET /api/switches/{mac}/access-points", () => {
-  beforeEach(async () => {
-    await recordApReport("s1", report(`boot=00000001&ap=${AP}&aps=${AP}.300.18000&no_wifi=100`), Date.now());
-    world.names = [{ user_id: "u1", bridgeid: "B1", ap: AP, name: "Hall" }];
-  });
-
-  it("answers the owner", async () => {
-    const res = await details();
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as ApDetails;
-    expect(body.now).toMatchObject({ ap: AP, name: "Hall" });
-    expect(body.periods.map((p) => p.id)).toEqual(["24h", "7d", "30d"]);
-    expect(body.periods[0]).toMatchObject({
-      seconds: 400, no_wifi_seconds: 100, access_points: [{ ap: AP, name: "Hall", seconds: 300, signal: -60 }],
-    });
-  });
-
-  it("deletes old hours too, and answers when that fails", async () => {
-    const old = new Date(Date.now() - 31 * 24 * HOUR).toISOString();
-    hours().push({ switch_id: "s2", hour: old, ap: "none", seconds: 1, signal_sum: 0 });
-    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
-    world.failPurge = true;
-    expect((await details()).status).toBe(200);
-    expect(quiet).toHaveBeenCalledTimes(1);
-    expect(hours().some((h) => h.hour === old)).toBe(true);
-    world.failPurge = false;
-    expect((await details()).status).toBe(200);
-    expect(hours().some((h) => h.hour === old)).toBe(false);
-    quiet.mockRestore();
-  });
-
-  it("gives another account with the same MAC and Bridge neither the history nor the names", async () => {
-    world.user = "u2";
-    const body = await (await details()).text();
-    expect(JSON.parse(body)).toEqual({ mac: MAC, bridgeid: "B1", now: null, periods: [] });
-  });
-
-  it("answers 404 for a MAC that is not the account's, 400 for none, 401 without a session", async () => {
-    world.user = "u3";
-    expect((await details()).status).toBe(404);
-    expect((await details("nope")).status).toBe(400);
-    world.user = null;
-    expect((await details()).status).toBe(401);
   });
 });
 

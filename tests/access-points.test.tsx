@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-// Details of a switch on the Wi-Fi networks page (contract #124): when it is offered, when its
-// history loads, what it shows, and naming an access point.
+// Access points on the Wi-Fi networks page (contract #124, TIN-2000): the table's column, the rows
+// that open in place, the one load of the history they share with the diagram, and the name field.
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RenameForm } from "@/app/switches/networks/[bridgeid]/access-points";
 import { HomeWifi } from "@/app/switches/networks/[bridgeid]/home-wifi";
-import type { ApDetails, ApPeriod } from "@/lib/wifi-ap";
 import type { HomeNetworks, HomeSwitch } from "@/lib/wifi-api";
+import { presetWindow, type ApHistory, type ApHourRow, type ApSlot, type HistoryWindow } from "@/lib/wifi-history";
 
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: ReactNode }) => (
@@ -17,20 +18,44 @@ vi.mock("next/link", () => ({
   ),
 }));
 
-const PATH = "/api/switches/aabbccddee01/access-points";
+type DiagramProps = {
+  history: ApHistory;
+  switches: { mac: string; label: string; product?: string; reports?: boolean }[];
+  slots: Map<string, ApSlot>;
+  win: HistoryWindow;
+  onWindow: (win: HistoryWindow) => void;
+  pinned: string | null;
+  onPin: (id: string | null) => void;
+  onNamed: (ap: string, name: string | null) => void;
+  onDrag?: (active: boolean) => void;
+  show?: number;
+};
+/** What the page last gave the diagram (another author's component, replaced here). */
+let diagram: DiagramProps | null = null;
+
+vi.mock("@/app/switches/networks/[bridgeid]/access-points-over-time", () => ({
+  AccessPointsOverTime: (props: DiagramProps) => {
+    diagram = props;
+    return <section id="access-points-over-time" aria-label="Access points over time" />;
+  },
+}));
+
+const HISTORY = "/api/bridges/B1/networks/access-points";
+const KITCHEN = "aabbccddee01";
 type Call = { url: string; method: string; body: string | null };
 let calls: Call[] = [];
-let details: ApDetails;
 let home: HomeNetworks;
+let history: ApHistory;
 let answer: (call: Call) => Response | Promise<Response> | null;
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
-function sw(mac: string, label: string, reports: boolean): HomeSwitch {
+function sw(mac: string, label: string, ap: { ap: string; name: string | null } | null, reports = true): HomeSwitch {
   return {
     mac, label, product: "simple", firmware: "0.12.0", wifi_capable: true, key: "confirmed",
     wifi_pk: "lOA59w7_o7azx_RmYCZMbnZFfvrhYtovmzI0u4XEaXM", fingerprint: null, pending_fingerprint: null, conflict: null, blocked: false,
     net_in_use: null, net_in_use_since: null, wifi_signal: null, reports_access_points: reports,
+    access_point: ap && { ...ap, signal: -70, seen_at: new Date().toISOString() },
     networks: [{ id: "u1", role: "primary", next: false, ssid: "Casa", delivered: true }], reenter: [],
   };
 }
@@ -38,43 +63,41 @@ function sw(mac: string, label: string, reports: boolean): HomeSwitch {
 const view = (): HomeNetworks => ({
   bridgeid: "B1",
   roles: {
-    primary: { current: [{ ssid: "Casa", switches: 2, delivered: 2 }], next: null },
+    primary: { current: [{ ssid: "Casa", switches: 3, delivered: 3 }], next: null },
     secondary: { current: [], next: null },
     backup: { current: [], next: null },
   },
-  switches: [sw("aabbccddee01", "Kitchen", true), sw("aabbccddee02", "Hall", false)],
+  switches: [
+    sw(KITCHEN, "Kitchen", { ap: "0d0e0f", name: null }),
+    sw("aabbccddee02", "Hall", { ap: "a1b2c3", name: "Living room" }),
+    sw("aabbccddee03", "Laundry", null, false),
+  ],
 });
 
-const period = (extra: Partial<ApPeriod> = {}): ApPeriod => ({
-  id: "24h",
-  seconds: 100_000,
-  since: null,
-  access_points: [
-    { ap: "a1b2c3", name: "Living room", seconds: 69_600, signal: -58 },
-    { ap: "0d0e0f", name: null, seconds: 30_000, signal: -80 },
-    { ap: "other", name: null, seconds: 300, signal: -84 },
-  ],
-  no_wifi_seconds: 100,
-  ...extra,
-});
+/** The last day on one access point. */
+const day = (ap: string, dbm: number): ApHourRow[] => Array.from({ length: 24 }, (_, i): ApHourRow => [696 + i, ap, 3600, 3600 * dbm]);
 
 beforeEach(() => {
   calls = [];
+  diagram = null;
   home = view();
-  details = {
-    mac: "aabbccddee01",
+  history = {
     bridgeid: "B1",
-    now: { ap: "0d0e0f", name: null, signal: -79, seen_at: new Date().toISOString() },
-    periods: [
-      period(),
-      period({ id: "7d", since: "2026-12-20T14:00:00.000Z", no_wifi_seconds: 0, access_points: [{ ap: "a1b2c3", name: "Living room", seconds: 100_000, signal: -60 }] }),
+    start: "2026-11-23T15:00:00.000Z",
+    hours: 720,
+    now: "2026-12-23T14:30:00.000Z",
+    names: { a1b2c3: "Living room" },
+    switches: [
+      { mac: KITCHEN, ap_hours: day("0d0e0f", 80), tx_hours: [] },
+      { mac: "aabbccddee02", ap_hours: day("a1b2c3", 58), tx_hours: [] },
+      { mac: "aabbccddee03", ap_hours: [], tx_hours: [] },
     ],
   };
   answer = () => null;
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
     const call = { url: String(url), method: init.method ?? "GET", body: typeof init.body === "string" ? init.body : null };
     calls.push(call);
-    return (await answer(call)) ?? json(call.url === PATH ? details : home);
+    return (await answer(call)) ?? json(call.url === HISTORY ? history : home);
   });
 });
 
@@ -83,211 +106,360 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const reads = () => calls.filter((call) => call.url === PATH).length;
-const detailsButton = () => screen.findByRole("button", { name: "Details of Kitchen: its access points" });
+const historyReads = () => calls.filter((call) => call.url === HISTORY).length;
+const syncs = () => calls.filter((call) => call.url.endsWith("/sync")).length;
+const table = () => screen.getByRole("region", { name: "Switches on this Bridge" });
+const row = (name: string) => within(table()).getByRole("link", { name }).closest("tr") as HTMLElement;
+const opener = (name: string) => within(table()).getByRole("button", { name: `Details of ${name}` });
+const panelOf = (name: string) => document.getElementById(opener(name).getAttribute("aria-controls") ?? "") as HTMLElement;
+/** The page's own refresh, as when the tab comes back. */
+const refresh = () => act(async () => void document.dispatchEvent(new Event("visibilitychange")));
 
-async function openDetails() {
+async function renderPage() {
   render(<HomeWifi bridgeid="B1" label="Home" latest={{ round: "0.11.0", simple: "0.9.0" }} />);
-  fireEvent.click(await detailsButton());
-  return screen.findByRole("region", { name: "Access points of Kitchen" });
+  await waitFor(() => expect(syncs()).toBeGreaterThan(0));
+  await screen.findByRole("link", { name: "Kitchen" });
 }
 
-const lines = () => within(screen.getByRole("list", { name: "Time on each access point" })).getAllByRole("listitem").map((li) => li.textContent);
+/** The page with the history loaded and the diagram on it. */
+async function renderLoaded() {
+  await renderPage();
+  await waitFor(() => expect(diagram).not.toBeNull());
+}
 
-describe("Details", () => {
-  it("is offered only for a switch that reports access points, and loads only when opened", async () => {
-    render(<HomeWifi bridgeid="B1" label="Home" latest={{ round: "0.11.0", simple: "0.9.0" }} />);
-    await detailsButton();
-    expect(screen.getAllByRole("button", { name: /^Details/ })).toHaveLength(1);
-    await waitFor(() => expect(calls.some((call) => call.url.endsWith("/sync"))).toBe(true));
-    expect(reads()).toBe(0);
-    fireEvent.click(await detailsButton());
-    await screen.findByText("Connected now");
-    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+describe("the Access point column", () => {
+  it("shows each switch's access point by name or id, in full on hover, and Not reported for the rest", async () => {
+    await renderLoaded();
+    expect(within(table()).getByRole("columnheader", { name: "Access point" })).toBeTruthy();
+    const unnamed = within(row("Kitchen")).getByText("0d0e0f");
+    expect(unnamed.className).toContain("font-mono");
+    expect(unnamed.className).toContain("truncate");
+    const named = within(row("Hall")).getByText("Living room");
+    expect(named.getAttribute("title")).toBe("Living room");
+    expect(named.className).not.toContain("font-mono");
+    expect(within(row("Laundry")).getAllByText("Not reported").length).toBeGreaterThan(0);
+    // The dot wears the access point's color of the page; the name does not.
+    expect((unnamed.previousElementSibling as HTMLElement).style.background).toBe("var(--ap-0)");
+    expect((named.previousElementSibling as HTMLElement).style.background).toBe("var(--ap-1)");
+    expect(named.getAttribute("style")).toBeNull();
+  });
+
+  it("says how old the access point is for a switch that stopped reporting it, as the signal does", async () => {
+    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    home.switches = home.switches.map((item, i) => (item.access_point ? { ...item, access_point: { ...item.access_point, seen_at: ago(i === 0 ? 180 : 20) } } : item));
+    await renderLoaded();
+    const old = await within(row("Kitchen")).findByText("· 3 h ago");
+    expect(old.className).toContain("text-muted");
+    expect(old.parentElement?.getAttribute("title")).toBe("0d0e0f · reported 3 h ago");
+    // A report from the last check-in is just the access point.
+    expect(within(row("Hall")).queryByText(/ago/)).toBeNull();
+    expect(within(row("Hall")).getByText("Living room").getAttribute("title")).toBe("Living room");
+  });
+
+  it("is not there while no switch of the home reports access points", async () => {
+    home.switches = home.switches.map((item) => ({ ...item, reports_access_points: false, access_point: null }));
+    history.switches = history.switches.map((item) => ({ ...item, ap_hours: [] }));
+    await renderPage();
+    await waitFor(() => expect(historyReads()).toBe(1));
     await act(async () => {});
-    expect(reads()).toBe(1);
-  });
-
-  it("shows the access point now, each share with its signal, and No Wi-Fi", async () => {
-    const region = await openDetails();
-    const now = (await within(region).findByText("Connected now")).parentElement as HTMLElement;
-    expect(now.textContent).toContain("0d0e0f");
-    expect(now.textContent).toContain("Weak · -79 dBm");
-    expect(lines()).toEqual([
-      "Living room a1b2c370%Strong · -58 dBm on averageRename",
-      "0d0e0f30%Weak · -80 dBm on averageName",
-      "Other access points<1%Weak · -84 dBm on average",
-      "No Wi-Fi <1%",
-    ]);
-    expect(within(region).queryByText(/Data since/)).toBeNull();
-    expect(within(region).getByText(/end of its hardware \(MAC\) address/)).toBeTruthy();
-  });
-
-  it("offers only the periods with data, and says since when for one it does not cover", async () => {
-    const region = await openDetails();
-    fireEvent.click(await within(region).findByRole("radio", { name: "7 days" }));
-    expect(within(region).queryByRole("radio", { name: "30 days" })).toBeNull();
-    expect(within(region).getByText(/^Data since /)).toBeTruthy();
-    expect(lines()).toEqual(["Living room a1b2c3100%Strong · -60 dBm on averageRename"]);
-  });
-
-  it("hides what has no data", async () => {
-    details = { ...details, now: null, periods: [] };
-    const region = await openDetails();
-    await within(region).findByText("Nothing to show until the switch checks in again.");
-    for (const gone of [/Connected now/, /Share of time/, /Shares are/, /hardware/]) expect(within(region).queryByText(gone)).toBeNull();
-  });
-
-  it("does not call an old report now", async () => {
-    details.now!.seen_at = new Date(Date.now() - 5 * 3_600_000).toISOString();
-    const region = await openDetails();
-    expect(await within(region).findByText("Last connected to")).toBeTruthy();
-    expect(within(region).getByText(/reported 5 h ago/)).toBeTruthy();
-  });
-
-  it("says when it could not load, and tries again", async () => {
-    answer = (call) => (call.url === PATH ? json({ error: "database_error" }, 500) : null);
-    const region = await openDetails();
-    expect((await within(region).findByRole("alert")).textContent).toContain("Couldn't load this switch's access points");
-    answer = () => null;
-    fireEvent.click(within(region).getByRole("button", { name: "Try again" }));
-    expect(await within(region).findByText("Connected now")).toBeTruthy();
-  });
-
-  it("takes the focus when it opens and gives it back to its button", async () => {
-    const region = await openDetails();
-    expect(document.activeElement).toBe(within(region).getByRole("heading", { name: "Access points of Kitchen" }));
-    fireEvent.click(within(region).getByRole("button", { name: "Back to Wi-Fi networks" }));
-    expect(screen.queryByRole("region", { name: "Access points of Kitchen" })).toBeNull();
-    expect(document.activeElement).toBe(await detailsButton());
-  });
-
-  it("waits while a form with a password is open", async () => {
-    render(<HomeWifi bridgeid="B1" label="Home" latest={{ round: "0.11.0", simple: "0.9.0" }} />);
-    const button = (await detailsButton()) as HTMLButtonElement;
-    fireEvent.click(screen.getByRole("button", { name: "Add a secondary network" }));
-    expect(button.disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(button.disabled).toBe(false);
+    expect(within(table()).queryByRole("columnheader", { name: "Access point" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Access points over time" })).toBeNull();
+    expect(within(table()).getByText("What each switch has and which network it is on now")).toBeTruthy();
   });
 });
 
-describe("Details while they are open", () => {
-  /** The switch checked in: the page's refresh brings a newer report. */
-  async function checkIn(minute: number) {
-    const signal = { rssi: -60, drops: 0, reason: null, uptimeMin: minute, txPower: null, txLimit: null, seenAt: `2026-12-23T10:0${minute}:00.000Z` };
-    home = { ...home, switches: home.switches.map((item, i) => (i === 0 ? { ...item, wifi_signal: signal } : item)) };
-    await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
-  }
-  const moved = () => {
-    details = { ...details, now: { ap: "a1b2c3", name: "Living room", signal: -55, seen_at: new Date().toISOString() } };
-  };
-  const nowText = () => screen.getByText("Connected now").parentElement?.textContent;
-
-  it("follow a newer report, without moving the focus", async () => {
-    const region = await openDetails();
-    const button = (await within(region).findAllByRole("button", { name: "Name access point 0d0e0f" }))[0];
-    button.focus();
-    moved();
-    await checkIn(1);
-    await waitFor(() => expect(nowText()).toContain("Living room"));
-    expect(document.activeElement).toBe(button);
-    expect(reads()).toBe(2);
+describe("rows that open in place", () => {
+  it("open with a button that says so and names what it opens, several at once", async () => {
+    await renderLoaded();
+    const kitchen = opener("Kitchen");
+    expect(kitchen.getAttribute("aria-expanded")).toBe("false");
+    expect(kitchen.getAttribute("aria-controls")).toBeNull();
+    fireEvent.click(kitchen);
+    fireEvent.click(opener("Hall"));
+    expect(kitchen.getAttribute("aria-expanded")).toBe("true");
+    expect(within(panelOf("Kitchen")).getByRole("list", { name: "Time of Kitchen on each access point" }).textContent).toBe("0d0e0fWeak · -80 dBm avg100%");
+    expect(within(panelOf("Hall")).getByRole("list", { name: "Time of Hall on each access point" }).textContent).toBe("Living roomStrong · -58 dBm avg100%");
+    // The open row is the next row of the same table: nothing replaces the page above it.
+    expect(panelOf("Kitchen").previousElementSibling).toBe(row("Kitchen"));
+    expect(screen.queryByRole("button", { name: "Back to Wi-Fi networks" })).toBeNull();
+    fireEvent.click(kitchen);
+    expect(kitchen.getAttribute("aria-expanded")).toBe("false");
+    expect(opener("Hall").getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("keep what they show when a refresh fails", async () => {
-    await openDetails();
-    await screen.findByText("Connected now");
-    answer = (call) => (call.url === PATH ? json({ error: "database_error" }, 500) : null);
-    await checkIn(1);
-    await waitFor(() => expect(reads()).toBe(2));
+  it("open from anywhere on the row for a pointer, except on its link", async () => {
+    await renderLoaded();
+    fireEvent.click(within(row("Kitchen")).getAllByRole("cell")[0]);
+    expect(opener("Kitchen").getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(within(row("Kitchen")).getByRole("link", { name: "Kitchen" }));
+    expect(opener("Kitchen").getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(within(row("Kitchen")).getAllByRole("cell")[0]);
+    expect(opener("Kitchen").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("Open all opens every row, and then closes them all", async () => {
+    await renderLoaded();
+    fireEvent.click(opener("Hall"));
+    fireEvent.click(within(table()).getByRole("button", { name: "Open all" }));
+    expect(within(table()).getAllByRole("button", { name: /^Details of/ }).map((b) => b.getAttribute("aria-expanded"))).toEqual(["true", "true", "true"]);
+    // A switch on older firmware opens too, and says why it has nothing.
+    expect(panelOf("Laundry").textContent).toContain("Laundry doesn't report its access points: it needs Simple 0.11.0 or later.");
+    fireEvent.click(within(table()).getByRole("button", { name: "Close all" }));
+    expect(within(table()).queryByRole("button", { expanded: true })).toBeNull();
+    expect(within(table()).getByRole("button", { name: "Open all" })).toBeTruthy();
+  });
+
+  it("stay open through the page's refresh, and while a form with a password is open", async () => {
+    await renderLoaded();
+    fireEvent.click(opener("Kitchen"));
+    const before = syncs();
+    home = { ...home, switches: home.switches.map((item) => ({ ...item })) };
+    await refresh();
+    await waitFor(() => expect(syncs()).toBeGreaterThan(before));
     await act(async () => {});
-    expect(nowText()).toContain("0d0e0f");
+    expect(opener("Kitchen").getAttribute("aria-expanded")).toBe("true");
+    expect(panelOf("Kitchen").textContent).toContain("Time on each access point");
+    fireEvent.click(screen.getByRole("button", { name: "Add a secondary network" }));
+    expect((opener("Hall") as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(opener("Hall"));
+    expect(panelOf("Hall").textContent).toContain("Time on each access point");
+    expect(screen.getByLabelText("Network name")).toBeTruthy();
+  });
+});
+
+describe("the history the rows and the diagram share", () => {
+  it("loads once with the page, not with each refresh or each row", async () => {
+    await renderLoaded();
+    fireEvent.click(within(table()).getByRole("button", { name: "Open all" }));
+    const before = syncs();
+    await refresh();
+    await refresh();
+    await waitFor(() => expect(syncs()).toBeGreaterThan(before));
+    expect(historyReads()).toBe(1);
+    expect(diagram?.history.switches).toHaveLength(3);
+    // With what the diagram needs to say why a switch is not in it.
+    expect(diagram?.switches).toEqual([
+      { mac: KITCHEN, label: "Kitchen", product: "Simple", reports: true },
+      { mac: "aabbccddee02", label: "Hall", product: "Simple", reports: true },
+      { mac: "aabbccddee03", label: "Laundry", product: "Simple", reports: false },
+    ]);
+    expect(diagram?.slots.get("0d0e0f")).toBe(0);
+  });
+
+  it("leaves the table whole when it can't load, says so where it is used, and tries again", async () => {
+    answer = (call) => (call.url === HISTORY ? json({ error: "database_error" }, 500) : null);
+    await renderPage();
+    const place = await screen.findByRole("region", { name: "Access points over time" });
+    expect((await within(place).findByRole("alert")).textContent).toContain("Couldn't load the access point history: the console had a problem.");
+    expect(within(row("Hall")).getByText("Living room")).toBeTruthy();
+    expect(screen.queryByText(/Showing what loaded last/)).toBeNull();
+    fireEvent.click(opener("Kitchen"));
+    expect(panelOf("Kitchen").textContent).toContain("Couldn't load the access point history");
+    answer = () => null;
+    fireEvent.click(within(panelOf("Kitchen")).getByRole("button", { name: "Try again" }));
+    await within(panelOf("Kitchen")).findByRole("list", { name: "Time of Kitchen on each access point" });
+    expect(diagram).not.toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("leave an open name field alone, and catch up with the next report", async () => {
-    const region = await openDetails();
-    fireEvent.click((await within(region).findAllByRole("button", { name: "Name access point 0d0e0f" }))[0]);
-    const field = within(region).getByLabelText("Name of access point 0d0e0f") as HTMLInputElement;
-    fireEvent.change(field, { target: { value: "Att" } });
-    moved();
-    await checkIn(1);
-    await waitFor(() => expect(reads()).toBe(2));
+  it("counts an answer that is not a history as a failed load", async () => {
+    answer = (call) => (call.url === HISTORY ? json({ bridgeid: "B1", switches: [{ mac: KITCHEN }] }) : null);
+    await renderPage();
+    const place = await screen.findByRole("region", { name: "Access points over time" });
+    expect((await within(place).findByRole("alert")).textContent).toContain("Couldn't load the access point history");
+    expect(diagram).toBeNull();
+  });
+
+  it("a newer history waits while the diagram's window is being dragged", async () => {
+    await renderLoaded();
+    act(() => diagram?.onWindow({ from: 600, to: 660 }));
+    // Eleven minutes on, the page reads the history again: it now starts an hour later.
+    const later = Date.now() + 11 * 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    const first = history;
+    history = { ...history, start: "2026-11-23T16:00:00.000Z", now: "2026-12-23T15:30:00.000Z" };
+    act(() => diagram?.onDrag?.(true));
+    await refresh();
+    await waitFor(() => expect(historyReads()).toBe(2));
     await act(async () => {});
-    expect(field.isConnected).toBe(true);
-    expect(field.value).toBe("Att");
-    expect(document.activeElement).toBe(field);
-    fireEvent.keyDown(field, { key: "Escape" });
-    await checkIn(2);
-    await waitFor(() => expect(nowText()).toContain("Living room"));
+    expect(diagram?.history.start).toBe(first.start);
+    expect(diagram?.win).toEqual({ from: 600, to: 660 });
+    // The drag ends: the history comes in, and the window keeps its dates.
+    act(() => diagram?.onDrag?.(false));
+    expect(diagram?.history.start).toBe("2026-11-23T16:00:00.000Z");
+    expect(diagram?.win).toEqual({ from: 599, to: 659 });
+    // Without a drag it comes in at once.
+    clock.mockReturnValue(later + 11 * 60_000);
+    history = { ...history, start: "2026-11-23T17:00:00.000Z", now: "2026-12-23T16:30:00.000Z" };
+    await refresh();
+    await waitFor(() => expect(diagram?.history.start).toBe("2026-11-23T17:00:00.000Z"));
+    expect(diagram?.win).toEqual({ from: 598, to: 658 });
+    clock.mockRestore();
   });
 
-  it("a refresh that started before a name was saved does not bring the old one back", async () => {
-    const region = await openDetails();
-    fireEvent.click((await within(region).findAllByRole("button", { name: "Name access point 0d0e0f" }))[0]);
+  it("a refresh that fails is not tried again for ten minutes; Try again is at once", async () => {
+    await renderLoaded();
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start + 11 * 60_000);
+    answer = (call) => (call.url === HISTORY ? json({ error: "database_error" }, 500) : null);
+    await refresh();
+    await waitFor(() => expect(historyReads()).toBe(2));
+    // What was on screen stays, without a word.
+    expect(diagram?.history.switches).toHaveLength(3);
+    expect(screen.queryByText(/Couldn't load the access point history/)).toBeNull();
+    clock.mockReturnValue(start + 13 * 60_000);
+    await refresh();
+    clock.mockReturnValue(start + 20 * 60_000);
+    await refresh();
+    await act(async () => {});
+    expect(historyReads()).toBe(2);
+    clock.mockReturnValue(start + 22 * 60_000);
+    await refresh();
+    await waitFor(() => expect(historyReads()).toBe(3));
+    clock.mockRestore();
+  });
+
+  it("a first load that fails waits too, and Try again asks at once", async () => {
+    answer = (call) => (call.url === HISTORY ? json({ error: "database_error" }, 500) : null);
+    await renderPage();
+    const place = await screen.findByRole("region", { name: "Access points over time" });
+    await within(place).findByRole("alert");
+    await refresh();
+    await act(async () => {});
+    expect(historyReads()).toBe(1);
+    fireEvent.click(within(place).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(historyReads()).toBe(2));
+  });
+
+  it("says it is loading until the history is there", async () => {
     let release: (res: Response) => void = () => {};
-    answer = (call) => {
-      if (call.method === "PUT") return json({ ap: "0d0e0f", name: "Attic" });
-      return call.url === PATH ? new Promise<Response>((resolve) => (release = resolve)) : null;
-    };
-    await checkIn(1);
-    await waitFor(() => expect(reads()).toBe(2));
-    fireEvent.click(within(region).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(nowText()).toContain("Attic"));
-    await act(async () => release(json(details)));
-    expect(nowText()).toContain("Attic");
-  });
-
-  it("pressing Details of the same switch again goes to them", async () => {
-    const region = await openDetails();
-    const button = await detailsButton();
-    button.focus();
-    fireEvent.click(button);
-    expect(document.activeElement).toBe(within(region).getByRole("heading", { name: "Access points of Kitchen" }));
-    expect(reads()).toBe(1);
+    answer = (call) => (call.url === HISTORY ? new Promise<Response>((resolve) => (release = resolve)) : null);
+    await renderPage();
+    fireEvent.click(opener("Kitchen"));
+    expect(within(panelOf("Kitchen")).getByRole("status").textContent).toBe("Loading the history…");
+    await act(async () => release(json(history)));
+    await within(panelOf("Kitchen")).findByRole("list", { name: "Time of Kitchen on each access point" });
   });
 });
 
-describe("naming an access point", () => {
-  const NAME = "Name access point 0d0e0f";
+describe("what the diagram tells the page", () => {
+  it("a new name shows in the table and in the open rows at once; clearing it brings the id back", async () => {
+    await renderLoaded();
+    fireEvent.click(opener("Kitchen"));
+    act(() => diagram?.onNamed("0d0e0f", "Attic"));
+    expect(within(row("Kitchen")).getByText("Attic").className).not.toContain("font-mono");
+    expect(within(panelOf("Kitchen")).getByRole("list").textContent).toContain("Attic");
+    expect(diagram?.history.names).toEqual({ a1b2c3: "Living room", "0d0e0f": "Attic" });
+    act(() => diagram?.onNamed("0d0e0f", null));
+    expect(within(row("Kitchen")).getByText("0d0e0f")).toBeTruthy();
+    expect(diagram?.history.names).toEqual({ a1b2c3: "Living room" });
+  });
 
-  it("saves the name for the home and shows it everywhere, with the focus back on its button", async () => {
-    const region = await openDetails();
+  it("a refresh read before the name was saved does not bring the old name back", async () => {
+    await renderLoaded();
+    let release: (res: Response) => void = () => {};
+    const stale = json(home);
+    answer = (call) => (call.url.endsWith("/sync") ? new Promise<Response>((resolve) => (release = resolve)) : null);
+    const before = syncs();
+    await refresh();
+    await waitFor(() => expect(syncs()).toBeGreaterThan(before));
+    act(() => diagram?.onNamed("0d0e0f", "Attic"));
+    await act(async () => release(stale));
+    expect(within(row("Kitchen")).getByText("Attic")).toBeTruthy();
+  });
+
+  it("Show in the diagram holds it on that switch and goes to it", async () => {
+    const scroll = vi.fn();
+    await renderLoaded();
+    (document.getElementById("access-points-over-time") as HTMLElement).scrollIntoView = scroll;
+    fireEvent.click(opener("Hall"));
+    expect(diagram?.pinned).toBeNull();
+    fireEvent.click(within(panelOf("Hall")).getByRole("button", { name: "Show Hall in the diagram" }));
+    expect(diagram?.pinned).toBe("mac:aabbccddee02");
+    expect(scroll).toHaveBeenCalledTimes(1);
+    // The same switch again is a new request: the section shows its diagram and takes the focus again.
+    const asked = diagram?.show;
+    fireEvent.click(within(panelOf("Hall")).getByRole("button", { name: "Show Hall in the diagram" }));
+    expect(diagram?.pinned).toBe("mac:aabbccddee02");
+    expect(diagram?.show).not.toBe(asked);
+    expect(scroll).toHaveBeenCalledTimes(2);
+    act(() => diagram?.onPin(null));
+    expect(diagram?.pinned).toBeNull();
+  });
+
+  it("one name for an access point everywhere: the newest the page knows", async () => {
+    await renderLoaded();
+    fireEvent.click(opener("Kitchen"));
+    // Named somewhere else: the next poll of the home brings it, the history is ten minutes away.
+    home = { ...home, switches: home.switches.map((item) => (item.mac === KITCHEN ? { ...item, access_point: { ...item.access_point!, name: "Attic" } } : item)) };
+    const before = syncs();
+    await refresh();
+    await waitFor(() => expect(syncs()).toBeGreaterThan(before));
+    await waitFor(() => expect(within(row("Kitchen")).getByText("Attic")).toBeTruthy());
+    expect(historyReads()).toBe(1);
+    expect(within(panelOf("Kitchen")).getByRole("list").textContent).toContain("Attic");
+    expect(diagram?.history.names).toEqual({ a1b2c3: "Living room", "0d0e0f": "Attic" });
+    // And cleared somewhere else.
+    home = { ...home, switches: home.switches.map((item) => (item.mac === "aabbccddee02" ? { ...item, access_point: { ...item.access_point!, name: null } } : item)) };
+    await refresh();
+    await waitFor(() => expect(within(row("Hall")).getByText("a1b2c3")).toBeTruthy());
+    expect(within(row("Hall")).queryByText("Living room")).toBeNull();
+    expect(diagram?.history.names).toEqual({ "0d0e0f": "Attic" });
+  });
+
+  it("one time window for the rows and the diagram, whichever changes it", async () => {
+    await renderLoaded();
+    expect(diagram?.win).toEqual(presetWindow("7d"));
+    fireEvent.click(opener("Kitchen"));
+    fireEvent.click(opener("Hall"));
+    fireEvent.click(within(panelOf("Kitchen")).getByRole("button", { name: "24 hours" }));
+    expect(diagram?.win).toEqual(presetWindow("24h"));
+    expect(within(panelOf("Hall")).getByRole("button", { name: "24 hours" }).getAttribute("aria-pressed")).toBe("true");
+    // A window dragged in the diagram is no preset: none is pressed in the rows.
+    act(() => diagram?.onWindow({ from: 600, to: 660 }));
+    expect(within(panelOf("Kitchen")).queryByRole("button", { pressed: true })).toBeNull();
+    expect(within(panelOf("Kitchen")).getByText("No reports in this time. Pick a longer one.")).toBeTruthy();
+  });
+});
+
+describe("the field that names an access point", () => {
+  function showForm(name: string | null = null) {
+    const done = vi.fn();
+    render(<RenameForm bridgeid="B1" ap="0d0e0f" name={name} onDone={done} />);
+    return { done, field: screen.getByLabelText("Name of access point 0d0e0f") as HTMLInputElement };
+  }
+
+  it("takes the focus, saves the name for the home and says what was stored", async () => {
     answer = (call) => (call.method === "PUT" ? json({ ap: "0d0e0f", name: "Attic" }) : null);
-    fireEvent.click((await within(region).findAllByRole("button", { name: NAME }))[1]);
-    const field = within(region).getByLabelText("Name of access point 0d0e0f");
+    const { done, field } = showForm();
     expect(document.activeElement).toBe(field);
     fireEvent.change(field, { target: { value: " Attic " } });
-    fireEvent.click(within(region).getByRole("button", { name: "Save" }));
-    const list = within(region).getByRole("list", { name: "Time on each access point" });
-    const rename = await within(list).findByRole("button", { name: "Rename Attic" });
-    expect(document.activeElement).toBe(rename);
-    expect(calls.filter((call) => call.method === "PUT")).toEqual([
-      { url: "/api/bridges/B1/networks/access-points/0d0e0f", method: "PUT", body: JSON.stringify({ name: " Attic " }) },
-    ]);
-    expect(within(region).getByText("Connected now").parentElement?.textContent).toContain("Attic");
-    expect(within(region).queryByText(/hardware \(MAC\)/)).toBeNull();
-    expect(reads()).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(done).toHaveBeenCalledWith({ name: "Attic" }));
+    expect(calls).toEqual([{ url: "/api/bridges/B1/networks/access-points/0d0e0f", method: "PUT", body: JSON.stringify({ name: " Attic " }) }]);
   });
 
   it("keeps what was typed when it could not save, and Escape leaves the name as it was", async () => {
-    const region = await openDetails();
     answer = (call) => (call.method === "PUT" ? json({ error: "database_error" }, 500) : null);
-    fireEvent.click((await within(region).findAllByRole("button", { name: NAME }))[1]);
-    const field = within(region).getByLabelText("Name of access point 0d0e0f") as HTMLInputElement;
+    const { done, field } = showForm("Loft");
+    expect(field.value).toBe("Loft");
+    expect(screen.getByText(/Leave it empty to remove the name/)).toBeTruthy();
     fireEvent.change(field, { target: { value: "Attic" } });
-    fireEvent.click(within(region).getByRole("button", { name: "Save" }));
-    expect((await within(region).findByRole("alert")).textContent).toContain("Couldn't save the name");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't save the name");
     expect(field.value).toBe("Attic");
+    expect(done).not.toHaveBeenCalled();
     fireEvent.keyDown(field, { key: "Escape" });
-    expect(document.activeElement).toBe(within(region).getAllByRole("button", { name: NAME })[1]);
+    expect(done).toHaveBeenCalledWith(null);
   });
 
-  it("an access point that is not in the list yet can be named where it is shown", async () => {
-    details.now = { ap: "ffee00", name: null, signal: -50, seen_at: new Date().toISOString() };
-    const region = await openDetails();
-    expect(await within(region).findByRole("button", { name: "Name access point ffee00" })).toBeTruthy();
-    expect(within(region).getAllByRole("button", { name: /^(Name|Rename) / })).toHaveLength(3);
+  it("says when the name is too long or the access point is gone", async () => {
+    answer = () => json({ error: "validation_error" }, 400);
+    showForm();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Use at most 40 characters.");
+    answer = () => json({ error: "not_found" }, 404);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("No switch in this home reports this access point anymore."));
   });
 });

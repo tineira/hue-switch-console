@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   MAX_APS_PER_HOUR,
-  apDetails,
   applyApReport,
-  hourStart,
   parseApName,
   parseApReport,
   shareTexts,
@@ -17,8 +15,7 @@ const B = "0d0e0f";
 const C = "00000c";
 const T0 = Date.parse("2026-12-23T10:00:00Z");
 const MIN = 60_000;
-const HOUR = 60 * MIN;
-const DAY = 24 * HOUR;
+
 
 const parse = (query: string) => parseApReport(new URLSearchParams(query));
 
@@ -257,44 +254,6 @@ describe("applyApReport", () => {
     const hourAps = Array.from({ length: MAX_APS_PER_HOUR - 1 }, (_, i) => `f000${i.toString(16).padStart(2, "0")}`);
     const out = applyApReport(EMPTY, report("00000001", { [A]: 300, [B]: 200, [hourAps[0]]: 100 }), T0, [...hourAps, "other", "none"]);
     expect(out?.amounts.map((a) => [a.ap, a.seconds])).toEqual([[A, 300], ["other", 200], [hourAps[0], 100]]);
-  });
-});
-
-describe("apDetails", () => {
-  const nowMs = T0 + 20 * MIN;
-  const iso = (ms: number) => new Date(ms).toISOString();
-  const base = { mac: "aabbccddeeff", bridgeid: "B1", ap: A, seenAt: iso(nowMs), wifiSignal: null, names: { [A]: "Hall" }, nowMs };
-  const signal = { rssi: -71, drops: 0, reason: null, uptimeMin: 1, txPower: null, txLimit: null };
-
-  it("gives the shares, the average signal and the time without Wi-Fi; no Wi-Fi and other last", () => {
-    const first = iso(hourStart(nowMs) - 23 * HOUR);
-    const row = (ap: string, seconds: number, dbm: number) => ({ period: "24h" as const, ap, seconds, signalSum: seconds * dbm, first });
-    const out = apDetails({ ...base, rows: [row("none", 500, 0), row("other", 400, 80), row(B, 100, 71.4), row(A, 300, 60)] });
-    expect(out.periods).toEqual([
-      {
-        id: "24h",
-        seconds: 1300,
-        since: null,
-        access_points: [
-          { ap: A, name: "Hall", seconds: 300, signal: -60 },
-          { ap: B, name: null, seconds: 100, signal: -71 },
-          { ap: "other", name: null, seconds: 400, signal: -80 },
-        ],
-        no_wifi_seconds: 500,
-      },
-    ]);
-  });
-
-  it("says since when only for a period the data does not cover", () => {
-    const first = iso(hourStart(nowMs) - 23 * HOUR);
-    const rows = (["24h", "7d", "30d"] as const).map((period) => ({ period, ap: A, seconds: 10, signalSum: 600, first }));
-    expect(apDetails({ ...base, rows }).periods.map((p) => p.since)).toEqual([null, first, first]);
-  });
-
-  it("has no now without an access point, and its signal only from the same poll", () => {
-    expect(apDetails({ ...base, ap: null, rows: [] })).toMatchObject({ now: null, periods: [] });
-    expect(apDetails({ ...base, wifiSignal: { ...signal, seenAt: iso(nowMs - 300) }, rows: [] }).now?.signal).toBe(-71);
-    expect(apDetails({ ...base, wifiSignal: { ...signal, seenAt: iso(nowMs + DAY) }, rows: [] }).now?.signal).toBeNull();
   });
 });
 

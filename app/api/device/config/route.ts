@@ -38,7 +38,7 @@ import {
 } from "@/lib/simple-channels";
 import { normalizeMac } from "@/lib/tokens";
 import { parseApReport } from "@/lib/wifi-ap";
-import { recordApReport } from "@/lib/wifi-ap-db";
+import { recordApReport, recordTxPower } from "@/lib/wifi-ap-db";
 import { firmwareSupportsWifi, parseNetError, parseNetParam, parseWifiParam } from "@/lib/wifi";
 import { getWifiSwitch, logWifiError, wifiDatabaseError } from "@/lib/wifi-db";
 import { parseWifiReport } from "@/lib/wifi-signal";
@@ -210,8 +210,15 @@ export async function GET(req: Request) {
       wifiReport,
     });
 
-    // History for the owner to look at: whatever goes wrong here, the poll is answered. The
-    // switch sends running totals, so the next report brings what this one could not store.
+    // History for the owner to look at: whatever goes wrong here, the poll is answered.
+    if (wifiReport && wifiReport.txPower !== null) {
+      try {
+        await recordTxPower(sw.id, wifiReport.txPower, wifiReport.txLimit, Date.now());
+      } catch (err) {
+        logWifiError(err);
+      }
+    }
+    // The switch sends running totals, so the next report brings what this one could not store.
     if (apReport) {
       try {
         await recordApReport(sw.id, apReport, Date.now());

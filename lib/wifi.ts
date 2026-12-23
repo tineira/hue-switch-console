@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { compareVersions } from "@/lib/web-setup/devices";
 import { roleNewestId } from "@/lib/wifi-home";
+import type { CurrentAp } from "@/lib/wifi-ap";
 import type { WifiSignal } from "@/lib/wifi-signal";
 
 export const SIMPLE_WIFI_MIN_FIRMWARE = "0.9.0";
@@ -893,6 +894,8 @@ export type HomeViewSwitch = {
   wifiSignal: WifiSignal | null;
   /** It has reported its access points: the page offers Details, which load on their own. */
   reportsAccessPoints: boolean;
+  /** The access point of its last report, with that report's signal; null when it never named one. */
+  accessPoint: CurrentAp | null;
   /** Rows without blobs: `hasSealed` says whether one is held. */
   rows: (Omit<NetRow, "sealed"> & { hasSealed: boolean })[];
 };
@@ -998,6 +1001,7 @@ export function homeView(bridgeid: string, switches: HomeViewSwitch[], now: numb
         net_in_use_since: sw.netInUseSince,
         wifi_signal: sw.wifiSignal,
         reports_access_points: sw.reportsAccessPoints,
+        access_point: sw.accessPoint,
         networks: sortRows(
           sw.rows.filter((r) => !r.reenter).map((r) => ({ ...r, sealed: null })),
         ).map((r) => ({

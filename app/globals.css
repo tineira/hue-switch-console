@@ -287,6 +287,26 @@ html[data-scheme="dark"] {
   --switch-c: 0.13;
 }
 
+/* Access points on the Wi-Fi networks page (lib/wifi-history.ts, `ApSlot`): the home's three most
+   used get --ap-0 to --ap-2, any further one --ap-neutral, time without Wi-Fi --ap-none. Marks
+   only (dots, bars, chart areas): text never wears one. Like the switch colours above, they follow
+   the theme's group, not each theme. */
+:root {
+  --ap-0: #257de0;
+  --ap-1: #f47230;
+  --ap-2: #00b894;
+  --ap-neutral: #4f5b70;
+  --ap-none: #8a94a6;
+}
+
+html[data-scheme="dark"] {
+  --ap-0: #338ced;
+  --ap-1: #e76624;
+  --ap-2: #00a888;
+  --ap-neutral: #aeb8c8;
+  --ap-none: #667184;
+}
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);

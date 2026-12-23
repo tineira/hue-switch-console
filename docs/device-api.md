@@ -264,8 +264,15 @@ A missing or malformed value is ignored, never a `400`. A poll that carries a
 valid `rssi`, `wifi_drops` or `uptime` is a report: the console stores its six
 values (a missing or malformed one as none) and the time, replacing the last
 report. A poll with none of the three keeps the stored report. `wifi_reason`
-alone is not a report. The console keeps only the last one of these; the Switches page shows
-it in the switch's ⓘ details, and nothing for a switch that never sent one.
+alone is not a report. The Switches page shows the last report in the switch's
+ⓘ details, and nothing for a switch that never sent one.
+
+The console keeps only the last report, except for the transmit power: per
+switch and hour, for 30 days, it also keeps the highest `tx_power` reported and
+the lowest `tx_limit` (none when no poll of the hour carried one). A report
+without `tx_power` adds nothing to that history, and a failure to store it
+never fails the poll. Like the access point history below, it is deleted with
+the switch and cleared when the switch registers on another Bridge.
 
 #### Access points
 
@@ -327,8 +334,11 @@ adds nothing. What the console counts from a report:
 The console keeps the seconds and the signal sum per switch, hour and access
 point for 30 days. Time is counted in the hour in which it is reported. The
 history is deleted with the switch, and cleared when the switch registers on
-another Bridge. The Wi‑Fi networks page shows it under **Details**; a switch
-that never sent these has no **Details**.
+another Bridge. The Wi‑Fi networks page shows it in the **Switches** table: the
+**Access point** column has the one of the last report, and a switch's row
+opens in place to its share of time and its signal on each access point over
+the time chosen. **Access points over time**, under the table, shows the same
+for the whole home. The row of a switch that never sent these says so.
 
 ### Response `204`
 
@@ -1101,7 +1111,7 @@ changes something, a write must come from the console's own pages
 | `POST` | `/api/bridges/{bridgeid}/networks/{role}/finish` | Promote now → `{ promoted: [mac…], not_moved: [mac…] }`. `409 no_change` |
 | `DELETE` | `/api/bridges/{bridgeid}/networks/{role}` | Remove the `secondary` or `backup` (and its change, if any) from every switch. `409 primary_required`; `409 network_in_use` (with `switches`: macs on it now) |
 | `PUT` | `/api/bridges/{bridgeid}/networks/access-points/{ap}` | `{ "name": "Living room" }`: names an access point (6 lowercase hex characters) for every switch of the home → `{ ap, name }`. Trimmed, at most 40 characters (`400 validation_error`); empty or `null` clears it. `404 not_found` for an access point that no switch of the account on that Bridge reported. Never sent to a switch; deleted with the Bridge, or once it is over 30 days old and no switch of the home has that access point in its history or as its current one |
-| `GET` | `/api/switches/{mac}/access-points` | The access point the switch is on and its time on each one (below). The Wi‑Fi networks page reads it when **Details** opens, and again when the switch has a newer report |
+| `GET` | `/api/bridges/{bridgeid}/networks/access-points` | 30 days of hourly history of every switch on the Bridge: its time and signal on each access point, and its transmit power (below). The Wi‑Fi networks page reads it once when it opens, and again at most every 10 minutes while it stays visible; its rows and **Access points over time** share that one answer |
 | `PUT` | `/api/switches/{mac}/wifi-key` | `{ "wifi_pk": "<43 chars>", "link"?: true }`, from Setup after `HUEPUB`: pin the board's key → `{ status: "confirmed" }`. Works without a switch row. Ends a conflict; ends a Block only with `"link": true` (Setup's Link to console sends it). `400` for a malformed or low-order key. Recorded in the audit log in the same transaction |
 | `POST` | `/api/switches/{mac}/wifi-key/dismiss` | Clear a firmware-version or missing-`net` conflict on a `confirmed` key. `409 not_dismissable` otherwise |
 | `POST` | `/api/switches/{mac}/block` | Block the switch → `{ blocked: true, revoked_key_ids: […], switches: [{ mac, label }…] }`: the response names every switch on the revoked keys. `409 nothing_to_block` when no device key is recorded (no conflict and no pending key) |
@@ -1146,6 +1156,7 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
       "net_in_use_since": "2026-12-08T14:02:00Z",
       "wifi_signal": { "rssi": -76, "drops": 2, "reason": 200, "uptimeMin": 300, "txPower": null, "txLimit": null, "seenAt": "2026-12-23T08:30:00.000Z" },
       "reports_access_points": true,
+      "access_point": { "ap": "a1b2c3", "name": "Living room", "signal": -76, "seen_at": "2026-12-23T08:30:00.000Z" },
       "networks": [{ "id": "u1", "role": "primary", "next": false, "ssid": "Casa", "delivered": true }],
       "reenter": []
     }
@@ -1180,6 +1191,11 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
   transmit power and any battery limit under the signal.
 - `reports_access_points` is `true` once the switch sent any of `ap`, `aps` or
   `no_wifi` (§ `GET /api/device/config`, "Access points").
+- `access_point` is the access point of the switch's last such report: `ap`,
+  its `name` (or `null`), and `seen_at`, when the console got it. `signal` is
+  the `rssi` of that same poll, or `null` when it brought none: `wifi_signal`
+  can be from another poll. `access_point` is `null` for a switch that never
+  reported one, or whose last report had no `ap`.
 - `reenter` lists items marked "re-enter the password" (`{ id, role, next, ssid }`):
   dropped after a `net_error`, or voided by a pin of a new key.
 - A role's newest console item counts its "re-enter" rows too (a newer item
@@ -1193,35 +1209,37 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
   `in_use` for `seals`, and `promoted` / `not_moved` for finish. Naming an
   access point answers only its name.
 
-`GET /api/switches/{mac}/access-points` answers:
+`GET /api/bridges/{bridgeid}/networks/access-points` answers:
 
 ```json
 {
-  "mac": "aabbccddeeff",
   "bridgeid": "001788FFFE123456",
-  "now": { "ap": "a1b2c3", "name": "Living room", "signal": -58, "seen_at": "2026-12-23T08:30:00.000Z" },
-  "periods": [
+  "start": "2026-11-23T09:00:00.000Z",
+  "hours": 720,
+  "now": "2026-12-23T08:30:00.000Z",
+  "names": { "a1b2c3": "Living room" },
+  "switches": [
     {
-      "id": "24h",
-      "seconds": 84000,
-      "since": null,
-      "access_points": [
-        { "ap": "a1b2c3", "name": "Living room", "seconds": 60000, "signal": -58 },
-        { "ap": "0d0e0f", "name": null, "seconds": 23700, "signal": -80 }
-      ],
-      "no_wifi_seconds": 300
+      "mac": "aabbccddeeff",
+      "ap_hours": [[718, "a1b2c3", 3600, 208800], [719, "a1b2c3", 1500, 87000], [719, "none", 300, 0]],
+      "tx_hours": [[718, 14, null], [719, 14, 14]]
     }
   ]
 }
 ```
 
-- `now` is `null` when the last report had no `ap`. `signal` is the `rssi` of
-  the same poll, or `null`.
-- `periods` holds `24h`, `7d` and `30d`, only those with data. `seconds` is all
-  the time the switch reported in the period, so time without power, and an
-  outage lost in a restart, are not in it. `since` is the first hour with data when that is more than 2 hours after
-  the period's start, else `null`. `signal` is the average, in dBm. An `ap` of
-  `"other"` is the time on access points the switch no longer keeps apart.
+- It covers `hours` hours from `start`. Hours are numbered from 0; the last
+  one (719) is the hour of `now`, still running.
+- `ap_hours` items are `[hour, ap, seconds, signal sum]`: `ap` is an access
+  point id, `"other"` or `"none"` (no Wi‑Fi), and the average signal over any
+  hours is -(sum of the signal sums) / (sum of the seconds), in dBm. Time is
+  in the hour it was reported in, so an hour can hold more than 3600 seconds.
+  An hour without a report has no item: that is not time without Wi‑Fi.
+- `tx_hours` items are `[hour, highest tx_power, lowest tx_limit or null]`, in
+  dBm.
+- `switches` lists every switch of the account on the Bridge, with empty lists
+  for one that reported nothing. `404 not_found` for a Bridge that is not the
+  account's.
 
 ---
 

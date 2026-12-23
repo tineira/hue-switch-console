@@ -1,7 +1,8 @@
 // The Wi-Fi report a switch sends on each config poll (docs/device-api.md, § `GET /api/device/config`,
 // "Wi-Fi report"; contracts #121 and #123): signal, drops since start, last drop reason, up time,
 // and the transmit power in use with the battery's limit.
-// The console keeps only the latest report; a switch on older firmware sends none.
+// The console keeps the latest report, and the transmit power per hour (lib/wifi-ap-db.ts); a switch
+// on older firmware sends none.
 
 import { agoText, minutesSince } from "@/lib/ago";
 
@@ -146,7 +147,8 @@ export type WifiSignalRows = {
   txLimit: string | null;
 };
 
-function dbmText(dbm: number): string {
+/** "-58 dBm", "8.5 dBm": how the console writes dBm everywhere. */
+export function dbmText(dbm: number): string {
   return `${Number(dbm.toFixed(2))} dBm`;
 }
 
@@ -154,7 +156,16 @@ const LEVEL_WORD: Record<SignalLevel, string> = { strong: "Strong", fair: "Fair"
 
 /** "Strong · -58 dBm". */
 export function signalText(rssi: number): string {
-  return `${LEVEL_WORD[signalLevel(rssi)]} · ${rssi} dBm`;
+  return `${LEVEL_WORD[signalLevel(rssi)]} · ${dbmText(rssi)}`;
+}
+
+/**
+ * "3 h ago" for a report older than an idle check-in, else null. An idle switch reports every
+ * 30 min; its age is said only when it is older than that.
+ */
+export function staleText(seenAt: string | null, nowMs: number): string | null {
+  const age = minutesSince(seenAt, nowMs);
+  return age !== null && age > 45 ? agoText(age) : null;
 }
 
 /**
@@ -171,13 +182,11 @@ export function wifiSignalRows(signal: WifiSignal | null, nowMs: number): WifiSi
     if (signal.drops > 0 && signal.reason !== null) drops += ` · the last: ${reasonText(signal.reason)}`;
   }
   if (level === null && drops === null) return null;
-  const age = minutesSince(signal.seenAt, nowMs);
   return {
     signal: signal.rssi !== null ? signalText(signal.rssi) : null,
     weak: level === "weak",
     drops,
-    // An idle switch reports every 30 min; say how old the report is only when it is older than that.
-    stale: age !== null && age > 45 ? agoText(age) : null,
+    stale: staleText(signal.seenAt, nowMs),
     tx: signal.txPower !== null ? dbmText(signal.txPower) : null,
     txLimit: signal.txLimit !== null ? dbmText(signal.txLimit) : null,
   };

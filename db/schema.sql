@@ -468,6 +468,18 @@ create table if not exists wifi_ap_hours (
 
 create index if not exists wifi_ap_hours_hour_idx on wifi_ap_hours (hour);
 
+-- Transmit power per hour, dBm, kept as long: the highest a switch reported in it, and the lowest
+-- battery limit (null when it reported none).
+create table if not exists wifi_tx_hours (
+  switch_id uuid not null references switches (id) on delete cascade,
+  hour timestamptz not null,
+  tx_power numeric(4, 2) not null,
+  tx_limit numeric(4, 2),
+  primary key (switch_id, hour)
+);
+
+create index if not exists wifi_tx_hours_hour_idx on wifi_tx_hours (hour);
+
 -- What the owner calls each access point of a home (a Bridge). Console only, never sent to a switch.
 create table if not exists wifi_ap_names (
   user_id uuid not null,

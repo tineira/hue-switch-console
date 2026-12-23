@@ -6,6 +6,7 @@
 
 import { sql } from "@/lib/sql";
 import { jsonError } from "@/lib/http";
+import { currentAp, type CurrentAp } from "@/lib/wifi-ap";
 import { wifiSignalOfRow, type WifiSignal } from "@/lib/wifi-signal";
 import {
   EMPTY_KEY_STATE,
@@ -140,8 +141,11 @@ export async function getWifiSwitch(userId: string, mac: string): Promise<WifiSw
   return rows[0] ? mapWifiSwitch(rows[0] as Row) : null;
 }
 
-/** Every switch of this account on this Bridge. */
-export async function listWifiSwitchesOnBridge(userId: string, bridgeid: string): Promise<WifiSwitch[]> {
+/** Every switch of this account on this Bridge, with the access point it is on. */
+export async function listWifiSwitchesOnBridge(
+  userId: string,
+  bridgeid: string,
+): Promise<(WifiSwitch & { accessPoint: CurrentAp | null })[]> {
   const rows = await sql()`
     select id, mac, label, product, firmware, bridgeid,
            wifi_pk, wifi_pk_status, wifi_pk_key_id, wifi_pk_pending, wifi_pk_pending_key_id,
@@ -149,12 +153,25 @@ export async function listWifiSwitchesOnBridge(userId: string, bridgeid: string)
            wifi_blocked_at, wifi_grandfathered, wifi_grandfather_key_id, wifi_state_version,
            net_rev, net_applied_rev, net_in_use, net_in_use_since, net_wifi_list, net_error,
            net_version, net_u_high, wifi_rssi, wifi_drops, wifi_reason, uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at,
+           wifi_ap,
+           (select n.name from wifi_ap_names n
+            where n.user_id = switches.user_id and n.bridgeid = switches.bridgeid and n.ap = switches.wifi_ap) as wifi_ap_name,
            wifi_ap_seen_at
     from switches
     where user_id = ${userId} and bridgeid = ${bridgeid}
     order by created_at
   `;
-  return rows.map((row) => mapWifiSwitch(row as Row));
+  return rows.map((raw) => {
+    const row = raw as Row;
+    const sw = mapWifiSwitch(row);
+    const accessPoint = currentAp({
+      ap: str(row.wifi_ap),
+      name: str(row.wifi_ap_name),
+      seenAt: iso(row.wifi_ap_seen_at),
+      wifiSignal: sw.wifiSignal,
+    });
+    return { ...sw, accessPoint };
+  });
 }
 
 export async function bridgeExists(userId: string, bridgeid: string): Promise<boolean> {
