@@ -891,6 +891,8 @@ export type HomeViewSwitch = {
   netInUseSince: string | null;
   /** The switch's latest Wi-Fi report; the Networks table shows it. */
   wifiSignal: WifiSignal | null;
+  /** It has reported its access points: the page offers Details, which load on their own. */
+  reportsAccessPoints: boolean;
   /** Rows without blobs: `hasSealed` says whether one is held. */
   rows: (Omit<NetRow, "sealed"> & { hasSealed: boolean })[];
 };
@@ -995,6 +997,7 @@ export function homeView(bridgeid: string, switches: HomeViewSwitch[], now: numb
         net_in_use: inUse ? { id: inUse.id, role: inUse.role, next: inUse.next, ssid: inUse.ssid } : null,
         net_in_use_since: sw.netInUseSince,
         wifi_signal: sw.wifiSignal,
+        reports_access_points: sw.reportsAccessPoints,
         networks: sortRows(
           sw.rows.filter((r) => !r.reenter).map((r) => ({ ...r, sealed: null })),
         ).map((r) => ({

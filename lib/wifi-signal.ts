@@ -152,6 +152,11 @@ function dbmText(dbm: number): string {
 
 const LEVEL_WORD: Record<SignalLevel, string> = { strong: "Strong", fair: "Fair", weak: "Weak" };
 
+/** "Strong · -58 dBm". */
+export function signalText(rssi: number): string {
+  return `${LEVEL_WORD[signalLevel(rssi)]} · ${rssi} dBm`;
+}
+
 /**
  * The Wi-Fi report rows in a switch's details on the Switches page; null when it never sent one.
  */
@@ -168,7 +173,7 @@ export function wifiSignalRows(signal: WifiSignal | null, nowMs: number): WifiSi
   if (level === null && drops === null) return null;
   const age = minutesSince(signal.seenAt, nowMs);
   return {
-    signal: level !== null ? `${LEVEL_WORD[level]} · ${signal.rssi} dBm` : null,
+    signal: signal.rssi !== null ? signalText(signal.rssi) : null,
     weak: level === "weak",
     drops,
     // An idle switch reports every 30 min; say how old the report is only when it is older than that.

@@ -38,6 +38,8 @@ export type WifiSwitch = {
   uHigh: number;
   /** The switch's latest Wi-Fi report (signal, drops, up time), or null when it never sent one. */
   wifiSignal: WifiSignal | null;
+  /** It has reported its access points (contract #124), so it has details to show. */
+  reportsAccessPoints: boolean;
 };
 
 type Row = Record<string, unknown>;
@@ -117,6 +119,7 @@ function mapWifiSwitch(row: Row): WifiSwitch {
     netVersion: Number(row.net_version) || 0,
     uHigh: Number(row.net_u_high) || 0,
     wifiSignal: wifiSignalOfRow(row),
+    reportsAccessPoints: Boolean(row.wifi_ap_seen_at),
   };
 }
 
@@ -128,7 +131,8 @@ export async function getWifiSwitch(userId: string, mac: string): Promise<WifiSw
            wifi_conflict, wifi_conflict_key_ids, wifi_conflict_at, wifi_conflict_clean_at,
            wifi_blocked_at, wifi_grandfathered, wifi_grandfather_key_id, wifi_state_version,
            net_rev, net_applied_rev, net_in_use, net_in_use_since, net_wifi_list, net_error,
-           net_version, net_u_high, wifi_rssi, wifi_drops, wifi_reason, uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at
+           net_version, net_u_high, wifi_rssi, wifi_drops, wifi_reason, uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at,
+           wifi_ap_seen_at
     from switches
     where user_id = ${userId} and mac = ${mac}
     limit 1
@@ -144,7 +148,8 @@ export async function listWifiSwitchesOnBridge(userId: string, bridgeid: string)
            wifi_conflict, wifi_conflict_key_ids, wifi_conflict_at, wifi_conflict_clean_at,
            wifi_blocked_at, wifi_grandfathered, wifi_grandfather_key_id, wifi_state_version,
            net_rev, net_applied_rev, net_in_use, net_in_use_since, net_wifi_list, net_error,
-           net_version, net_u_high, wifi_rssi, wifi_drops, wifi_reason, uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at
+           net_version, net_u_high, wifi_rssi, wifi_drops, wifi_reason, uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at,
+           wifi_ap_seen_at
     from switches
     where user_id = ${userId} and bridgeid = ${bridgeid}
     order by created_at

@@ -18,7 +18,9 @@ const world = vi.hoisted(() => ({
   bridgeOwned: true,
   remove: { outcome: "removed", keyRevoked: false } as { outcome: string; keyRevoked: boolean },
   pollThrows: false,
+  apThrows: false,
   calls: {
+    ap: [] as unknown[],
     merge: [] as unknown[],
     listError: [] as string[],
     poll: [] as Record<string, unknown>[],
@@ -103,6 +105,13 @@ vi.mock("@/lib/wifi-flow", () => ({
   },
 }));
 
+vi.mock("@/lib/wifi-ap-db", () => ({
+  recordApReport: async (_id: string, report: unknown) => {
+    world.calls.ap.push(report);
+    if (world.apThrows) throw Object.assign(new Error("down"), { code: "57014" });
+  },
+}));
+
 import { POST as register } from "@/app/api/device/register/route";
 import { GET as poll } from "@/app/api/device/config/route";
 import { DELETE as removeOne } from "@/app/api/switches/[mac]/route";
@@ -118,7 +127,8 @@ beforeEach(() => {
   world.bridgeOwned = true;
   world.remove = { outcome: "removed", keyRevoked: false };
   world.pollThrows = false;
-  world.calls = { merge: [], listError: [], poll: [], homeView: 0, logged: 0, keyIds: [] };
+  world.apThrows = false;
+  world.calls = { ap: [], merge: [], listError: [], poll: [], homeView: 0, logged: 0, keyIds: [] };
 });
 
 function registerBody(extra: Record<string, unknown> = {}) {
@@ -190,6 +200,34 @@ describe("poll: the Wi-Fi part never fails the poll", () => {
     expect([200, 204]).toContain(res.status);
     if (res.status === 200) expect(((await res.json()) as Record<string, unknown>).networks).toBeUndefined();
     expect(world.calls.poll).toHaveLength(1);
+    expect(world.calls.logged).toBe(1);
+  });
+});
+
+describe("poll: access points (contract #124)", () => {
+  const good = "&boot=0123abcd&ap=a1b2c3&aps=a1b2c3.100.6500&no_wifi=7";
+
+  it("stores the report and changes nothing in the answer", async () => {
+    const plain = await poll(pollReq(""));
+    expect(world.calls.ap).toHaveLength(0);
+    const res = await poll(pollReq(good));
+    expect(world.calls.ap).toEqual([
+      { boot: "0123abcd", ap: "a1b2c3", aps: { aps: { a1b2c3: { seconds: 100, signalSum: 6500 } }, other: { seconds: 0, signalSum: 0 } }, noWifi: 7 },
+    ]);
+    expect([res.status, await res.text()]).toEqual([plain.status, await plain.text()]);
+  });
+
+  it("a malformed report is ignored, never a 400", async () => {
+    const res = await poll(pollReq("&boot=XYZ&ap=full:bssid&aps=1,2,3&no_wifi=-4"));
+    expect([200, 204]).toContain(res.status);
+    expect(world.calls.ap).toHaveLength(0);
+  });
+
+  it("a failure to store it never fails the poll", async () => {
+    world.apThrows = true;
+    const res = await poll(pollReq(good));
+    expect([200, 204]).toContain(res.status);
+    expect(res.headers.get("X-Poll-Sec")).toBeTruthy();
     expect(world.calls.logged).toBe(1);
   });
 });

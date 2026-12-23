@@ -443,6 +443,42 @@ alter table switches add column if not exists wifi_tx_power numeric(4, 2);
 alter table switches add column if not exists wifi_tx_limit numeric(4, 2);
 alter table switches add column if not exists wifi_seen_at timestamptz;
 
+-- Time on each Wi-Fi access point (docs/device-api.md, "Access points"; contract #124). The access
+-- point the switch was on at its last such report, the running totals it sent ({ aps, other,
+-- noWifi }) with the start they count from, and up to when its time has been counted.
+-- wifi_ap_version guards every read-modify-write.
+alter table switches add column if not exists wifi_ap text;
+alter table switches add column if not exists wifi_ap_seen_at timestamptz;
+alter table switches add column if not exists wifi_ap_boot text;
+alter table switches add column if not exists wifi_ap_totals jsonb;
+alter table switches add column if not exists wifi_ap_counted_at timestamptz;
+alter table switches add column if not exists wifi_ap_version integer not null default 0;
+
+-- Hourly history, kept 30 days (lib/wifi-ap-db.ts deletes older hours as switches report). `ap` is
+-- the end of the access point's BSSID, 'other' (ones the switch no longer keeps apart) or 'none'
+-- (no Wi-Fi). signal_sum: the signal's absolute dBm added up over the seconds.
+create table if not exists wifi_ap_hours (
+  switch_id uuid not null references switches (id) on delete cascade,
+  hour timestamptz not null,
+  ap text not null check (ap ~ '^[0-9a-f]{6}$' or ap in ('other', 'none')),
+  seconds integer not null check (seconds >= 0),
+  signal_sum bigint not null check (signal_sum >= 0),
+  primary key (switch_id, hour, ap)
+);
+
+create index if not exists wifi_ap_hours_hour_idx on wifi_ap_hours (hour);
+
+-- What the owner calls each access point of a home (a Bridge). Console only, never sent to a switch.
+create table if not exists wifi_ap_names (
+  user_id uuid not null,
+  bridgeid text not null,
+  ap text not null check (ap ~ '^[0-9a-f]{6}$'),
+  name text not null check (char_length(name) between 1 and 40),
+  named_at timestamptz not null default now(),
+  primary key (user_id, bridgeid, ap),
+  foreign key (user_id, bridgeid) references bridges (user_id, bridgeid) on delete cascade
+);
+
 -- Trust on first use, only for switches registered before this feature: set once, on the rows
 -- that exist when the column is first added, with the device key each row had then. The block
 -- runs on every schema apply but changes nothing once the column exists; the lock serialises

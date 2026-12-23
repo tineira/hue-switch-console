@@ -198,7 +198,7 @@ from `channels`.
 
 ---
 
-## `GET /api/device/config?mac={mac}&rev={rev}&firmware={version}&ota_error={code}&net={rev}&wifi={id}&net_error={error}&rssi={dbm}&wifi_drops={n}&wifi_reason={code}&uptime={min}&tx_power={dbm}&tx_limit={dbm}`
+## `GET /api/device/config?mac={mac}&rev={rev}&firmware={version}&ota_error={code}&net={rev}&wifi={id}&net_error={error}&rssi={dbm}&wifi_drops={n}&wifi_reason={code}&uptime={min}&tx_power={dbm}&tx_limit={dbm}&boot={hex}&ap={id}&aps={list}&no_wifi={sec}`
 
 Poll recipes. Does **not** return topology. Compare `rev` to NVS: if remote
 `rev` is greater, **replace** the whole local set (channels, pages, recipes).
@@ -264,8 +264,71 @@ A missing or malformed value is ignored, never a `400`. A poll that carries a
 valid `rssi`, `wifi_drops` or `uptime` is a report: the console stores its six
 values (a missing or malformed one as none) and the time, replacing the last
 report. A poll with none of the three keeps the stored report. `wifi_reason`
-alone is not a report. The console keeps no history; the Switches page shows
-the last report in the switch's ⓘ details, and nothing for a switch that never sent one.
+alone is not a report. The console keeps only the last one of these; the Switches page shows
+it in the switch's ⓘ details, and nothing for a switch that never sent one.
+
+#### Access points
+
+`boot`, `ap`, `aps` and `no_wifi` tell the console which access point the
+switch is on and how long it spent on each (contract #124). Firmware that has
+them sends them on every poll, with the Wi‑Fi report. They change nothing in
+the response.
+
+| Parameter | Value | Meaning |
+| --- | --- | --- |
+| `boot` | 8 lowercase hex characters | Random number chosen at each start. The totals below count from that start; a new value means they began again |
+| `ap` | 6 lowercase hex characters | The access point the switch is on now: the last three bytes of its BSSID. Omitted while not joined |
+| `aps` | up to 6 items `<ap>.<seconds>.<sum>`, separated by commas | Per access point since the start: whole seconds joined to it, and the sum over those seconds of the signal's absolute value in dBm (average signal = -sum / seconds). Left out until some access point has one whole second |
+| `no_wifi` | integer seconds ≥ 0 | Every other second since the start: the switch was not joined, the first join included |
+
+- **Joined means having an IP address.** Every second since the start is either
+  on an access point or in `no_wifi`, so the totals add up to the up time.
+  Erasing the switch over USB (`HUECLR`) also changes `boot` and starts the
+  totals from zero, without a restart: they can then add up to less than
+  `uptime`. The console never compares the two.
+  `boot` and `no_wifi` without `aps` is a valid report. The first few seconds
+  after a join may wait for the first signal reading before they are counted.
+- **Known limit: a long outage is not reported.** A switch restarts itself
+  after 60 minutes without a network, once per outage, and the `no_wifi` it had
+  not reported is lost with the old start. The time without Wi‑Fi that the
+  console shows is what the switch reported, and can be less than the real one.
+- **Never the full BSSID.** Public databases map full BSSIDs to places. Three
+  bytes tell the access points of one home apart.
+- **More than six access points in one start:** the switch keeps the current
+  one and the five with the most time. It **moves** the whole seconds and sum
+  of the one it lets go to a total sent as the item `other.<seconds>.<sum>` (a
+  seventh item, only when it has any), and removes its own item. If the switch
+  joins that access point again, its item starts again from zero; its earlier
+  time stays in `other`. The sum of every item's seconds plus `no_wifi`
+  therefore never goes down within one start.
+- **Validation.** `aps` and `no_wifi` count only together with a valid `boot`.
+  A malformed value is ignored as a whole, never a `400`: a wrong or repeated
+  item makes the whole `aps` malformed, and so does a `sum` above
+  `seconds` × 127, which valid firmware never sends. A `sum` can pass 2^32 on
+  a switch that runs for a year: keep it in 64 bits.
+
+The values are running totals, so a lost poll loses nothing and a repeated one
+adds nothing. What the console counts from a report:
+
+- Same `boot`: the totals minus the last ones. Another `boot`: the whole totals.
+- When an access point's item is gone or lower, the seconds it had were counted
+  already, so they come off what `other` grew by.
+- Lower totals under the same `boot` add nothing. Within 2 minutes of the last
+  report they are an older request that came late and are ignored; later, they
+  become the new base.
+- A switch never adds more time than passed since its time was last counted
+  (with 2 minutes of room for network delay, not renewed per report). More than
+  that is scaled down, keeping the shares. A switch's first report adds a day
+  at most.
+- One hour of one switch keeps at most 16 access points apart; the time on
+  others goes to `other`.
+- A failure to store any of this never fails the poll.
+
+The console keeps the seconds and the signal sum per switch, hour and access
+point for 30 days. Time is counted in the hour in which it is reported. The
+history is deleted with the switch, and cleared when the switch registers on
+another Bridge. The Wi‑Fi networks page shows it under **Details**; a switch
+that never sent these has no **Details**.
 
 ### Response `204`
 
@@ -1037,6 +1100,8 @@ changes something, a write must come from the console's own pages
 | `DELETE` | `/api/bridges/{bridgeid}/networks/{role}/next` | Cancel the prepared change. `409 change_in_use` once any switch reported `wifi` on it; `409 no_change` |
 | `POST` | `/api/bridges/{bridgeid}/networks/{role}/finish` | Promote now → `{ promoted: [mac…], not_moved: [mac…] }`. `409 no_change` |
 | `DELETE` | `/api/bridges/{bridgeid}/networks/{role}` | Remove the `secondary` or `backup` (and its change, if any) from every switch. `409 primary_required`; `409 network_in_use` (with `switches`: macs on it now) |
+| `PUT` | `/api/bridges/{bridgeid}/networks/access-points/{ap}` | `{ "name": "Living room" }`: names an access point (6 lowercase hex characters) for every switch of the home → `{ ap, name }`. Trimmed, at most 40 characters (`400 validation_error`); empty or `null` clears it. `404 not_found` for an access point that no switch of the account on that Bridge reported. Never sent to a switch; deleted with the Bridge, or once it is over 30 days old and no switch of the home has that access point in its history or as its current one |
+| `GET` | `/api/switches/{mac}/access-points` | The access point the switch is on and its time on each one (below). The Wi‑Fi networks page reads it when **Details** opens, and again when the switch has a newer report |
 | `PUT` | `/api/switches/{mac}/wifi-key` | `{ "wifi_pk": "<43 chars>", "link"?: true }`, from Setup after `HUEPUB`: pin the board's key → `{ status: "confirmed" }`. Works without a switch row. Ends a conflict; ends a Block only with `"link": true` (Setup's Link to console sends it). `400` for a malformed or low-order key. Recorded in the audit log in the same transaction |
 | `POST` | `/api/switches/{mac}/wifi-key/dismiss` | Clear a firmware-version or missing-`net` conflict on a `confirmed` key. `409 not_dismissable` otherwise |
 | `POST` | `/api/switches/{mac}/block` | Block the switch → `{ blocked: true, revoked_key_ids: […], switches: [{ mac, label }…] }`: the response names every switch on the revoked keys. `409 nothing_to_block` when no device key is recorded (no conflict and no pending key) |
@@ -1080,6 +1145,7 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
       "net_in_use": { "id": "u1", "role": "primary", "next": false, "ssid": "Casa" },
       "net_in_use_since": "2026-12-08T14:02:00Z",
       "wifi_signal": { "rssi": -76, "drops": 2, "reason": 200, "uptimeMin": 300, "txPower": null, "txLimit": null, "seenAt": "2026-12-23T08:30:00.000Z" },
+      "reports_access_points": true,
       "networks": [{ "id": "u1", "role": "primary", "next": false, "ssid": "Casa", "delivered": true }],
       "reenter": []
     }
@@ -1112,6 +1178,8 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
   console got it. It is `null` for a switch that never sent one. The Networks
   page shows it as the **Signal** and **Wi‑Fi drops** columns, with the
   transmit power and any battery limit under the signal.
+- `reports_access_points` is `true` once the switch sent any of `ap`, `aps` or
+  `no_wifi` (§ `GET /api/device/config`, "Access points").
 - `reenter` lists items marked "re-enter the password" (`{ id, role, next, ssid }`):
   dropped after a `net_error`, or voided by a pin of a new key.
 - A role's newest console item counts its "re-enter" rows too (a newer item
@@ -1122,7 +1190,38 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
 - No response carries `sealed`: only the poll to its own switch does.
 - Every write in the table answers the same body as `GET` (after the change),
   plus `skipped` (macs that got no blob) for create, replace and `seals`,
-  `in_use` for `seals`, and `promoted` / `not_moved` for finish.
+  `in_use` for `seals`, and `promoted` / `not_moved` for finish. Naming an
+  access point answers only its name.
+
+`GET /api/switches/{mac}/access-points` answers:
+
+```json
+{
+  "mac": "aabbccddeeff",
+  "bridgeid": "001788FFFE123456",
+  "now": { "ap": "a1b2c3", "name": "Living room", "signal": -58, "seen_at": "2026-12-23T08:30:00.000Z" },
+  "periods": [
+    {
+      "id": "24h",
+      "seconds": 84000,
+      "since": null,
+      "access_points": [
+        { "ap": "a1b2c3", "name": "Living room", "seconds": 60000, "signal": -58 },
+        { "ap": "0d0e0f", "name": null, "seconds": 23700, "signal": -80 }
+      ],
+      "no_wifi_seconds": 300
+    }
+  ]
+}
+```
+
+- `now` is `null` when the last report had no `ap`. `signal` is the `rssi` of
+  the same poll, or `null`.
+- `periods` holds `24h`, `7d` and `30d`, only those with data. `seconds` is all
+  the time the switch reported in the period, so time without power, and an
+  outage lost in a restart, are not in it. `since` is the first hour with data when that is more than 2 hours after
+  the period's start, else `null`. `signal` is the average, in dBm. An `ap` of
+  `"other"` is the time on access points the switch no longer keeps apart.
 
 ---
 

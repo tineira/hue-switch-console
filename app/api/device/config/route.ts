@@ -37,6 +37,8 @@ import {
   withSnapshotNames,
 } from "@/lib/simple-channels";
 import { normalizeMac } from "@/lib/tokens";
+import { parseApReport } from "@/lib/wifi-ap";
+import { recordApReport } from "@/lib/wifi-ap-db";
 import { firmwareSupportsWifi, parseNetError, parseNetParam, parseWifiParam } from "@/lib/wifi";
 import { getWifiSwitch, logWifiError, wifiDatabaseError } from "@/lib/wifi-db";
 import { parseWifiReport } from "@/lib/wifi-signal";
@@ -80,6 +82,8 @@ export async function GET(req: Request) {
   const netError = parseNetError(url.searchParams.get("net_error"));
   // Optional: signal, drops, last drop reason and up time (docs/device-api.md, "Wi-Fi report").
   const wifiReport = parseWifiReport(url.searchParams);
+  // Optional: the time on each access point (docs/device-api.md, "Access points").
+  const apReport = parseApReport(url.searchParams);
 
   try {
     const stored = await getSwitchByMac(device.userId, mac);
@@ -205,6 +209,16 @@ export async function GET(req: Request) {
       otaWithdrawn: wifiLoss && Boolean(sw.ota_offered_at),
       wifiReport,
     });
+
+    // History for the owner to look at: whatever goes wrong here, the poll is answered. The
+    // switch sends running totals, so the next report brings what this one could not store.
+    if (apReport) {
+      try {
+        await recordApReport(sw.id, apReport, Date.now());
+      } catch (err) {
+        logWifiError(err);
+      }
+    }
 
     // Home Wi-Fi: nothing at all for a switch without a key that does not send `net`
     // (older firmware: no `networks`, and no extra writes).

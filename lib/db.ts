@@ -433,6 +433,11 @@ export async function upsertSwitch(row: {
     await sql()`delete from pages where switch_id = ${existing.id}`;
     await sql()`delete from simple_channels where switch_id = ${existing.id}`;
   }
+  if (existing && bridgeChanged) {
+    // Another home has other access points. The running totals stay on the row, so the time
+    // already counted in the old home is not counted again in the new one.
+    await sql()`delete from wifi_ap_hours where switch_id = ${existing.id}`;
+  }
   const label = existing?.label ?? row.label ?? null;
   const firmware = row.firmware ?? existing?.firmware ?? null;
   const bridgeIp = row.bridgeIp ?? existing?.bridge_ip ?? null;
@@ -478,7 +483,9 @@ export async function upsertSwitch(row: {
       product = excluded.product,
       page_swipe_axis = excluded.page_swipe_axis,
       page_seq = excluded.page_seq,
-      screen_timeout_sec = excluded.screen_timeout_sec
+      screen_timeout_sec = excluded.screen_timeout_sec,
+      wifi_ap = case when switches.bridgeid = excluded.bridgeid then switches.wifi_ap end,
+      wifi_ap_seen_at = case when switches.bridgeid = excluded.bridgeid then switches.wifi_ap_seen_at end
     returning id, user_id, mac, label, firmware, bridgeid, bridge_ip, channels,
               api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
               screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,

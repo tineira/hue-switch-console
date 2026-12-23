@@ -6,6 +6,7 @@
 // lib/wifi.ts uses node:crypto, so this browser code must not import its values.
 
 import type { ConflictKind, RoleView, WifiItem, WifiRole, homeView } from "@/lib/wifi";
+import type { ApDetails } from "@/lib/wifi-ap";
 import { SealError, sealPassword } from "@/lib/wifi-seal";
 
 export type { KeyStatus, WifiRole } from "@/lib/wifi";
@@ -144,6 +145,16 @@ export function blockSwitch(mac: string) {
 
 export function dismissKeyAlert(mac: string) {
   return call<Record<string, unknown>>("POST", switchPath(mac, "/wifi-key/dismiss"));
+}
+
+/** The access points a switch is and was on. Loaded when its Details open, not with the page. */
+export function getAccessPoints(mac: string) {
+  return call<ApDetails>("GET", switchPath(mac, "/access-points"));
+}
+
+/** Names an access point for the whole home; an empty name clears it. */
+export function nameAccessPoint(bridgeid: string, ap: string, name: string) {
+  return call<{ ap: string; name: string | null }>("PUT", bridgePath(bridgeid, `/access-points/${encodeURIComponent(ap)}`), { name });
 }
 
 /** A switch that gets a sealed copy: it has a key the API vouches for. */

@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { AccessPoints } from "@/app/switches/networks/[bridgeid]/access-points";
 import { ChangeProgress } from "@/app/switches/networks/[bridgeid]/change-progress";
 import { BackupBanner } from "@/app/switches/wifi-panel";
 import { wifiSignalCompact, type SignalLevel, type WifiSignalCompact } from "@/lib/wifi-signal";
@@ -60,6 +61,8 @@ type PanelRequest =
   | { kind: "missing"; id: string; role: WifiRole; ssid: string }
   | { kind: "progress"; role: WifiRole }
   | { kind: "remove"; role: WifiRole }
+  /** A switch's access points (Details in the Switches table). */
+  | { kind: "details"; mac: string }
   | null;
 
 /**
@@ -83,6 +86,8 @@ type Panel =
   | { kind: "missing"; id: string; role: WifiRole; ssid: string; frozen: FrozenTarget[] }
   | { kind: "progress"; role: WifiRole }
   | { kind: "remove"; role: WifiRole }
+  /** A switch's access points (Details in the Switches table). */
+  | { kind: "details"; mac: string }
   | null;
 
 /** A send form's panel. */
@@ -127,6 +132,7 @@ export function HomeWifi({
   // so a slow poll never paints over the result of a change.
   const loadSeq = useRef(0);
   const alive = useRef(true);
+  const tableRef = useRef<HTMLElement>(null);
   // Fast polling (`sync`, a write) only once a switch on this Bridge can use home networks:
   // for a home of old firmware, opening the page only reads.
   const fastPoll = useRef(false);
@@ -209,6 +215,12 @@ export function HomeWifi({
     setError(null);
     setNotice(null);
     setPanel(request && home ? freeze(request, home) : (request as Panel));
+  }
+
+  /** Closes a switch's Details and goes back to the button that opened them. */
+  function closeDetails(mac: string) {
+    open(null);
+    tableRef.current?.querySelector<HTMLButtonElement>(`[data-details="${mac}"]`)?.focus();
   }
 
   /** A send form's targets as they are now, fixed for as long as it stays open. */
@@ -585,8 +597,12 @@ export function HomeWifi({
     );
   }
 
+  const detailsOf = panel?.kind === "details" ? home.switches.find((sw) => sw.mac === panel.mac) : undefined;
+
   let body: ReactNode;
-  if (panel?.kind === "form") {
+  if (detailsOf) {
+    body = <AccessPoints key={detailsOf.mac} item={detailsOf} nowMs={nowMs} opened={panel} onBack={() => closeDetails(detailsOf.mac)} />;
+  } else if (panel?.kind === "form") {
     const target = panel;
     const { form } = target;
     const live = liveTargets(target);
@@ -775,7 +791,17 @@ export function HomeWifi({
         </p>
       ) : null}
       {body}
-      {total === 0 ? null : <SwitchesTable home={home} latest={latest} nowMs={nowMs} />}
+      {total === 0 ? null : (
+        <SwitchesTable
+          ref={tableRef}
+          home={home}
+          latest={latest}
+          nowMs={nowMs}
+          // Leaving a send form clears the password typed in it, so Details waits until it closes.
+          locked={panel !== null && "frozen" in panel}
+          onDetails={(mac) => open({ kind: "details", mac })}
+        />
+      )}
     </div>
   );
 }
@@ -1148,20 +1174,27 @@ function NotSentList({
 }
 
 function SwitchesTable({
+  ref,
   home,
   latest,
   nowMs,
+  locked,
+  onDetails,
 }: {
+  ref: Ref<HTMLElement>;
   home: HomeNetworks;
   latest: { round: string; simple: string };
   nowMs: number;
+  /** A send form is open. */
+  locked: boolean;
+  onDetails: (mac: string) => void;
 }) {
   const nexts = ROLES.map((role) => home.roles[role].next).filter((next): next is RoleNext => next !== null);
   // Signal and drops come from firmware that reports them; the columns show once one switch does.
   const reports = new Map(home.switches.map((item) => [item.mac, wifiSignalCompact(item.wifi_signal, nowMs)]));
   const showReport = [...reports.values()].some((rows) => rows !== null);
   return (
-    <section aria-label="Switches on this Bridge" className="overflow-hidden rounded-xl border border-line bg-cream">
+    <section ref={ref} aria-label="Switches on this Bridge" className="overflow-hidden rounded-xl border border-line bg-cream">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-line px-4 py-3">
         <h2 className="text-base font-medium">Switches</h2>
         <span className="text-sm text-muted">What each switch has and which network it is on now</span>
@@ -1190,6 +1223,19 @@ function SwitchesTable({
                     {switchName(item)}
                   </Link>{" "}
                   <span className="text-xs text-muted">{productName(item.product)}</span>
+                  {item.reports_access_points ? (
+                    <button
+                      type="button"
+                      data-details={item.mac}
+                      disabled={locked}
+                      title={locked ? "Close the form above first" : undefined}
+                      aria-label={`Details of ${switchName(item)}: its access points`}
+                      className="ml-2 min-h-6 rounded-md border border-line px-2 py-0.5 text-xs text-muted hover:border-filament/50 hover:text-filament disabled:opacity-50"
+                      onClick={() => onDetails(item.mac)}
+                    >
+                      Details
+                    </button>
+                  ) : null}
                 </td>
                 <td className="whitespace-nowrap px-3 py-2">
                   <OnNowChip item={item} />

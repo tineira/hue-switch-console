@@ -494,6 +494,7 @@ export async function loadHomeView(userId: string, bridgeid: string, now: number
       netInUse: sw.netInUse,
       netInUseSince: sw.netInUseSince,
       wifiSignal: sw.wifiSignal,
+      reportsAccessPoints: sw.reportsAccessPoints,
       rows: (rows.get(sw.switchId) ?? []).map((row) => ({
         id: row.id,
         role: row.role,
