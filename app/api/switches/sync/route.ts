@@ -41,6 +41,7 @@ export async function POST() {
         restart_requested_at: item.restart_requested_at,
         restarted_at: item.restarted_at,
         wifi_signal: item.wifi_signal,
+        battery: item.battery,
       })),
     });
   } catch (err) {

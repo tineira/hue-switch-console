@@ -198,4 +198,6 @@ export type SwitchPublic = {
   restarted_at: string | null;
   /** The switch's last Wi-Fi report (docs/device-api.md, "Wi-Fi report"); null when it never sent one. */
   wifi_signal: WifiSignal | null;
+  /** Battery level in percent at the last check-in (contract #126); null when it sent none. */
+  battery: number | null;
 };

@@ -10,6 +10,10 @@ What changed in the console, the Round switch, and the Simple switch. Newest fir
 
 The console has no version number. Each heading is the day the change went live.
 
+### 2026-12-24
+
+- **See which Round needs a charge.** On **Switches**, the inner circle of a Round's icon is now its battery: a pie filled to the level of its last check-in, which empties clockwise from the top. It turns to the warning color at 20% or less, when the tab also shows the percentage, and to the error color at 10% or less. The switch's ⓘ details have a **Battery** row, and a Round that went offline with a low battery says so. A Round connected to a computer reports no level, and on a phone charger the level can read too high, because the switch can't see that it is charging. It needs Round firmware 0.21.0, which is not out yet: until a Round has it, its icon stays as it was.
+
 ### 2026-12-23
 
 - **Restart a switch from the console.** A switch's ⓘ details on **Switches** have a **Restart** link. The switch restarts at its next check-in, once, and keeps its settings, Wi-Fi and Hue pairing; until then the page says when that is and lets you cancel, and afterwards it says **Restarted**. It needs Round firmware 0.20.0 or Simple firmware 0.12.0, which are not out yet: until a switch has it, the link doesn't show. A switch that is frozen or has no Wi-Fi can't be restarted this way.

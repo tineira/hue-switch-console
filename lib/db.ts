@@ -1,3 +1,4 @@
+import { batteryOfRow } from "@/lib/battery";
 import {
   computeDim,
   decideSwitchProduct,
@@ -88,6 +89,8 @@ export type SwitchRow = {
   recipe_shape: RecipeShape;
   /** The last Wi-Fi report (lib/wifi-signal.ts); null when the switch never sent one. */
   wifi_signal: WifiSignal | null;
+  /** Battery level of the last poll (lib/battery.ts); null when it sent none. */
+  battery: number | null;
 };
 
 export type BridgeRow = {
@@ -183,6 +186,7 @@ function mapSwitch(row: Record<string, unknown>): SwitchRow {
     restarted_at: row.restarted_at ? String(row.restarted_at) : null,
     recipe_shape: row.recipe_shape === "new" ? "new" : "old",
     wifi_signal: wifiSignalOfRow(row),
+    battery: batteryOfRow(row.battery_pct),
   };
 }
 
@@ -244,6 +248,7 @@ export function toSwitchPublic(row: SwitchRow): SwitchPublic {
     restart_requested_at: row.restart_requested_at,
     restarted_at: row.restarted_at,
     wifi_signal: row.wifi_signal,
+    battery: row.battery,
   };
 }
 
@@ -398,7 +403,7 @@ export async function getSwitchByMac(userId: string, mac: string) {
            screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
            editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
            ota_error_version, boot, restart_requested_at, restarted_at, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
-           uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at
+           uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at, battery_pct
     from switches
     where user_id = ${userId} and mac = ${mac}
     limit 1
@@ -414,7 +419,7 @@ export async function listSwitches(userId: string) {
            screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
            editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
            ota_error_version, boot, restart_requested_at, restarted_at, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
-           uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at
+           uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at, battery_pct
     from switches
     where user_id = ${userId}
     order by last_seen_at desc nulls last
@@ -503,7 +508,7 @@ export async function upsertSwitch(row: {
               screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
               editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
               ota_error_version, boot, restart_requested_at, restarted_at, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
-           uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at
+           uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at, battery_pct
   `;
   const sw = mapSwitch(rows[0] as Record<string, unknown>);
   if (sw.product === "round") {
@@ -527,7 +532,7 @@ export async function updateSwitchLabel(
               screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
               editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
               ota_error_version, boot, restart_requested_at, restarted_at, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
-           uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at
+           uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at, battery_pct
   `;
   if (!rows[0]) return null;
   return mapSwitch(rows[0] as Record<string, unknown>);
@@ -575,6 +580,8 @@ export async function recordConfigPoll(input: {
   otaWithdrawn?: boolean;
   /** The poll's Wi-Fi report; null keeps the stored one (a switch on older firmware sends none). */
   wifiReport?: WifiReport | null;
+  /** The poll's `battery`. Each poll replaces the stored level: without one it is cleared. */
+  battery?: number | null;
   /** The poll's `boot`; null keeps the stored one and settles nothing. */
   boot?: string | null;
   /** The switch's firmware does not take `restart`: an open request is dropped. */
@@ -636,7 +643,8 @@ export async function recordConfigPoll(input: {
         uptime_min = case when ${report !== null} then ${report?.uptimeMin ?? null}::integer else uptime_min end,
         wifi_tx_power = case when ${report !== null} then ${report?.txPower ?? null}::numeric else wifi_tx_power end,
         wifi_tx_limit = case when ${report !== null} then ${report?.txLimit ?? null}::numeric else wifi_tx_limit end,
-        wifi_seen_at = case when ${report !== null} then now() else wifi_seen_at end
+        wifi_seen_at = case when ${report !== null} then now() else wifi_seen_at end,
+        battery_pct = ${input.battery ?? null}::integer
     where id = ${input.id}
     returning restart_boot
   `;

@@ -448,6 +448,8 @@ alter table switches add column if not exists uptime_min integer;
 alter table switches add column if not exists wifi_tx_power numeric(4, 2);
 alter table switches add column if not exists wifi_tx_limit numeric(4, 2);
 alter table switches add column if not exists wifi_seen_at timestamptz;
+-- Battery level, percent, of the last poll (contract #126; Round 0.21.0). Null when it sent none.
+alter table switches add column if not exists battery_pct integer;
 
 -- Time on each Wi-Fi access point (docs/device-api.md, "Access points"; contract #124). The access
 -- point the switch was on at its last such report, the running totals it sent ({ aps, other,

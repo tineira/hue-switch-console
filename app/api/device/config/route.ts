@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { parseBattery } from "@/lib/battery";
 import { parseReportedRev, pollSecFor } from "@/lib/config-sync";
 import {
   bumpSwitchRevPast,
@@ -85,6 +86,8 @@ export async function GET(req: Request) {
   const wifiReport = parseWifiReport(url.searchParams);
   // Optional: the time on each access point (docs/device-api.md, "Access points").
   const apReport = parseApReport(url.searchParams);
+  // Optional: the battery level (docs/device-api.md, "Battery"). None clears the stored one.
+  const battery = parseBattery(url.searchParams);
 
   try {
     const stored = await getSwitchByMac(device.userId, mac);
@@ -209,6 +212,7 @@ export async function GET(req: Request) {
       // A guarded offer is withdrawn, not left armed (it would show "Updating to …" for good).
       otaWithdrawn: wifiLoss && Boolean(sw.ota_offered_at),
       wifiReport,
+      battery,
       boot: parseBoot(url.searchParams),
       restartUnsupported: !restartFirmware(sw),
     });

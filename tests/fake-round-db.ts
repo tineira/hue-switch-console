@@ -122,10 +122,19 @@ export class FakeRoundDb {
         sw.firmware = (param(/ firmware = coalesce\(\$(\d+)::text, firmware\)/) as string | null) ?? sw.firmware;
         sw.applied_rev = param(/applied_rev = coalesce\(\$(\d+)::integer/) ?? sw.applied_rev;
         sw.served_rev = param(/served_rev = \$(\d+)/);
+        sw.battery_pct = param(/ battery_pct = \$(\d+)::integer/) ?? null;
       }
       return hit;
     }
     if (/^update switches set editing_until = /.test(text)) return [];
+    // The Switches page's list: only the columns it names, so a forgotten one is missing here too.
+    const list = /^select (.+) from switches where user_id = \$1 order by last_seen_at desc nulls last$/.exec(text);
+    if (list) {
+      const columns = list[1].split(", ");
+      return this.switches
+        .filter((row) => row.user_id === values[0])
+        .map((row) => Object.fromEntries(columns.map((column) => [column, row[column]])));
+    }
     if (text === "update switches set restart_requested_at = null, restart_boot = null where user_id = $1 and id = $2") {
       for (const sw of byId(values[1])) Object.assign(sw, { restart_requested_at: null, restart_boot: null });
       return [];

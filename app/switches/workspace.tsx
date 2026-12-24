@@ -5,6 +5,7 @@ import {
   type RoundDraft,
 } from "@/app/switches/round-pages-editor";
 import { SimpleChannelsEditor } from "@/app/switches/simple-channels-editor";
+import { batteryOfflineText } from "@/lib/battery";
 import { formatMac, setupHref } from "@/lib/mac";
 import {
   DEFAULT_SCREEN_TIMEOUT_SEC,
@@ -35,8 +36,10 @@ import { SYNC_REFRESH_MS } from "@/lib/config-sync";
 import { formatWhen, nextCheckIn } from "@/lib/check-in";
 import { replyOrder } from "@/lib/reply-order";
 import { removeErrorText } from "@/lib/remove-text";
+import { BatteryPercent, BatteryRow } from "@/app/switches/battery-row";
 import { CheckInRows, OnlineDot } from "@/app/switches/check-in-row";
 import { OtaLine } from "@/app/switches/ota-line";
+import { ProductIcon } from "@/app/switches/product-icon";
 import { RestartConfirm, RestartLine } from "@/app/switches/restart-line";
 import { WifiSignalRows } from "@/app/switches/wifi-signal-rows";
 import type { BridgeSwitch, LoadedBridge } from "@/lib/bridge-switches";
@@ -100,6 +103,7 @@ type SyncInfo = Pick<
   | "restart_requested_at"
   | "restarted_at"
   | "wifi_signal"
+  | "battery"
 >;
 
 function syncOf(item: SyncInfo): SyncInfo {
@@ -120,6 +124,7 @@ function syncOf(item: SyncInfo): SyncInfo {
     restart_requested_at: item.restart_requested_at,
     restarted_at: item.restarted_at,
     wifi_signal: item.wifi_signal ?? null,
+    battery: item.battery ?? null,
   };
 }
 
@@ -897,6 +902,11 @@ export function SwitchesWorkspace({
     return wifiHomes[item.bridgeid ?? ""]?.switches.find((sw) => sw.mac === item.mac);
   }
 
+  // Only a Round has a battery.
+  function batteryFor(item: WorkspaceSwitch): number | null {
+    return isRoundItem(item) ? syncFor(item).battery : null;
+  }
+
   function boardName(item: WorkspaceSwitch): string {
     return (names[item.mac] || "").trim() || formatMac(item.mac);
   }
@@ -934,7 +944,7 @@ export function SwitchesWorkspace({
             : "border-line bg-cream hover:border-filament/40"
         }`}
       >
-        <ProductIcon round={isRoundItem(item)} />
+        <ProductIcon round={isRoundItem(item)} battery={batteryFor(item)} />
         <span className="truncate text-sm font-medium">{boardName(item)}</span>
         {itemDirty(item) ? (
           <span
@@ -943,6 +953,7 @@ export function SwitchesWorkspace({
             title="Unsaved changes"
           />
         ) : null}
+        <BatteryPercent level={batteryFor(item)} />
         {state ? <span className={`shrink-0 text-xs ${state.tone}`}>{state.text}</span> : null}
         {(() => {
           const badge = wifiBadge(wifiFor(item));
@@ -1144,7 +1155,7 @@ export function SwitchesWorkspace({
           <header className="flex flex-col gap-3 px-5 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="flex min-w-0 items-center gap-2 text-base font-medium">
-                <ProductIcon round={round} />
+                <ProductIcon round={round} battery={batteryFor(selected)} />
                 <span className="truncate">{boardName(selected)}</span>
                 <button
                   type="button"
@@ -1247,7 +1258,8 @@ export function SwitchesWorkspace({
             {notSeenMin(selected) !== null ? (
               <p className="text-sm text-warn">
                 Offline for {notSeenText(notSeenMin(selected) as number)}. Changes and
-                updates reach it when it checks in again. If it&apos;s stuck,{" "}
+                updates reach it when it checks in again.{" "}
+                {batteryOfflineText(batteryFor(selected))} If it&apos;s stuck,{" "}
                 <Link
                   href={setupHref(selected.mac)}
                   className="font-medium underline underline-offset-2"
@@ -1310,6 +1322,11 @@ export function SwitchesWorkspace({
                   })()}
                 </dd>
                 <CheckInRows lastSeenAt={syncFor(selected).last_seen_at} next={nextCheckInFor(selected)} nowMs={now} />
+                <BatteryRow
+                  level={batteryFor(selected)}
+                  lastSeenAt={syncFor(selected).last_seen_at}
+                  nowMs={now}
+                />
                 {(() => {
                   const wifi = wifiFor(selected);
                   return wifi && selected.bridgeid ? (
@@ -1639,36 +1656,6 @@ function UpdatePanel({
         </div>
       </div>
     </div>
-  );
-}
-
-/** Round (a dial) or Simple (a board with pins), next to a switch's name. */
-function ProductIcon({ round }: { round: boolean }) {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      className="h-4 w-4 shrink-0 text-muted"
-      role="img"
-      aria-label={round ? "Round" : "Simple"}
-    >
-      <title>{round ? "Round" : "Simple"}</title>
-      {round ? (
-        <>
-          <circle cx="12" cy="12" r="9" />
-          <circle cx="12" cy="12" r="5" />
-        </>
-      ) : (
-        <>
-          <rect x="6" y="3" width="12" height="18" rx="2" />
-          <path d="M3 7h3M3 12h3M3 17h3M18 7h3M18 12h3M18 17h3" />
-        </>
-      )}
-    </svg>
   );
 }
 

@@ -283,7 +283,7 @@ With a computer connected (a USB host sending USB frames; a plain charger or pow
 
 On a plain charger it stays in `Charge battery` until about 8%. If the port still does not answer: slide the Round Display's power switch OFF with USB plugged in (at the next wake the firmware sees no battery and starts on USB), or hold BOOT and tap RESET.
 
-The console does not show the battery level; the device API carries no battery field.
+From firmware 0.21.0 the Round also sends this level to the console on each check-in (`battery`, `docs/device-api.md`, "Battery"), except when it reads no battery or a computer is connected. The console shows it on **Switches**: the inner circle of the Round's icon is a pie filled to the level (it empties clockwise from the top), in the warning color from 20% and in the error color from 10%, with the percentage on the tab at 20% or less; the ⓘ details have a **Battery** row (100 reads **Full or on USB power**, because a plain charger cannot be told from a full battery). A Round that went offline at 20% or less says so, with "Charge it."
 
 ---
 

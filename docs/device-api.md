@@ -198,7 +198,7 @@ from `channels`.
 
 ---
 
-## `GET /api/device/config?mac={mac}&rev={rev}&firmware={version}&ota_error={code}&net={rev}&wifi={id}&net_error={error}&rssi={dbm}&wifi_drops={n}&wifi_reason={code}&uptime={min}&tx_power={dbm}&tx_limit={dbm}&boot={hex}&ap={id}&aps={list}&no_wifi={sec}`
+## `GET /api/device/config?mac={mac}&rev={rev}&firmware={version}&ota_error={code}&net={rev}&wifi={id}&net_error={error}&rssi={dbm}&wifi_drops={n}&wifi_reason={code}&uptime={min}&tx_power={dbm}&tx_limit={dbm}&battery={percent}&boot={hex}&ap={id}&aps={list}&no_wifi={sec}`
 
 Poll recipes. Does **not** return topology. Compare `rev` to NVS: if remote
 `rev` is greater, **replace** the whole local set (channels, pages, recipes).
@@ -273,6 +273,23 @@ the lowest `tx_limit` (none when no poll of the hour carried one). A report
 without `tx_power` adds nothing to that history, and a failure to store it
 never fails the poll. Like the access point history below, it is deleted with
 the switch and cleared when the switch registers on another Bridge.
+
+#### Battery
+
+`battery` is the switch's battery level in percent, an integer 0 to 100
+(contract #126; Round ≥ 0.21.0): the same level the switch uses for its own
+low-battery sign. It changes nothing in the response.
+
+- The switch leaves it out when it reads no battery, or while a computer is
+  connected over USB (the reading is too high while the battery charges).
+- The switch cannot detect a plain charger. On one the level can read too high,
+  and a switch with no battery can report 100.
+- **Each poll replaces the stored level.** A missing or malformed value is
+  stored as none, never a `400`. The console keeps only the last level.
+
+The Switches page shows it in the Round's icon, on the tab at 20% or less, and
+in the switch's ⓘ details, and names it for a switch that went offline at 20%
+or less. A switch without a level shows nothing about a battery.
 
 #### Access points
 
