@@ -20,16 +20,22 @@ import { signalText } from "@/lib/wifi-signal";
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const two = (n: number) => String(n).padStart(2, "0");
 
+const dateText = (date: Date) => `${MONTHS[date.getMonth()]} ${date.getDate()}`;
+
 /** "Dec 16", in the reader's time zone. */
 export function dayText(history: Pick<ApHistory, "start">, hour: number): string {
-  const date = new Date(hourTime(history, hour));
-  return `${MONTHS[date.getMonth()]} ${date.getDate()}`;
+  return dateText(new Date(hourTime(history, hour)));
+}
+
+/** "Dec 16, 14:05" of a time in ms. */
+export function momentText(ms: number): string {
+  const date = new Date(ms);
+  return `${dateText(date)}, ${two(date.getHours())}:${two(date.getMinutes())}`;
 }
 
 /** "Dec 16, 14:00". */
 export function stampText(history: Pick<ApHistory, "start">, hour: number): string {
-  const date = new Date(hourTime(history, hour));
-  return `${dayText(history, hour)}, ${two(date.getHours())}:${two(date.getMinutes())}`;
+  return momentText(hourTime(history, hour));
 }
 
 /** "36 hours", "7 days", "2.5 days". */

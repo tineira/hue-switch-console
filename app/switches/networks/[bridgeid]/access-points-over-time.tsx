@@ -71,7 +71,6 @@ export function AccessPointsOverTime({
   onPin,
   onNamed,
   onDrag,
-  show = 0,
 }: {
   history: ApHistory;
   /** The names to show, and why a switch may have nothing; a switch that is not here shows its MAC. */
@@ -85,11 +84,8 @@ export function AccessPointsOverTime({
   onNamed: (ap: string, name: string | null) => void;
   /** A pointer starts or stops dragging the window: the parent holds a newer history until it stops. */
   onDrag?: (active: boolean) => void;
-  /** Changes each time the page asks to see the pinned item here ("Show in the diagram"). */
-  show?: number;
 }) {
   const ids = useId();
-  const section = useRef<HTMLElement>(null);
   const [view, setView] = useState<View>("diagram");
   const { from, to } = win;
   const tl = useMemo(() => timeline(history), [history]);
@@ -97,20 +93,6 @@ export function AccessPointsOverTime({
     () => flowData(history, homeTotals(history, { from, to }), switches, slots),
     [history, from, to, switches, slots],
   );
-
-  // A pin set outside (a switch's row in the table above) is shown where it can be seen.
-  const [seenPin, setSeenPin] = useState(pinned);
-  if (pinned !== seenPin) {
-    setSeenPin(pinned);
-    if (pinned) setView("diagram");
-  }
-
-  // Each "Show in the diagram" is a request, also for the switch that is pinned already.
-  const [seenShow, setSeenShow] = useState(show);
-  if (show !== seenShow) {
-    setSeenShow(show);
-    setView("diagram");
-  }
 
   // Escape lets go of the pin from anywhere on the page, except where Escape already means
   // something: a field or a form that closes on it.
@@ -125,22 +107,9 @@ export function AccessPointsOverTime({
     return () => document.removeEventListener("keydown", onKey);
   }, [pinned, onPin]);
 
-  // That request brings the keyboard here: to the pinned item, or to the heading when this
-  // window doesn't show it.
-  const asked = useRef(show);
-  useEffect(() => {
-    if (show === asked.current) return;
-    asked.current = show;
-    const root = section.current;
-    if (!root) return;
-    const item = pinned ? [...root.querySelectorAll<HTMLElement>("[data-pin]")].find((element) => element.dataset.pin === pinned) : undefined;
-    // The page scrolls here by itself, smoothly: the focus must not jump ahead of it.
-    (item ?? root.querySelector<HTMLElement>("h2"))?.focus({ preventScroll: true });
-  }, [show, pinned]);
-
   const heading = (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-      <h2 id={`${ids}-title`} tabIndex={-1} className={`rounded-sm text-base font-medium ${FOCUS_RING}`}>
+      <h2 id={`${ids}-title`} className="text-base font-medium">
         Access points over time
       </h2>
       <span className="text-muted">How the switches spread over them</span>
@@ -158,7 +127,7 @@ export function AccessPointsOverTime({
 
   if (tl.switches === 0) {
     return (
-      <section ref={section} id="access-points-over-time" aria-labelledby={`${ids}-title`} className="flex flex-col gap-4 rounded-xl border border-line bg-cream p-4 text-sm">
+      <section id="access-points-over-time" aria-labelledby={`${ids}-title`} className="flex flex-col gap-4 rounded-xl border border-line bg-cream p-4 text-sm">
         {heading}
         <p className="text-muted">
           Nothing to show yet. A switch reports its access point each time it checks in; the first hours appear here once one does.
@@ -170,7 +139,6 @@ export function AccessPointsOverTime({
   const silent = silentTexts(data.silent);
   return (
     <section
-      ref={section}
       id="access-points-over-time"
       aria-labelledby={`${ids}-title`}
       className="flex flex-col gap-4 rounded-xl border border-line bg-cream p-4 text-sm"
@@ -184,13 +152,7 @@ export function AccessPointsOverTime({
       ) : (
         <ShareTable data={data} />
       )}
-      <p className="max-w-[900px] text-xs text-muted">
-        {view === "diagram" && data.switches.length > 0
-          ? "Every switch has the same height; a band is the share of its reported time on that access point. "
-          : null}
-        Time without power is not counted, and a long outage can be missing.
-        {silent.map((text) => ` ${text}`)}
-      </p>
+      {silent.length > 0 ? <p className="max-w-[900px] text-xs text-muted">{silent.join(" ")}</p> : null}
     </section>
   );
 }
@@ -479,7 +441,6 @@ function Flow({
                 key={sw.mac}
                 type="button"
                 title={sw.name}
-                data-pin={`mac:${sw.mac}`}
                 aria-pressed={pinned === `mac:${sw.mac}`}
                 className={`${LABEL} absolute left-0 text-right ${dim ? "opacity-35" : ""}`}
                 style={{ top: place.top, height: place.height, width: place.labelWidth }}
@@ -586,7 +547,7 @@ function ApLabel({
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
     >
-      <button type="button" title={ap.name} data-pin={`ap:${ap.ap}`} aria-pressed={pressed} className={`${LABEL} text-left`} onClick={onPick} onFocus={onEnter} onBlur={onLeave}>
+      <button type="button" title={ap.name} aria-pressed={pressed} className={`${LABEL} text-left`} onClick={onPick} onFocus={onEnter} onBlur={onLeave}>
         <span className={`max-w-full truncate font-medium ${ap.bare ? "font-mono" : ""}`}>{ap.name}</span>
         <span className="text-xs text-muted">{sub}</span>
       </button>

@@ -1,4 +1,5 @@
 import { jsonOk } from "@/lib/http";
+import { deleteOldReports } from "@/lib/switch-reports-db";
 import { deleteOldAps, loadApHistory } from "@/lib/wifi-ap-db";
 import { logWifiError } from "@/lib/wifi-db";
 import { withBridge } from "@/lib/wifi-http";
@@ -13,6 +14,7 @@ export async function GET(_req: Request, context: { params: Promise<{ bridgeid: 
     // Also here, for when no switch reports anymore. Its failure is not this request's.
     try {
       await deleteOldAps(now);
+      await deleteOldReports(now);
     } catch (err) {
       logWifiError(err);
     }

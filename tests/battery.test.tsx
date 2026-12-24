@@ -86,12 +86,17 @@ describe("the percentage on the tab", () => {
 
 describe("the details row", () => {
   const row = (level: number | null, lastSeenAt: string | null = recent) =>
-    render(<dl><BatteryRow level={level} lastSeenAt={lastSeenAt} nowMs={now} /></dl>).container.textContent;
+    render(<dl><BatteryRow level={level} lastSeenAt={lastSeenAt} nowMs={now} historyHref={null} /></dl>).container.textContent;
 
   it("shows the exact level, and nothing without one", () => {
     expect(row(null)).toBe("");
     expect(row(64)).toBe("Battery64%");
     expect(row(100)).toBe("BatteryFull or on USB power");
+  });
+
+  it("links to the battery's history", () => {
+    render(<dl><BatteryRow level={64} lastSeenAt={recent} nowMs={now} historyHref="/switches/networks/B1?switch=aabbccddee01" /></dl>);
+    expect(screen.getByRole("link", { name: "History" }).getAttribute("href")).toBe("/switches/networks/B1?switch=aabbccddee01");
   });
 
   it("says how old the level is when the last check-in is old", () => {

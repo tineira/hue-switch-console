@@ -84,7 +84,9 @@ function PrivacyContent() {
           report (signal strength, how many times it lost Wi-Fi and why the last time, how long
           since it started, and how strongly it transmits), its last battery level, and your Hue Bridge&apos;s id, local IP address and its list of rooms, zones, lights and scenes with
           their names. Also what you set up in the console (pages, buttons, scenes) and when each
-          switch last checked in. The key your switch uses to talk to your Hue Bridge stays on the
+          switch last checked in. Every check-in&apos;s Wi-Fi report, access point, battery level and
+          firmware version are kept for 30 days, to show you their history, and deleted sooner if you
+          remove the switch. The key your switch uses to talk to your Hue Bridge stays on the
           switch; the console never receives it and never talks to your Bridge.
         </p>
         <p>
@@ -221,8 +223,8 @@ function SelfHostedPrivacy() {
         <p>
           The console software keeps your account (email address, sign-in method, sessions, and
           which version of the Safety notice and Terms you accepted), your API keys, and what your switches send when they check in: each switch&apos;s
-          hardware address, firmware version, settings, last Wi-Fi report and last battery level, and your Hue Bridge&apos;s rooms,
-          zones, lights and scenes. It has no ads, analytics or tracking built in.
+          hardware address, firmware version, settings, last Wi-Fi report and last battery level, the history of those
+          reports for 30 days, and your Hue Bridge&apos;s rooms, zones, lights and scenes. It has no ads, analytics or tracking built in.
         </p>
         <p>
           It is free software; the{" "}

@@ -488,6 +488,31 @@ create table if not exists wifi_tx_hours (
 
 create index if not exists wifi_tx_hours_hour_idx on wifi_tx_hours (hour);
 
+-- Every accepted config poll, with every reading it carried, kept in full for 30 days
+-- (lib/switch-reports-db.ts deletes older ones as switches report). A reading the switch did not send
+-- is null. poll_sec: when the next poll was due, so a gap can be told from a slow pace. ap_totals: the
+-- running totals sent ({ aps, other, noWifi }). A reading added to the poll gets a column here too.
+create table if not exists switch_reports (
+  switch_id uuid not null references switches (id) on delete cascade,
+  at timestamptz not null default now(),
+  poll_sec integer not null,
+  firmware text,
+  boot text,
+  uptime_min integer,
+  rssi smallint,
+  drops integer,
+  reason smallint,
+  tx_power numeric(4, 2),
+  tx_limit numeric(4, 2),
+  ap text,
+  ap_totals jsonb,
+  battery_pct smallint,
+  primary key (switch_id, at)
+);
+
+create index if not exists switch_reports_at_idx on switch_reports (at);
+create index if not exists switch_reports_battery_idx on switch_reports (switch_id, at) where battery_pct is not null;
+
 -- What the owner calls each access point of a home (a Bridge). Console only, never sent to a switch.
 create table if not exists wifi_ap_names (
   user_id uuid not null,

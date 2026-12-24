@@ -238,9 +238,10 @@ export function hourStart(ms: number): number {
   return Math.floor(ms / HOUR_MS) * HOUR_MS;
 }
 
-export type ApPeriodId = "24h" | "7d" | "30d";
+export type ApPeriodId = "3h" | "24h" | "7d" | "30d";
 
 export const AP_PERIODS: { id: ApPeriodId; label: string; ms: number }[] = [
+  { id: "3h", label: "3 hours", ms: 3 * HOUR_MS },
   { id: "24h", label: "24 hours", ms: DAY_MS },
   { id: "7d", label: "7 days", ms: 7 * DAY_MS },
   { id: "30d", label: "30 days", ms: AP_RETENTION_MS },

@@ -1,5 +1,5 @@
 // A Round's battery level, reported on each config poll (docs/device-api.md, "Battery"; contract
-// #126). The console keeps only the last one. The switch leaves it out with no battery or with a
+// #126). The switch's row has the last one; every one is kept for 30 days (lib/switch-reports-db.ts). The switch leaves it out with no battery or with a
 // computer on USB; it cannot see a plain charger, so on one the level can read too high.
 
 export const BATTERY_LOW = 20;

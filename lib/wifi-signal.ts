@@ -1,8 +1,8 @@
 // The Wi-Fi report a switch sends on each config poll (docs/device-api.md, § `GET /api/device/config`,
 // "Wi-Fi report"; contracts #121 and #123): signal, drops since start, last drop reason, up time,
 // and the transmit power in use with the battery's limit.
-// The console keeps the latest report, and the transmit power per hour (lib/wifi-ap-db.ts); a switch
-// on older firmware sends none.
+// The switch's row keeps the latest report, lib/switch-reports-db.ts every one for 30 days, and
+// lib/wifi-ap-db.ts the transmit power per hour; a switch on older firmware sends none.
 
 import { agoText, minutesSince } from "@/lib/ago";
 

@@ -19,6 +19,9 @@ const world = vi.hoisted(() => ({
   names: [] as { user_id: string; bridgeid: string; ap: string; name: string }[],
   failPurge: false,
   purges: [] as unknown[],
+  /** switch_reports (tests/switch-reports-db.test.ts): the switches cleared, and the purges. */
+  reportsCleared: [] as string[],
+  reportPurges: [] as unknown[],
   before: null as ((text: string) => Promise<void> | void) | null,
 }));
 const switches = () => world.switches as Sw[];
@@ -65,6 +68,14 @@ vi.mock("@/lib/sql", () => ({
     }
     if (text === "delete from wifi_tx_hours where switch_id = ?") {
       world.tx = tx().filter((h) => h.switch_id !== v[0]);
+      return [];
+    }
+    if (text === "delete from switch_reports where switch_id = ?") {
+      world.reportsCleared.push(String(v[0]));
+      return [];
+    }
+    if (text.startsWith("delete from switch_reports where (switch_id, at) in")) {
+      world.reportPurges.push(v[0]);
       return [];
     }
     if (text.startsWith("insert into wifi_tx_hours (switch_id, hour, tx_power, tx_limit) select id,")) {
@@ -173,6 +184,8 @@ beforeEach(() => {
   world.txWrites = 0;
   world.names = [];
   world.purges = [];
+  world.reportsCleared = [];
+  world.reportPurges = [];
   world.failPurge = false;
   world.before = null;
 });
@@ -293,6 +306,8 @@ describe("GET /api/bridges/{bridgeid}/networks/access-points", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as ApHistory;
     expect(body).toMatchObject({ bridgeid: "B1", hours: 720, names: { [AP]: "Hall" } });
+    // Opening it also deletes check-ins past the 30 days.
+    expect(world.reportPurges).toEqual([new Date(Date.parse(body.now) - 720 * HOUR).toISOString()]);
     const last = (Date.parse(body.now) - Date.parse(body.start)) / HOUR;
     expect(Math.floor(last)).toBe(719);
     expect(body.switches).toEqual([
@@ -366,7 +381,9 @@ describe("a switch in its home", () => {
     await register("B1");
     expect(tx()).toHaveLength(2);
     expect(hours().filter((h) => h.switch_id === "s1")).toHaveLength(2);
+    expect(world.reportsCleared).toEqual([]);
     await register("B2");
+    expect(world.reportsCleared).toEqual(["s1"]);
     expect(tx().map((h) => h.switch_id)).toEqual(["s2"]);
     expect(hours().filter((h) => h.switch_id === "s1")).toEqual([]);
     expect(hours().filter((h) => h.switch_id === "s2")).toHaveLength(2);

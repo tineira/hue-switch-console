@@ -28,7 +28,6 @@ type DiagramProps = {
   onPin: (id: string | null) => void;
   onNamed: (ap: string, name: string | null) => void;
   onDrag?: (active: boolean) => void;
-  show?: number;
 };
 /** What the page last gave the diagram (another author's component, replaced here). */
 let diagram: DiagramProps | null = null;
@@ -109,7 +108,7 @@ afterEach(() => {
 const historyReads = () => calls.filter((call) => call.url === HISTORY).length;
 const syncs = () => calls.filter((call) => call.url.endsWith("/sync")).length;
 const table = () => screen.getByRole("region", { name: "Switches on this Bridge" });
-const row = (name: string) => within(table()).getByRole("link", { name }).closest("tr") as HTMLElement;
+const row = (name: string) => within(table()).getByRole("button", { name: `Details of ${name}` }).closest("tr") as HTMLElement;
 const opener = (name: string) => within(table()).getByRole("button", { name: `Details of ${name}` });
 const panelOf = (name: string) => document.getElementById(opener(name).getAttribute("aria-controls") ?? "") as HTMLElement;
 /** The page's own refresh, as when the tab comes back. */
@@ -118,7 +117,7 @@ const refresh = () => act(async () => void document.dispatchEvent(new Event("vis
 async function renderPage() {
   render(<HomeWifi bridgeid="B1" label="Home" latest={{ round: "0.11.0", simple: "0.9.0" }} />);
   await waitFor(() => expect(syncs()).toBeGreaterThan(0));
-  await screen.findByRole("link", { name: "Kitchen" });
+  await screen.findByRole("button", { name: "Details of Kitchen" });
 }
 
 /** The page with the history loaded and the diagram on it. */
@@ -187,23 +186,27 @@ describe("rows that open in place", () => {
     expect(opener("Hall").getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("open from anywhere on the row for a pointer, except on its link", async () => {
+  it("open from anywhere on the row for a pointer, its name included", async () => {
     await renderLoaded();
     fireEvent.click(within(row("Kitchen")).getAllByRole("cell")[0]);
     expect(opener("Kitchen").getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(within(row("Kitchen")).getByRole("link", { name: "Kitchen" }));
-    expect(opener("Kitchen").getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(within(row("Kitchen")).getAllByRole("cell")[0]);
+    fireEvent.click(within(row("Kitchen")).getByText("Kitchen"));
     expect(opener("Kitchen").getAttribute("aria-expanded")).toBe("false");
+    // The way to the switch's own page is in the open row.
+    expect(within(row("Kitchen")).queryByRole("link")).toBeNull();
+    fireEvent.click(within(row("Kitchen")).getByText("Kitchen"));
+    expect(within(panelOf("Kitchen")).getByRole("link", { name: "Settings of Kitchen" }).getAttribute("href")).toBe(`/switches/${KITCHEN}`);
   });
 
   it("Open all opens every row, and then closes them all", async () => {
+    const none = { from: "2026-12-23T00:00:00.000Z", to: "2026-12-24T00:00:00.000Z", now: "2026-12-24T00:00:00.000Z", since: null, points: [], drops: [], restarts: [], has_battery: false, battery_full_at: null };
+    answer = (call) => (call.url.includes("/reports?") ? json({ mac: call.url.split("/")[3], ...none }) : null);
     await renderLoaded();
     fireEvent.click(opener("Hall"));
     fireEvent.click(within(table()).getByRole("button", { name: "Open all" }));
     expect(within(table()).getAllByRole("button", { name: /^Details of/ }).map((b) => b.getAttribute("aria-expanded"))).toEqual(["true", "true", "true"]);
     // A switch on older firmware opens too, and says why it has nothing.
-    expect(panelOf("Laundry").textContent).toContain("Laundry doesn't report its access points: it needs Simple 0.11.0 or later.");
+    expect(await within(panelOf("Laundry")).findByText("Laundry doesn't report its access points: it needs Simple 0.11.0 or later.")).toBeTruthy();
     fireEvent.click(within(table()).getByRole("button", { name: "Close all" }));
     expect(within(table()).queryByRole("button", { expanded: true })).toBeNull();
     expect(within(table()).getByRole("button", { name: "Open all" })).toBeTruthy();
@@ -224,6 +227,43 @@ describe("rows that open in place", () => {
     fireEvent.click(opener("Hall"));
     expect(panelOf("Hall").textContent).toContain("Time on each access point");
     expect(screen.getByLabelText("Network name")).toBeTruthy();
+  });
+});
+
+describe("a switch's own check-ins", () => {
+  const reads = (mac: string) => calls.filter((call) => call.url.startsWith(`/api/switches/${mac}/reports?`)).map((call) => call.url.split("?")[1]);
+
+  it("load only for an open row, for the window it shows, and once a drag rests", async () => {
+    await renderLoaded();
+    expect(reads(KITCHEN)).toEqual([]);
+    fireEvent.click(opener("Kitchen"));
+    await waitFor(() => expect(reads(KITCHEN)).toEqual(["hours=24"]));
+    act(() => diagram?.onWindow({ from: 600, to: 650 }));
+    act(() => diagram?.onWindow({ from: 600, to: 660 }));
+    await waitFor(() => expect(reads(KITCHEN)).toHaveLength(2));
+    // A window in the past ends at a date; one that ends now leaves that to the console's clock.
+    expect(reads(KITCHEN)[1]).toBe(`hours=60&end=${encodeURIComponent("2026-12-21T03:00:00.000Z")}`);
+    expect(reads("aabbccddee02")).toEqual([]);
+  });
+
+  it("an answer that is none leaves the hourly history on screen, and says so", async () => {
+    await renderLoaded();
+    fireEvent.click(opener("Kitchen"));
+    expect(await within(panelOf("Kitchen")).findByText(/Couldn't load its check-ins\./)).toBeTruthy();
+    expect(within(panelOf("Kitchen")).getByRole("img", { name: /^Access point and signal of Kitchen/ })).toBeTruthy();
+  });
+});
+
+describe("the page opened for one switch", () => {
+  it("starts with its row open and goes to it", async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    render(<HomeWifi bridgeid="B1" label="Home" latest={{ round: "0.11.0", simple: "0.9.0" }} openMac="aabbccddee02" />);
+    await screen.findByRole("button", { name: "Details of Hall" });
+    expect(opener("Hall").getAttribute("aria-expanded")).toBe("true");
+    expect(opener("Kitchen").getAttribute("aria-expanded")).toBe("false");
+    expect(scroll.mock.contexts).toEqual([row("Hall")]);
+    expect(document.activeElement).toBe(opener("Hall"));
   });
 });
 
@@ -368,21 +408,10 @@ describe("what the diagram tells the page", () => {
     expect(within(row("Kitchen")).getByText("Attic")).toBeTruthy();
   });
 
-  it("Show in the diagram holds it on that switch and goes to it", async () => {
-    const scroll = vi.fn();
+  it("a switch pinned in the diagram stays pinned until it lets go", async () => {
     await renderLoaded();
-    (document.getElementById("access-points-over-time") as HTMLElement).scrollIntoView = scroll;
-    fireEvent.click(opener("Hall"));
-    expect(diagram?.pinned).toBeNull();
-    fireEvent.click(within(panelOf("Hall")).getByRole("button", { name: "Show Hall in the diagram" }));
+    act(() => diagram?.onPin("mac:aabbccddee02"));
     expect(diagram?.pinned).toBe("mac:aabbccddee02");
-    expect(scroll).toHaveBeenCalledTimes(1);
-    // The same switch again is a new request: the section shows its diagram and takes the focus again.
-    const asked = diagram?.show;
-    fireEvent.click(within(panelOf("Hall")).getByRole("button", { name: "Show Hall in the diagram" }));
-    expect(diagram?.pinned).toBe("mac:aabbccddee02");
-    expect(diagram?.show).not.toBe(asked);
-    expect(scroll).toHaveBeenCalledTimes(2);
     act(() => diagram?.onPin(null));
     expect(diagram?.pinned).toBeNull();
   });
@@ -409,12 +438,12 @@ describe("what the diagram tells the page", () => {
 
   it("one time window for the rows and the diagram, whichever changes it", async () => {
     await renderLoaded();
-    expect(diagram?.win).toEqual(presetWindow("7d"));
+    expect(diagram?.win).toEqual(presetWindow("24h"));
     fireEvent.click(opener("Kitchen"));
     fireEvent.click(opener("Hall"));
-    fireEvent.click(within(panelOf("Kitchen")).getByRole("button", { name: "24 hours" }));
-    expect(diagram?.win).toEqual(presetWindow("24h"));
-    expect(within(panelOf("Hall")).getByRole("button", { name: "24 hours" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(panelOf("Kitchen")).getByRole("button", { name: "3 hours" }));
+    expect(diagram?.win).toEqual(presetWindow("3h"));
+    expect(within(panelOf("Hall")).getByRole("button", { name: "3 hours" }).getAttribute("aria-pressed")).toBe("true");
     // A window dragged in the diagram is no preset: none is pressed in the rows.
     act(() => diagram?.onWindow({ from: 600, to: 660 }));
     expect(within(panelOf("Kitchen")).queryByRole("button", { pressed: true })).toBeNull();

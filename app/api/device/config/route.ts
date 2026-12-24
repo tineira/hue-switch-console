@@ -38,6 +38,7 @@ import {
   withSnapshotNames,
 } from "@/lib/simple-channels";
 import { restartFirmware } from "@/lib/restart";
+import { recordReport } from "@/lib/switch-reports-db";
 import { normalizeMac } from "@/lib/tokens";
 import { parseApReport, parseBoot } from "@/lib/wifi-ap";
 import { recordApReport, recordTxPower } from "@/lib/wifi-ap-db";
@@ -196,6 +197,7 @@ export async function GET(req: Request) {
       behind: reported !== null && reported < rev,
       mac,
     });
+    const boot = parseBoot(url.searchParams);
     const restartBoot = await recordConfigPoll({
       id: sw.id,
       apiKeyId: device.keyId,
@@ -213,13 +215,18 @@ export async function GET(req: Request) {
       otaWithdrawn: wifiLoss && Boolean(sw.ota_offered_at),
       wifiReport,
       battery,
-      boot: parseBoot(url.searchParams),
+      boot,
       restartUnsupported: !restartFirmware(sw),
     });
     // Tied to the start the switch is on (docs/device-api.md, § `restart`): it restarts once.
     const restart = restartBoot ? { boot: restartBoot } : null;
 
     // History for the owner to look at: whatever goes wrong here, the poll is answered.
+    try {
+      await recordReport({ switchId: sw.id, pollSec, firmware: reportedFirmware, boot, wifiReport, apReport, battery });
+    } catch (err) {
+      logWifiError(err);
+    }
     if (wifiReport && wifiReport.txPower !== null) {
       try {
         await recordTxPower(sw.id, wifiReport.txPower, wifiReport.txLimit, Date.now());

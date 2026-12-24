@@ -20,7 +20,9 @@ const world = vi.hoisted(() => ({
   pollThrows: false,
   apThrows: false,
   txThrows: false,
+  reportThrows: false,
   calls: {
+    report: [] as unknown[],
     ap: [] as unknown[],
     merge: [] as unknown[],
     listError: [] as string[],
@@ -118,6 +120,13 @@ vi.mock("@/lib/wifi-ap-db", () => ({
   },
 }));
 
+vi.mock("@/lib/switch-reports-db", () => ({
+  recordReport: async (input: unknown) => {
+    world.calls.report.push(input);
+    if (world.reportThrows) throw Object.assign(new Error("down"), { code: "57014" });
+  },
+}));
+
 import { POST as register } from "@/app/api/device/register/route";
 import { GET as poll } from "@/app/api/device/config/route";
 import { DELETE as removeOne } from "@/app/api/switches/[mac]/route";
@@ -135,7 +144,8 @@ beforeEach(() => {
   world.pollThrows = false;
   world.apThrows = false;
   world.txThrows = false;
-  world.calls = { ap: [], tx: [], merge: [], listError: [], poll: [], homeView: 0, logged: 0, keyIds: [] };
+  world.reportThrows = false;
+  world.calls = { report: [], ap: [], tx: [], merge: [], listError: [], poll: [], homeView: 0, logged: 0, keyIds: [] };
 });
 
 function registerBody(extra: Record<string, unknown> = {}) {
@@ -236,6 +246,35 @@ describe("poll: access points (contract #124)", () => {
     expect([200, 204]).toContain(res.status);
     expect(res.headers.get("X-Poll-Sec")).toBeTruthy();
     expect(world.calls.logged).toBe(1);
+  });
+});
+
+describe("poll: the history of check-ins", () => {
+  it("each accepted poll adds one, with every reading it carried", async () => {
+    const res = await poll(
+      pollReq("&rssi=-60&wifi_drops=2&wifi_reason=200&uptime=15&tx_power=8.5&tx_limit=14&boot=0123abcd&ap=a1b2c3&aps=a1b2c3.100.6500&no_wifi=7&battery=64"),
+    );
+    expect(world.calls.report).toEqual([
+      {
+        switchId: expect.any(String), pollSec: Number(res.headers.get("X-Poll-Sec")), firmware: "0.9.0", boot: "0123abcd", battery: 64,
+        wifiReport: { rssi: -60, drops: 2, reason: 200, uptimeMin: 15, txPower: 8.5, txLimit: 14 },
+        apReport: { boot: "0123abcd", ap: "a1b2c3", aps: { aps: { a1b2c3: { seconds: 100, signalSum: 6500 } }, other: { seconds: 0, signalSum: 0 } }, noWifi: 7 },
+      },
+    ]);
+  });
+
+  it("a poll that carries none of them adds one too, with nothing made up", async () => {
+    await poll(pollReq(""));
+    expect(world.calls.report).toEqual([expect.objectContaining({ firmware: "0.9.0", boot: null, battery: null, wifiReport: null, apReport: null })]);
+  });
+
+  it("a failure to store it fails neither the poll nor the hourly history", async () => {
+    world.reportThrows = true;
+    const res = await poll(pollReq("&rssi=-60&tx_power=8.5&boot=0123abcd&no_wifi=7"));
+    expect([200, 204]).toContain(res.status);
+    expect(world.calls.logged).toBe(1);
+    expect(world.calls.ap).toHaveLength(1);
+    expect(world.calls.tx).toHaveLength(1);
   });
 });
 

@@ -1,7 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useId, useState, type PointerEvent, type ReactNode } from "react";
-import { apColor, apFirmwareText, stampText, windowText } from "@/app/switches/networks/[bridgeid]/over-time-layout";
+import { apColor, apFirmwareText, lengthText, momentText, stampText } from "@/app/switches/networks/[bridgeid]/over-time-layout";
+import type { ReportsLoad } from "@/app/switches/networks/[bridgeid]/use-switch-reports";
+import { BATTERY_EMPTY, BATTERY_LOW, batteryLow, batteryText, batteryTone } from "@/lib/battery";
+import { chartData, stopAt, type ChartData, type ChartMark, type ChartStop } from "@/lib/switch-reports";
 import { AP_NONE, isApId, shareTexts } from "@/lib/wifi-ap";
 import type { HomeSwitch } from "@/lib/wifi-api";
 import {
@@ -9,20 +13,17 @@ import {
   WINDOW_PRESETS,
   apLabel,
   chartStepHours,
-  chartSteps,
   presetOf,
   presetWindow,
   switchTotals,
   type ApHistory,
   type ApSlot,
-  type ChartStep,
   type HistoryWindow,
-  type SwitchHistory as SwitchHours,
 } from "@/lib/wifi-history";
 import { keyAlert, productName, switchName } from "@/lib/wifi-home";
 import { dbmText, reasonText, signalText, uptimeText, type WifiSignal } from "@/lib/wifi-signal";
 
-/** The home's 30 days of history as the page has them: one load for the table's rows and the diagram. */
+/** The home's 30 days of hourly history as the page has them: one load for the table's rows and the diagram. */
 export type HistoryLoad =
   | { status: "loading" }
   | { status: "error"; text: string }
@@ -31,20 +32,16 @@ export type HistoryLoad =
 /** First Round firmware that reports its transmit power (docs/device-api.md, "Wi-Fi report"). */
 const TX_FIRMWARE = "0.18.0";
 
-const LINK_BUTTON =
-  "inline-flex min-h-6 items-center text-xs text-muted underline underline-offset-2 hover:text-filament disabled:opacity-50";
-
-/** "11 Wi-Fi drops in the 6 days since it started. The last: …"; null when the switch reports no count. */
+/** "11 Wi-Fi drops in the 6 days since it started. The last: …"; null when there were none, or it reports no count. */
 export function dropsSentence(signal: WifiSignal | null): string | null {
-  if (!signal || signal.drops === null) return null;
+  if (!signal || !signal.drops) return null;
   const span = signal.uptimeMin !== null && signal.uptimeMin >= 1 ? `in the ${uptimeText(signal.uptimeMin)} since it started` : "since it started";
-  if (signal.drops === 0) return `No Wi-Fi drops ${span}.`;
   const last = signal.reason !== null ? ` The last: ${reasonText(signal.reason)}.` : "";
   return `${signal.drops} Wi-Fi ${signal.drops === 1 ? "drop" : "drops"} ${span}.${last}`;
 }
 
-/** What the switch's key icon means for it, in a sentence. */
-export function keyNote(item: HomeSwitch): string {
+/** What the switch's key icon means for it, in a sentence; null for a confirmed key, which needs nothing. */
+export function keyNote(item: HomeSwitch): string | null {
   switch (keyAlert(item)) {
     case "blocked":
       return "Blocked. Its buttons still work, but it does not sync with the console until it is set up again over USB.";
@@ -57,7 +54,7 @@ export function keyNote(item: HomeSwitch): string {
     default:
       break;
   }
-  if (item.key === "confirmed") return "Its Wi-Fi key was confirmed over USB.";
+  if (item.key === "confirmed") return null;
   if (item.key === "trusted") {
     return "Its Wi-Fi key was trusted on first use. It gets networks and passwords like the others; Setup over USB can confirm it.";
   }
@@ -66,60 +63,81 @@ export function keyNote(item: HomeSwitch): string {
 
 /**
  * What a switch's row opens to in the Switches table: its share of time on each access point in
- * the page's window, its access point and signal over that window, its transmit power when it has
- * that history, then its drops and what its key means.
+ * the page's window, then on one time scale its signal, its transmit power and its battery, with
+ * its Wi-Fi drops and restarts marked on them, and what needs saying about its drops and its key.
  */
 export function SwitchHistory({
   item,
   load,
+  reports,
   onRetry,
   win,
   onWindow,
-  onShow,
 }: {
   item: HomeSwitch;
   load: HistoryLoad;
+  /** Its check-ins over the window. */
+  reports: ReportsLoad;
   /** "Try again" after a load that failed. */
   onRetry: () => void;
   /** The page's window, shared with the diagram. */
   win: HistoryWindow;
   onWindow: (win: HistoryWindow) => void;
-  /** "Show in the diagram". */
-  onShow: () => void;
 }) {
   const name = switchName(item);
-  const facts = (
-    <>
-      {dropsSentence(item.wifi_signal) ? <p className="text-xs text-muted">{dropsSentence(item.wifi_signal)}</p> : null}
-      <p className="text-xs text-muted">{keyNote(item)}</p>
-    </>
+  const drops = dropsSentence(item.wifi_signal);
+  const key = keyNote(item);
+  const facts =
+    drops || key ? (
+      <div className="flex flex-col gap-1.5 text-xs text-muted">
+        {drops ? <p>{drops}</p> : null}
+        {key ? <p>{key}</p> : null}
+      </div>
+    ) : null;
+  const settings = (
+    <Link
+      href={`/switches/${item.mac}`}
+      aria-label={`Settings of ${name}`}
+      className="ml-auto inline-flex min-h-6 items-center text-xs text-muted underline underline-offset-2 hover:text-filament"
+    >
+      Switch settings
+    </Link>
+  );
+  const only = (text: ReactNode) => (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
+        {text}
+        {settings}
+      </div>
+      {facts}
+    </div>
   );
 
-  if (load.status !== "ready") {
-    return (
-      <div className="flex flex-col gap-2">
-        {load.status === "loading" ? (
-          <p role="status" className="text-sm text-muted">
-            Loading the history…
-          </p>
-        ) : (
-          // Not an alert: every open row says this, and the diagram's place under the table is the one that announces it.
-          <p className="text-sm text-danger">
-            {load.text}{" "}
-            <button type="button" className="font-medium underline underline-offset-2" onClick={onRetry}>
-              Try again
-            </button>
-          </p>
-        )}
-        {facts}
-      </div>
+  const loading = (
+    <p role="status" className="text-sm text-muted">
+      Loading the history…
+    </p>
+  );
+  if (load.status === "loading") return only(loading);
+  if (load.status === "error") {
+    return only(
+      // Not an alert: every open row says this, and the diagram's place under the table is the one that announces it.
+      <p className="text-sm text-danger">
+        {load.text}{" "}
+        <button type="button" className="font-medium underline underline-offset-2" onClick={onRetry}>
+          Try again
+        </button>
+      </p>,
     );
   }
 
   const { history, slots } = load;
-  const hours = history.switches.find((sw) => sw.mac === item.mac);
-  const hasAp = hours?.ap_hours.some(([, , seconds]) => seconds > 0) ?? false;
-  const hasTx = (hours?.tx_hours.length ?? 0) > 0;
+  const hours = history.switches.find((sw) => sw.mac === item.mac) ?? { mac: item.mac, ap_hours: [], tx_hours: [] };
+  const checkIns = reports.status === "ready" ? reports.reports : reports.status === "loading" ? reports.last : null;
+  const data = chartData(history, hours, win, checkIns);
+  const hasAp = hours.ap_hours.some(([, , seconds]) => seconds > 0);
+  const hasTx = hours.tx_hours.length > 0 || data.stops.some((stop) => stop.power !== null);
+  const hasBattery = checkIns?.has_battery ?? false;
   const noAp = item.reports_access_points
     ? "Nothing in its history yet. It fills in as the switch checks in."
     : `${name} doesn't report its access points: it needs ${apFirmwareText(productName(item.product))}.`;
@@ -131,13 +149,23 @@ export function SwitchHistory({
         : `No transmit power history: a Round reports it from firmware ${TX_FIRMWARE}.`
       : null;
 
-  if (!hours || (!hasAp && !hasTx)) {
-    return (
-      <div className="flex flex-col gap-2">
+  if (!hasAp && !hasTx && !hasBattery && !checkIns?.since) {
+    if (reports.status === "loading") return only(loading);
+    if (reports.status === "error") {
+      return only(
+        <p className="text-sm text-danger">
+          Couldn&apos;t load its check-ins.{" "}
+          <button type="button" className="font-medium underline underline-offset-2" onClick={reports.retry}>
+            Try again
+          </button>
+        </p>,
+      );
+    }
+    return only(
+      <div className="flex min-w-0 flex-col gap-2">
         <p className="text-sm text-muted">{noAp}</p>
         {noTx ? <p className="text-xs text-muted">{noTx}</p> : null}
-        {facts}
-      </div>
+      </div>,
     );
   }
 
@@ -146,6 +174,7 @@ export function SwitchHistory({
   // the charts doesn't read as silence.
   const first = Math.min(...hours.ap_hours.filter(([, , seconds]) => seconds > 0).map(([hour]) => hour), ...hours.tx_hours.map(([hour]) => hour));
   const since = first >= win.from + 2 && first < win.to ? `Data since ${stampText(history, first)}` : null;
+  const span = `${momentText(data.from)} – ${win.to === HISTORY_HOURS ? "now" : momentText(data.to)} · ${lengthText(win)}`;
   const shares = shareTexts(totals.aps.map((total) => total.seconds));
   const picked = presetOf(win);
   const onlyNone = totals.aps.length === 1 && totals.aps[0].ap === AP_NONE;
@@ -189,7 +218,7 @@ export function SwitchHistory({
   return (
     <div className="flex flex-col gap-3.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <span className="font-medium">{hasAp ? "Time on each access point" : "Transmit power over time"}</span>
+        <span className="font-medium">{hasAp ? "Time on each access point" : "Over time"}</span>
         <span role="group" aria-label="Time shown" className="inline-flex gap-0.5 rounded-[7px] border border-line p-0.5 text-xs">
           {WINDOW_PRESETS.map((preset) => (
             <button
@@ -204,186 +233,278 @@ export function SwitchHistory({
           ))}
         </span>
         <span className="text-xs text-muted">
-          {windowText(history, win)}
+          {span}
           {since ? ` · ${since}` : null}
         </span>
-        {hasAp ? (
-          <button type="button" className={`${LINK_BUTTON} ml-auto`} aria-label={`Show ${name} in the diagram`} onClick={onShow}>
-            Show in the diagram
-          </button>
-        ) : null}
+        {settings}
       </div>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(300px,100%),1fr))] gap-x-10 gap-y-4">
         <div className="flex min-w-0 flex-col gap-2.5">{left}</div>
         <div className="flex min-w-0 flex-col gap-1.5">
           <Charts
             name={name}
-            hours={hours}
-            history={history}
+            data={data}
+            names={history.names}
             slots={slots}
-            win={win}
-            signal={hasAp}
-            power={hasTx}
+            span={span}
+            live={win.to === HISTORY_HOURS}
+            stepHours={chartStepHours(win)}
+            battery={hasBattery ? { fullAt: checkIns?.battery_full_at ?? null } : null}
           />
+          {reports.status === "error" ? (
+            <p className="mt-1.5 text-xs text-warn">
+              Couldn&apos;t load its check-ins. What shows here is the hourly history.{" "}
+              <button type="button" className="font-medium underline underline-offset-2" onClick={reports.retry}>
+                Try again
+              </button>
+            </p>
+          ) : null}
           {noTx ? <p className="mt-1.5 text-xs text-muted">{noTx}</p> : null}
-          <div className="mt-1.5 flex flex-col gap-1.5">{facts}</div>
+          {facts ? <div className="mt-1.5">{facts}</div> : null}
         </div>
       </div>
     </div>
   );
 }
 
-/** What a step of the signal chart says. */
-function stepText(step: ChartStep, history: ApHistory): string {
-  const when = stampText(history, step.from);
-  if (step.ap === null) return `${when} · no report`;
-  if (step.ap === AP_NONE || step.signal === null) return `${when} · No Wi-Fi`;
-  return `${when} · ${apLabel(step.ap, history.names)} · ${signalText(step.signal)}`;
-}
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
-function powerText(step: ChartStep): string {
-  if (step.power === null) return "Transmit power: no report";
-  return `Transmit power: ${dbmText(step.power)}${step.limit !== null ? ` · limited to ${dbmText(step.limit)} on battery` : ""}`;
-}
-
-/** The charts' words for someone who can't see them: what the window holds, in counts. */
-function signalSummary(steps: ChartStep[], history: ApHistory): string {
-  const counts = new Map<string, number>();
-  let low: number | null = null;
-  let high: number | null = null;
-  for (const step of steps) {
-    if (step.ap === null) continue;
-    counts.set(step.ap, (counts.get(step.ap) ?? 0) + 1);
-    if (step.signal !== null) {
-      low = Math.min(low ?? step.signal, step.signal);
-      high = Math.max(high ?? step.signal, step.signal);
-    }
+/** "2 Wi-Fi drops: lost the access point's beacon", "Restarted, now on 0.21.0". */
+function markText(mark: ChartMark): string {
+  if (mark.kind === "restart") {
+    return `${mark.count === 1 ? "Restarted" : `Restarted ${mark.count} times`}${mark.firmware ? `, now on ${mark.firmware}` : ""}`;
   }
-  if (counts.size === 0) return "No reports in this time.";
-  const parts = [...counts].sort((a, b) => b[1] - a[1]).map(([ap, n]) => `${apLabel(ap, history.names)} in ${n}`);
-  const silent = steps.length - [...counts.values()].reduce((sum, n) => sum + n, 0);
-  const range = low === null || high === null ? "" : low === high ? ` Signal ${dbmText(low)}.` : ` Signal from ${dbmText(low)} to ${dbmText(high)}.`;
-  return `Of ${steps.length} steps, mostly on ${parts.join(", ")}${silent > 0 ? `, no report in ${silent}` : ""}.${range}`;
+  return `${plural(mark.count, "Wi-Fi drop")}${mark.reason !== null ? `: ${reasonText(mark.reason)}` : ""}`;
 }
 
-function powerSummary(steps: ChartStep[]): string {
-  const powers = steps.flatMap((step) => (step.power === null ? [] : [step.power]));
-  if (powers.length === 0) return "No reports in this time.";
-  const low = Math.min(...powers);
-  const high = Math.max(...powers);
-  const limits = steps.flatMap((step) => (step.limit === null ? [] : [step.limit]));
-  const limited = limits.length > 0 ? ` Limited on battery to ${dbmText(Math.min(...limits))} in ${limits.length} of ${steps.length} steps.` : "";
-  return `${low === high ? dbmText(low) : `From ${dbmText(low)} to ${dbmText(high)}`}.${limited}`;
+const silent = (stop: ChartStop) => stop.ap === null && stop.signal === null && stop.power === null && stop.battery === null;
+
+/** What a stop of the charts says: when, the access point and the signal, and what happened. */
+function stopText(stop: ChartStop, names: Record<string, string>): string {
+  const reading = silent(stop)
+    ? ["no report"]
+    : stop.ap === AP_NONE
+      ? ["No Wi-Fi"]
+      : [stop.ap !== null ? apLabel(stop.ap, names) : null, stop.signal !== null ? signalText(stop.signal) : null];
+  return [momentText(stop.from), ...reading, ...stop.marks.map(markText)].filter(Boolean).join(" · ");
+}
+
+function powerText(stop: ChartStop): string {
+  if (stop.power === null) return "Transmit power: no report";
+  return `Transmit power: ${dbmText(stop.power)}${stop.limit !== null ? ` · limited to ${dbmText(stop.limit)} on battery` : ""}`;
+}
+
+const levelText = (stop: ChartStop) => (stop.battery === null ? "Battery: no report" : `Battery: ${batteryText(stop.battery)}`);
+
+/** "from -72 dBm to -47 dBm", or the one value; null without any. */
+function rangeText(values: (number | null)[], text: (value: number) => string): string | null {
+  let low = Infinity;
+  let high = -Infinity;
+  for (const value of values) {
+    if (value === null) continue;
+    low = Math.min(low, value);
+    high = Math.max(high, value);
+  }
+  if (low > high) return null;
+  return low === high ? text(low) : `from ${text(low)} to ${text(high)}`;
+}
+
+/** The charts' words for someone who can't see them. */
+function signalSummary(data: ChartData, names: Record<string, string>): string {
+  const time = new Map<string, number>();
+  for (const stop of data.stops) {
+    const label = silent(stop) ? "no report" : stop.ap === null ? "access point not reported" : apLabel(stop.ap, names);
+    time.set(label, (time.get(label) ?? 0) + stop.to - stop.from);
+  }
+  const parts = [...time].sort((a, b) => b[1] - a[1]);
+  const shares = shareTexts(parts.map(([, ms]) => ms));
+  const signal = rangeText(data.stops.map((stop) => stop.signal), dbmText);
+  return `${parts.map(([label], i) => `${label} ${shares[i]}`).join(", ")} of this time.${signal ? ` Signal ${signal}.` : ""}`;
+}
+
+function countMarks(marks: ChartMark[], kind: ChartMark["kind"]): number {
+  return marks.reduce((sum, mark) => sum + (mark.kind === kind ? mark.count : 0), 0);
 }
 
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
 
+/** Every chart is this wide in its own units, whatever time it shows. */
+const WIDTH = 1000;
 /** Signal chart: 50 units tall, −40 dBm at the top and −90 at the bottom. */
 const SIGNAL_H = 50;
 /** Power chart: 0 to 22 dBm. */
 const POWER_H = 22;
+/** Battery chart: 0 to 100%, and room for the line at 100. */
+const BATTERY_H = 104;
+
+type Paint = { area: string; edge: string };
+
+/** One path per color: the area under a value, faint, and its top edge, solid. */
+class Paths {
+  readonly byColor = new Map<string, Paint>();
+
+  add(color: string, x: number, width: number, y: number, height: number, edge: number | null) {
+    const path = this.byColor.get(color) ?? { area: "", edge: "" };
+    path.area += `M${x} ${y}h${width}V${height}h-${width}z`;
+    if (edge !== null) path.edge += `M${x} ${y}h${width}v${edge}h-${width}z`;
+    this.byColor.set(color, path);
+  }
+}
+
+function Areas({ paths }: { paths: Paths }) {
+  return [...paths.byColor].map(([color, path]) => (
+    <g key={color} fill={color}>
+      <path d={path.area} fillOpacity={path.edge ? 0.28 : 0.45} />
+      {path.edge ? <path d={path.edge} /> : null}
+    </g>
+  ));
+}
+
+const AXIS = "relative w-[38px] flex-none text-[11px] leading-3 text-muted";
 
 /**
- * The signal chart and, under it on the same time scale, the transmit power chart. One point in
- * time is read on both: by the pointer over either, or with the arrow keys on the slider that
- * covers them.
+ * The signal, the transmit power and the battery, one under the other on the same time scale. One
+ * point in time is read on all of them: by the pointer over any, or with the arrow keys on the
+ * slider that covers them.
  */
 function Charts({
   name,
-  hours,
-  history,
+  data,
+  names,
   slots,
-  win,
-  signal: hasSignal,
-  power: hasPower,
+  span,
+  live,
+  stepHours,
+  battery,
 }: {
   name: string;
-  hours: SwitchHours;
-  history: ApHistory;
+  data: ChartData;
+  /** The access points' names. */
+  names: Record<string, string>;
   slots: Map<string, ApSlot>;
-  win: HistoryWindow;
-  /** The switch has access point history: draw the signal chart. */
-  signal: boolean;
-  /** It has transmit power history: draw that chart. */
-  power: boolean;
+  /** The time they show, in words. */
+  span: string;
+  /** It ends now. */
+  live: boolean;
+  /** Hours per step where the hourly history fills in. */
+  stepHours: number;
+  /** null: the switch never reported a level, so there is no battery chart. */
+  battery: { fullAt: string | null } | null;
 }) {
   const ids = useId();
-  const [at, setAt] = useState<number | null>(null);
-  // Another window starts without a point picked. The charts stay mounted: a refresh that only
-  // renumbers the hours must not take the keyboard away from them.
-  const shown = `${win.from}-${win.to}`;
-  const [seen, setSeen] = useState(shown);
-  if (shown !== seen) {
-    setSeen(shown);
-    setAt(null);
-  }
-  const steps = chartSteps(hours, win);
-  const count = steps.length;
-  const step = at !== null && at < count ? steps[at] : null;
-  const stepHours = chartStepHours(win);
-  // A chart with nothing to draw in this time is left out; the text beside it says so.
-  const signal = hasSignal && steps.some((s) => s.ap !== null);
-  const power = hasPower && steps.some((s) => s.power !== null);
-  const every = stepHours <= 1 ? "per hour" : `every ${stepHours} h`;
+  const [picked, setAt] = useState<number | null>(null);
+  const { from, to, stops, marks } = data;
+  const last = stops.length - 1;
+  // The moment being read, ms. A refresh moves the charts along under it; one that just left at the
+  // start stays there. Another window drops it.
+  const near = (to - from) / 100;
+  const at = picked !== null && picked >= from - near && picked <= to + near ? clamp(picked, from, to) : null;
+  if (at !== null && at !== picked) setAt(at);
+  const index = at === null ? null : stopAt(stops, at);
+  const stop = index === null ? null : stops[index];
+  const middle = (i: number) => (stops[i].from + stops[i].to) / 2;
 
-  // One path per color: the area under the signal, faint, and its top edge, solid.
-  const areas = new Map<string, { area: string; edge: string; none: boolean }>();
+  // A chart with nothing to draw in this time is left out; the text beside it says so.
+  const signal = stops.some((s) => s.signal !== null || s.ap !== null);
+  const power = stops.some((s) => s.power !== null);
+  const level = battery !== null && stops.some((s) => s.battery !== null);
+  const x = (ms: number) => Math.round(((ms - from) / (to - from)) * WIDTH * 100) / 100;
+
+  const signalPaths = new Paths();
+  const powerPaths = new Paths();
+  const batteryPaths = new Paths();
   let limitLine = "";
-  let powerArea = "";
-  let powerEdge = "";
-  steps.forEach((s, k) => {
-    if (signal && s.ap !== null) {
-      const none = s.ap === AP_NONE || s.signal === null;
-      const color = apColor(slots, none ? AP_NONE : s.ap);
-      const path = areas.get(color) ?? { area: "", edge: "", none };
-      const y = none ? 0 : clamp(-40 - (s.signal as number), 1, SIGNAL_H - 3);
-      path.area += `M${k} ${y}h1.02V${SIGNAL_H}h-1.02z`;
-      if (!none) path.edge += `M${k} ${y}h1.02v2.6h-1.02z`;
-      areas.set(color, path);
+  for (const s of stops) {
+    const left = x(s.from);
+    // A hair wider, so that no seam shows between two.
+    const width = Math.round((Math.max(x(s.to) - left, 0.6) + 0.15) * 100) / 100;
+    if (s.ap === AP_NONE) signalPaths.add(apColor(slots, AP_NONE), left, width, 0, SIGNAL_H, null);
+    else if (s.signal !== null) {
+      const color = s.ap === null ? "var(--ap-neutral)" : apColor(slots, s.ap);
+      signalPaths.add(color, left, width, clamp(-40 - s.signal, 1, SIGNAL_H - 3), SIGNAL_H, 2.6);
     }
-    if (power && s.power !== null) {
-      const y = POWER_H - clamp(s.power, 0, POWER_H - 1);
-      powerArea += `M${k} ${y}h1.02V${POWER_H}h-1.02z`;
-      powerEdge += `M${k} ${y}h1.02v1.3h-1.02z`;
-      if (s.limit !== null) limitLine += `M${k} ${clamp(POWER_H - s.limit - 1.9, 0, POWER_H - 1.3)}h1.02v1.3h-1.02z`;
-    }
-  });
+    if (s.power !== null) powerPaths.add("var(--muted)", left, width, POWER_H - clamp(s.power, 0, POWER_H - 1), POWER_H, 1.3);
+    if (s.limit !== null) limitLine += `M${left} ${clamp(POWER_H - s.limit - 1.9, 0, POWER_H - 1.3)}h${width}v1.3h-${width}z`;
+    if (s.battery !== null) batteryPaths.add(levelColor(s.battery), left, width, Math.min(BATTERY_H - s.battery, BATTERY_H - 6), BATTERY_H, 6);
+  }
 
   function point(event: PointerEvent<HTMLDivElement>) {
     const box = event.currentTarget.getBoundingClientRect();
     if (box.width <= 0) return;
-    setAt(clamp(Math.floor(((event.clientX - box.left) / box.width) * count), 0, count - 1));
+    setAt(from + clamp((event.clientX - box.left) / box.width, 0, 1) * (to - from));
   }
   function leave(event: PointerEvent<HTMLDivElement>) {
     // A finger lifting keeps what it picked; a mouse leaving clears it.
     if (event.pointerType === "mouse") setAt(null);
   }
 
-  const marker = step ? <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 w-px bg-foreground" style={{ left: `${(((at as number) + 0.5) / count) * 100}%` }} /> : null;
-  const box = "relative min-w-0 flex-1 touch-pan-y overflow-hidden rounded-[5px] border border-line bg-cream";
-  const axis = "relative w-[38px] flex-none text-[11px] leading-3 text-muted";
-  const readout = [signal && step ? stepText(step, history) : null, power && step ? powerText(step) : null].filter(Boolean).join(" · ");
-  const from = stampText(history, win.from);
-  const to = win.to === HISTORY_HOURS ? "Now" : stampText(history, win.to);
-
-  if (!signal && !power) {
-    // With access point history, the list beside this already says there are no reports.
-    return hasSignal ? null : <p className="text-sm text-muted">No transmit power reports in this time. Pick a longer one.</p>;
+  if (!signal && !power && !level) {
+    return <p className="text-sm text-muted">No check-ins in this time. Pick a longer one.</p>;
   }
+
+  const lines = (kind: ChartMark["kind"]) => marks.filter((mark) => mark.kind === kind).map((mark) => `M${x(mark.at)} 0V100`).join("");
+  const dropLines = lines("drop");
+  const restartLines = lines("restart");
+  const over = (
+    <>
+      {marks.length > 0 ? (
+        <svg aria-hidden="true" viewBox={`0 0 ${WIDTH} 100`} preserveAspectRatio="none" className="pointer-events-none absolute inset-0 size-full" fill="none">
+          <path d={restartLines} stroke="var(--foreground)" strokeWidth={1.5} strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
+          <path d={dropLines} stroke="var(--danger)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+        </svg>
+      ) : null}
+      {stop ? (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 w-px bg-foreground"
+          style={{ left: `${(((at as number) - from) / (to - from)) * 100}%` }}
+        />
+      ) : null}
+    </>
+  );
+  const box = {
+    className: "relative min-w-0 flex-1 touch-pan-y overflow-hidden rounded-[5px] border border-line bg-cream",
+    onPointerMove: point,
+    onPointerDown: point,
+    onPointerLeave: leave,
+  };
+  const every = stepHours <= 1 ? "per hour" : `every ${stepHours} h`;
+  // Where the console has only hours: all of it, or the part before the first check-in it kept.
+  const hourly =
+    data.hourlyUntil === null ? "" : data.hourlyUntil >= to ? `, average ${every}` : `, average ${every} until ${momentText(data.hourlyUntil)}`;
+  const now = live ? "Now" : momentText(to);
+  const readout = stop
+    ? [stopText(stop, names), power ? powerText(stop) : null, level ? levelText(stop) : null].filter(Boolean).join(" · ")
+    : "";
+  const dropCount = countMarks(marks, "drop");
+  const restartCount = countMarks(marks, "restart");
+  const happened = [dropCount ? plural(dropCount, "Wi-Fi drop") : null, restartCount ? plural(restartCount, "restart") : null].filter(Boolean).join(", ");
+  const limited = rangeText(stops.map((s) => s.limit), dbmText);
+  const powers = rangeText(stops.map((s) => s.power), dbmText);
+  const levels = rangeText(stops.map((s) => s.battery), (value) => `${value}%`);
+  // Under the first chart, whichever it is.
+  const times = (
+    <div className="mr-[46px] flex justify-between gap-2 text-xs text-muted">
+      <span>{momentText(from)}</span>
+      <span className="text-center text-foreground">{stop ? stopText(stop, names) : signal ? `Signal${hourly}` : null}</span>
+      <span>{now}</span>
+    </div>
+  );
+
   return (
     <div className="relative flex flex-col gap-1.5 rounded-md has-focus-visible:outline-2 has-focus-visible:outline-offset-4 has-focus-visible:outline-filament">
       <input
         type="range"
         className="sr-only"
         min={0}
-        max={count - 1}
+        max={last}
         step={1}
-        value={step ? (at as number) : count - 1}
+        value={index ?? last}
         aria-label={`Point in time on the charts of ${name}`}
-        aria-valuetext={step ? readout : `${to}. Use the arrow keys to read a point in time.`}
+        aria-valuetext={stop ? readout : `${now}. Use the arrow keys to read a point in time.`}
         aria-describedby={`${ids}-keys`}
-        onChange={(event) => setAt(Number(event.target.value))}
-        onFocus={() => setAt((known) => known ?? count - 1)}
+        onChange={(event) => setAt(middle(Number(event.target.value)))}
+        onFocus={() => setAt((known) => known ?? middle(last))}
         onBlur={() => setAt(null)}
         onKeyDown={(event) => {
           if (event.key === "Escape") setAt(null);
@@ -395,69 +516,56 @@ function Charts({
       {signal ? (
         <>
           <div className="flex gap-2">
-            <div className={`${box} h-[88px]`} onPointerMove={point} onPointerDown={point} onPointerLeave={leave}>
+            <div {...box} className={`${box.className} h-[88px]`}>
               <svg
                 role="img"
-                aria-label={`Access point and signal of ${name}, ${windowText(history, win)}. ${signalSummary(steps, history)}`}
-                viewBox={`0 0 ${count} ${SIGNAL_H}`}
+                aria-label={`Access point and signal of ${name}, ${span}. ${signalSummary(data, names)}${happened ? ` ${happened}.` : ""}`}
+                viewBox={`0 0 ${WIDTH} ${SIGNAL_H}`}
                 preserveAspectRatio="none"
                 className="absolute inset-0 size-full"
               >
-                {[...areas].map(([color, path]) => (
-                  <g key={color} fill={color}>
-                    <path d={path.area} fillOpacity={path.none ? 0.45 : 0.28} />
-                    {path.edge ? <path d={path.edge} /> : null}
-                  </g>
-                ))}
+                <Areas paths={signalPaths} />
               </svg>
               {/* −67 and −75 dBm: where strong ends and weak begins. */}
               <div aria-hidden="true" className="absolute inset-x-0 top-[54%] border-t border-dashed border-muted opacity-60" />
               <div aria-hidden="true" className="absolute inset-x-0 top-[70%] border-t border-dashed border-muted opacity-60" />
-              {marker}
+              {over}
             </div>
-            <div aria-hidden="true" className={axis}>
+            <div aria-hidden="true" className={AXIS}>
               <span className="absolute top-[20%]">Strong</span>
               <span className="absolute top-[55%]">Fair</span>
               <span className="absolute top-[78%]">Weak</span>
             </div>
           </div>
-          <div className="mr-[46px] flex justify-between gap-2 text-xs text-muted">
-            <span>{from}</span>
-            <span className="text-center text-foreground">{step ? stepText(step, history) : `Signal, average ${every}`}</span>
-            <span>{to}</span>
-          </div>
+          {times}
         </>
       ) : null}
       {power ? (
         <div className={`flex flex-col gap-1.5 ${signal ? "mt-2" : ""}`}>
-          <div className="text-xs font-medium">{step ? powerText(step) : `Transmit power, highest ${every}, dBm`}</div>
+          <div className="text-xs font-medium">
+            {stop ? powerText(stop) : `Transmit power${hourly.replace("average", "highest")}, dBm`}
+          </div>
           <div className="flex gap-2">
-            <div className={`${box} h-[46px]`} onPointerMove={point} onPointerDown={point} onPointerLeave={leave}>
+            <div {...box} className={`${box.className} h-[46px]`}>
               <svg
                 role="img"
-                aria-label={`Transmit power of ${name}, ${windowText(history, win)}. ${powerSummary(steps)}`}
-                viewBox={`0 0 ${count} ${POWER_H}`}
+                aria-label={`Transmit power of ${name}, ${span}: ${powers}.${limited ? ` Limited on battery to ${limited.replace(/^from /, "")} in part of it.` : ""}`}
+                viewBox={`0 0 ${WIDTH} ${POWER_H}`}
                 preserveAspectRatio="none"
                 className="absolute inset-0 size-full"
               >
-                <path d={powerArea} fill="var(--ap-none)" fillOpacity={0.28} />
-                <path d={powerEdge} fill="var(--muted)" />
+                <Areas paths={powerPaths} />
                 <path d={limitLine} fill="var(--warn)" />
               </svg>
-              {marker}
+              {over}
             </div>
-            <div aria-hidden="true" className={axis}>
+            <div aria-hidden="true" className={AXIS}>
               <span className="absolute top-0.5">20</span>
               <span className="absolute top-3.5">14</span>
               <span className="absolute top-[25px]">8.5</span>
             </div>
           </div>
-          {signal ? null : (
-            <div className="mr-[46px] flex justify-between gap-2 text-xs text-muted">
-              <span>{from}</span>
-              <span>{to}</span>
-            </div>
-          )}
+          {signal ? null : times}
           {limitLine ? (
             <div className="flex items-center gap-1.5 text-xs text-muted">
               <span aria-hidden="true" className="h-[3px] w-3.5 flex-none bg-warn" />
@@ -466,6 +574,63 @@ function Charts({
           ) : null}
         </div>
       ) : null}
+      {battery && level ? (
+        <div className={`flex flex-col gap-1.5 ${signal || power ? "mt-2" : ""}`}>
+          <div className="flex flex-wrap justify-between gap-x-3 text-xs">
+            <span className={`font-medium ${stop && batteryLow(stop.battery) ? batteryTone(stop.battery) : ""}`}>{stop ? levelText(stop) : "Battery"}</span>
+            {battery.fullAt ? <span className="mr-[46px] text-muted">Last at 100%: {momentText(Date.parse(battery.fullAt))}</span> : null}
+          </div>
+          <div className="flex gap-2">
+            <div {...box} className={`${box.className} h-[56px]`}>
+              <svg
+                role="img"
+                aria-label={`Battery of ${name}, ${span}: ${levels}.`}
+                viewBox={`0 0 ${WIDTH} ${BATTERY_H}`}
+                preserveAspectRatio="none"
+                className="absolute inset-0 size-full"
+              >
+                <Areas paths={batteryPaths} />
+              </svg>
+              {/* Where it counts as low. */}
+              <div
+                aria-hidden="true"
+                className="absolute inset-x-0 border-t border-dashed border-muted opacity-60"
+                style={{ top: `${((BATTERY_H - BATTERY_LOW) / BATTERY_H) * 100}%` }}
+              />
+              {over}
+            </div>
+            <div aria-hidden="true" className={AXIS}>
+              <span className="absolute top-0">100%</span>
+              <span className="absolute top-[23px]">50</span>
+              <span className="absolute top-[40px]">20</span>
+            </div>
+          </div>
+          {signal || power ? null : times}
+        </div>
+      ) : battery ? (
+        <p className="mt-1.5 text-xs text-muted">No battery level in this time. A Round connected to a computer reports none.</p>
+      ) : null}
+      {happened ? (
+        <div className="mt-0.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+          {dropCount ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span aria-hidden="true" className="h-3 flex-none border-l-2 border-danger" />
+              {plural(dropCount, "Wi-Fi drop")}
+            </span>
+          ) : null}
+          {restartCount ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span aria-hidden="true" className="h-3 flex-none border-l-2 border-dashed border-foreground" />
+              {plural(restartCount, "restart")}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
+}
+
+/** The battery's own color: green, then the colors its icon takes when it is low. */
+function levelColor(level: number): string {
+  return level <= BATTERY_EMPTY ? "var(--danger)" : level <= BATTERY_LOW ? "var(--warn)" : "var(--ok)";
 }

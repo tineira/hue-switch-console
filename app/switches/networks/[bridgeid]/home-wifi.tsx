@@ -6,11 +6,14 @@ import { AccessPointsOverTime } from "@/app/switches/networks/[bridgeid]/access-
 import { ChangeProgress } from "@/app/switches/networks/[bridgeid]/change-progress";
 import { apColor } from "@/app/switches/networks/[bridgeid]/over-time-layout";
 import { SwitchHistory, type HistoryLoad } from "@/app/switches/networks/[bridgeid]/switch-history";
+import { useSwitchReports } from "@/app/switches/networks/[bridgeid]/use-switch-reports";
 import { BackupBanner } from "@/app/switches/wifi-panel";
 import { staleText, wifiSignalCompact, type SignalLevel, type WifiSignalCompact } from "@/lib/wifi-signal";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON, DANGER_BUTTON, WifiNetworkForm } from "@/app/switches/wifi-network-form";
 import { SYNC_REFRESH_MS } from "@/lib/config-sync";
 import { submitNetwork, submitReenter, type NetworkForm, type SubmitOutcome } from "@/lib/wifi-actions";
+import { reportRange } from "@/lib/switch-reports";
+import { SORT_START, sortSwitches, type SortColumn, type SwitchSort } from "@/lib/switch-sort";
 import { apSlots, presetWindow, rebaseWindow, type ApHistory, type ApSlot, type HistoryWindow } from "@/lib/wifi-history";
 import {
   cancelChange,
@@ -107,9 +110,6 @@ const ROLE_TAG: Record<WifiRole, string> = {
  */
 const HISTORY_REFRESH_MS = 10 * 60_000;
 
-/** The section the diagram's author renders (access-points-over-time.tsx). */
-const DIAGRAM_ID = "access-points-over-time";
-
 /** The answer has the history's shape: anything else counts as a failed load. */
 function isHistory(data: unknown): data is ApHistory {
   const history = data as Partial<ApHistory> | null;
@@ -135,11 +135,14 @@ export function HomeWifi({
   bridgeid,
   label,
   latest,
+  openMac = null,
 }: {
   bridgeid: string;
   /** The Bridge's console-only display name, if it has one. */
   label: string | null;
   latest: { round: string; simple: string };
+  /** The switch whose row the page opens with. */
+  openMac?: string | null;
 }) {
   const [home, setHome] = useState<HomeNetworks | null>(null);
   /** The browser clock for "reported 3 h ago" in the table, set by an effect (never during render). */
@@ -160,18 +163,16 @@ export function HomeWifi({
   const [history, setHistory] = useState<ApHistory | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
   /** The time the open rows and the diagram show: one window for the page. */
-  const [win, setWin] = useState<HistoryWindow>(() => presetWindow("7d"));
+  const [win, setWin] = useState<HistoryWindow>(() => presetWindow("24h"));
   /** What the diagram holds on: "mac:<mac>" or "ap:<id>". */
   const [pinned, setPinned] = useState<string | null>(null);
-  /** Counts the "Show in the diagram" clicks: each one is a request, also for the same switch. */
-  const [showAsk, setShowAsk] = useState(0);
   /**
    * The access points' names, for the whole page: whatever came last, the history's (all of
    * them), the poll's (those the switches are on now) or one just saved here.
    */
   const [apNames, setApNames] = useState<Record<string, string>>({});
   /** Rows of the Switches table that are open, by mac. */
-  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set());
+  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set(openMac ? [openMac] : []));
   const historySeq = useRef(0);
   /** The history on screen, and when it was last asked for, with or without an answer (0: never). */
   const shown = useRef<{ history: ApHistory | null; at: number }>({ history: null, at: 0 });
@@ -295,14 +296,6 @@ export function HomeWifi({
   function retryHistory() {
     setHistoryError(null);
     void loadHistory();
-  }
-
-  /** "Show in the diagram": holds the diagram on this switch and goes to it. */
-  function showInDiagram(mac: string) {
-    setPinned(`mac:${mac}`);
-    setShowAsk((n) => n + 1);
-    const calm = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    document.getElementById(DIAGRAM_ID)?.scrollIntoView?.({ block: "start", behavior: calm ? "auto" : "smooth" });
   }
 
   // The clock for how old a switch's Wi-Fi report is; a minute is fine for "reported 3 h ago".
@@ -586,11 +579,6 @@ export function HomeWifi({
         )}
       </nav>
       <h1 className="text-2xl font-semibold tracking-tight">Wi-Fi networks</h1>
-      <p className="max-w-3xl text-sm text-muted">
-        The networks {home ? `the ${plural(home.switches.length, "switch", "switches")}` : "the switches"} on this Bridge can
-        join. A switch that can&apos;t join one tries the next. Passwords are sealed in this browser for each switch: the
-        console stores none and can&apos;t read them.
-      </p>
     </div>
   );
 
@@ -951,7 +939,7 @@ export function HomeWifi({
           onWindow={setWin}
           openRows={openRows}
           onOpenRows={setOpenRows}
-          onShow={showInDiagram}
+          goTo={openMac}
         />
       )}
       {total === 0 || !diagram ? null : namedHistory ? (
@@ -965,11 +953,10 @@ export function HomeWifi({
           onPin={setPinned}
           onDrag={windowDrag}
           onNamed={named}
-          show={showAsk}
         />
       ) : (
         // Until the history is here (or when it couldn't load), the diagram's place says so.
-        <section id={DIAGRAM_ID} aria-label="Access points over time" className="flex flex-col gap-2 rounded-xl border border-line bg-cream p-4">
+        <section aria-label="Access points over time" className="flex flex-col gap-2 rounded-xl border border-line bg-cream p-4">
           <h2 className="text-base font-medium">Access points over time</h2>
           {historyLoad.status === "error" ? (
             <p role="alert" className="text-sm text-danger">
@@ -1093,10 +1080,6 @@ function Overview({
           />
         ))}
       </section>
-      <p className="-mt-2 text-xs text-muted">
-        Switches use 2.4 GHz only. Same name and password on every access point of a mesh? That is one network: you
-        don&apos;t need a secondary.
-      </p>
     </div>
   );
 }
@@ -1381,7 +1364,7 @@ function SwitchesTable({
   onWindow,
   openRows,
   onOpenRows,
-  onShow,
+  goTo,
 }: {
   home: HomeNetworks;
   latest: { round: string; simple: string };
@@ -1397,8 +1380,8 @@ function SwitchesTable({
   /** The open rows, by mac. The page keeps them, so a refresh of the table leaves them open. */
   openRows: ReadonlySet<string>;
   onOpenRows: (change: (rows: ReadonlySet<string>) => ReadonlySet<string>) => void;
-  /** "Show in the diagram" of a switch. */
-  onShow: (mac: string) => void;
+  /** The switch the page was opened for: its row is scrolled to, once. */
+  goTo: string | null;
 }) {
   const ids = useId();
   const scroller = useRef<HTMLDivElement>(null);
@@ -1412,6 +1395,19 @@ function SwitchesTable({
   const columns = COLUMNS.filter(({ id }) => (id === "ap" ? showAp : id === "signal" || id === "drops" ? showReport : true));
   const widths = columns.reduce((sum, column) => sum + column.width, 0);
   const allOpen = home.switches.every((item) => openRows.has(item.mac));
+  const [sort, setSort] = useState<SwitchSort>({ column: "switch", down: false });
+  const sorted = sortSwitches(home, names, sort);
+  const target = useRef<HTMLTableRowElement>(null);
+
+  useEffect(() => {
+    target.current?.scrollIntoView?.({ block: "start" });
+    target.current?.querySelector("button")?.focus({ preventScroll: true });
+  }, []);
+
+  /** The active column turns around; another one starts at the end that asks for attention. */
+  function sortBy(column: SortColumn) {
+    setSort((now) => (now.column === column ? { column, down: !now.down } : { column, down: SORT_START[column] === "down" }));
+  }
 
   useEffect(() => {
     const box = scroller.current;
@@ -1452,23 +1448,33 @@ function SwitchesTable({
                 <th
                   key={column.id}
                   scope="col"
-                  className={`py-2.5 pr-3 font-medium ${i === 0 ? "pl-12" : "pl-3"}`}
+                  aria-sort={sort.column === column.id ? (sort.down ? "descending" : "ascending") : undefined}
+                  className={`py-1 pr-1 font-medium ${i === 0 ? "pl-10" : "pl-1"}`}
                   style={{ width: `${(column.width / widths) * 100}%` }}
                 >
-                  {column.label}
+                  <button
+                    type="button"
+                    title={`Sort by ${column.label.toLowerCase()}`}
+                    className={`inline-flex min-h-7 max-w-full items-center gap-1 rounded-md px-2 text-left hover:text-filament ${sort.column === column.id ? "text-foreground" : ""}`}
+                    onClick={() => sortBy(column.id)}
+                  >
+                    {column.label}
+                    {sort.column === column.id ? <SortArrow down={sort.down} /> : null}
+                  </button>
                 </th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {home.switches.map((item) => {
+            {sorted.map((item) => {
               const open = openRows.has(item.mac);
               const name = switchName(item);
               const panel = `${ids}-${item.mac}`;
               return (
                 <Fragment key={item.mac}>
                   <tr
-                    className="cursor-pointer border-t border-line hover:bg-background"
+                    ref={item.mac === goTo ? target : undefined}
+                    className="cursor-pointer scroll-mt-4 border-t border-line hover:bg-background"
                     // The whole row opens it for a pointer; the button is the control, for everyone.
                     onClick={(event: MouseEvent<HTMLTableRowElement>) => {
                       if (!(event.target as HTMLElement).closest("a, button")) toggle(item.mac);
@@ -1499,9 +1505,7 @@ function SwitchesTable({
                             <path d="M6 3.5 10.5 8 6 12.5" />
                           </svg>
                         </button>
-                        <Link href={`/switches/${item.mac}`} className="min-w-0 break-words font-medium hover:text-filament">
-                          {name}
-                        </Link>
+                        <span className="min-w-0 break-words font-medium">{name}</span>
                         <span className="flex-none text-xs text-muted">{productName(item.product)}</span>
                       </div>
                     </th>
@@ -1523,7 +1527,7 @@ function SwitchesTable({
                     <tr id={panel} className="bg-background">
                       <td colSpan={columns.length} className="p-0">
                         <div className="sticky left-0 box-border px-4 pb-5 pt-3.5 sm:pl-12 sm:pr-5" style={{ width: boxWidth ?? undefined }}>
-                          <SwitchHistory item={item} load={load} onRetry={onRetry} win={win} onWindow={onWindow} onShow={() => onShow(item.mac)} />
+                          <OpenRow item={item} load={load} onRetry={onRetry} win={win} onWindow={onWindow} />
                         </div>
                       </td>
                     </tr>
@@ -1536,6 +1540,22 @@ function SwitchesTable({
       </div>
       <Legend showReport={showReport} />
     </section>
+  );
+}
+
+/** An open row: it loads the switch's check-ins for as long as it is open. */
+function OpenRow(props: { item: HomeSwitch; load: HistoryLoad; onRetry: () => void; win: HistoryWindow; onWindow: (win: HistoryWindow) => void }) {
+  const { item, load, win } = props;
+  // A window in the past is dated by the history; before that is here, the page's is the last hours.
+  const range = reportRange(load.status === "ready" ? load.history : { start: new Date(0).toISOString() }, win);
+  return <SwitchHistory {...props} reports={useSwitchReports(item.mac, range)} />;
+}
+
+function SortArrow({ down }: { down: boolean }) {
+  return (
+    <svg aria-hidden="true" width={10} height={10} viewBox="0 0 10 10" fill="currentColor" className={`flex-none ${down ? "rotate-180" : ""}`}>
+      <path d="M5 2 9 8H1z" />
+    </svg>
   );
 }
 

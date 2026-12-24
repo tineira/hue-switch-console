@@ -66,6 +66,7 @@ import {
   WifiBridgeLink,
   useHomeWifi,
   wifiBadge,
+  wifiNetworksHref,
 } from "@/app/switches/wifi-panel";
 import { firmwareChangelogHref } from "@/lib/changelog-href";
 import { roundGestureLabel } from "@/lib/page-controls";
@@ -1326,6 +1327,7 @@ export function SwitchesWorkspace({
                   level={batteryFor(selected)}
                   lastSeenAt={syncFor(selected).last_seen_at}
                   nowMs={now}
+                  historyHref={selected.bridgeid ? `${wifiNetworksHref(selected.bridgeid)}?switch=${selected.mac}` : null}
                 />
                 {(() => {
                   const wifi = wifiFor(selected);

@@ -94,27 +94,17 @@ function Harness({
   initial,
   start,
   pin = null,
-  pinOutside = "mac:02",
 }: {
   initial: ApHistory;
   start?: HistoryWindow;
   pin?: string | null;
-  /** What the button outside the section pins. */
-  pinOutside?: string;
 }) {
   const [history, setHistory] = useState(initial);
   const [win, setWin] = useState(start ?? presetWindow("7d"));
   const [pinned, setPinned] = useState<string | null>(pin);
-  const [show, setShow] = useState(0);
   return (
     <>
       <output data-testid="state">{`${win.from}-${win.to} ${pinned}`}</output>
-      <button type="button" onClick={() => {
-          setPinned(pinOutside);
-          setShow((n) => n + 1);
-        }}>
-        pin outside
-      </button>
       <AccessPointsOverTime
         history={history}
         switches={LABELS}
@@ -124,7 +114,6 @@ function Harness({
         pinned={pinned}
         onPin={setPinned}
         onDrag={(active) => drags.push(active)}
-        show={show}
         onNamed={(ap, name) =>
           setHistory((known) => {
             const names = { ...known.names };
@@ -332,9 +321,9 @@ describe("the section", () => {
     const to = screen.getByRole("slider", { name: "End of the time window" });
     expect(from.getAttribute("aria-valuenow")).toBe("552");
     expect(from.getAttribute("aria-valuetext")).toBe("Dec 16, 15:00");
-    expect(from.getAttribute("aria-valuemax")).toBe("714");
+    expect(from.getAttribute("aria-valuemax")).toBe("717");
     expect(to.getAttribute("aria-valuetext")).toBe("Now");
-    expect(to.getAttribute("aria-valuemin")).toBe("558");
+    expect(to.getAttribute("aria-valuemin")).toBe("555");
 
     fireEvent.keyDown(from, { key: "ArrowRight" });
     expect(state()).toBe("553-720 null");
@@ -343,13 +332,13 @@ describe("the section", () => {
     fireEvent.keyDown(to, { key: "ArrowLeft" });
     expect(state()).toBe("529-719 null");
     expect(to.getAttribute("aria-valuetext")).toBe("Dec 23, 14:00");
-    // An edge stops six hours from the other.
+    // An edge stops three hours from the other.
     fireEvent.keyDown(to, { key: "Home" });
-    expect(state()).toBe("529-535 null");
+    expect(state()).toBe("529-532 null");
     fireEvent.keyDown(from, { key: "End" });
-    expect(state()).toBe("529-535 null");
+    expect(state()).toBe("529-532 null");
     fireEvent.keyDown(from, { key: "Home" });
-    expect(state()).toBe("0-535 null");
+    expect(state()).toBe("0-532 null");
   });
 
   it("draws, moves and resizes the window with the pointer", () => {
@@ -362,7 +351,7 @@ describe("the section", () => {
     // Outside the window: a new one, once it is six hours long.
     pointer("pointerDown", track, 100);
     expect(drags).toEqual([true]);
-    pointer("pointerMove", track, 103);
+    pointer("pointerMove", track, 102);
     expect(state()).toBe("552-720 null");
     pointer("pointerMove", track, 40);
     expect(state()).toBe("40-100 null");
@@ -391,7 +380,7 @@ describe("the section", () => {
     pointer("pointerMove", to, 300);
     expect(state()).toBe("0-300 null");
     pointer("pointerMove", to, 2);
-    expect(state()).toBe("0-6 null");
+    expect(state()).toBe("0-3 null");
     pointer("pointerUp", to, 2);
     // Every drag told the page when it started and when it ended, so a newer history can wait.
     expect(drags).toEqual([true, false, true, false, true, false, true, false]);
@@ -417,7 +406,7 @@ describe("the section", () => {
     ]);
     expect(readout()).toBe("Living room carries the most: 1.5 of 2 switches on average. Study splits its time between access points.");
     expect(screen.getByText(/Garage is not shown: it reported nothing in this time\. Laundry doesn't report its access points: it needs Simple 0\.11\.0 or later\./)).toBeTruthy();
-    expect(screen.getByText(/Every switch has the same height; a band is the share/)).toBeTruthy();
+    expect(screen.queryByText(/Every switch has the same height|Time without power/)).toBeNull();
   });
 
   it("reads an item on focus and hover, and pins it on click", () => {
@@ -471,42 +460,6 @@ describe("the section", () => {
       ["Garage", "–No time", "90% -70 dBm", "10%"],
       ["Switches on average", "1.5", "1.4", "0.1"],
     ]);
-    expect(screen.queryByText(/Every switch has the same height/)).toBeNull();
-    expect(screen.getByText(/Time without power is not counted/)).toBeTruthy();
-  });
-
-  it("comes back to the diagram for a pin set outside it, and takes the keyboard to the pinned item", () => {
-    render(<Harness initial={home()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Table" }));
-    const outside = screen.getByRole("button", { name: "pin outside" });
-    outside.focus();
-    fireEvent.click(outside);
-    expect(pressed("Diagram")).toBe("true");
-    expect(pressed("Study")).toBe("true");
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Study" }));
-    expect(readout()).toMatch(/^Study: /);
-    // Asked again for the same switch after going to the table: the diagram and the focus come back.
-    fireEvent.click(screen.getByRole("button", { name: "Table" }));
-    expect(screen.queryByRole("button", { name: "Study" })).toBeNull();
-    outside.focus();
-    fireEvent.click(outside);
-    expect(state()).toBe("552-720 mac:02");
-    expect(pressed("Diagram")).toBe("true");
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Study" }));
-    // Escape still lets go of the pin from there.
-    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    expect(state()).toBe("552-720 null");
-  });
-
-  it("takes the keyboard to the heading when the window doesn't show the pinned switch", () => {
-    render(<Harness initial={home()} pinOutside="mac:03" />);
-    const outside = screen.getByRole("button", { name: "pin outside" });
-    outside.focus();
-    fireEvent.click(outside);
-    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Access points over time" }));
-    expect(readout()).toBe("Garage: no report in this time.");
-    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    expect(state()).toBe("552-720 null");
   });
 
   it("leaves the focus alone for a pin made inside it, and for one it starts with", () => {

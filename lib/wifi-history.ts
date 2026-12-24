@@ -43,7 +43,7 @@ export type ApHistory = {
 /** Hours of the history from `from` up to, not including, `to`; `to` = 720 ends now. */
 export type HistoryWindow = { from: number; to: number };
 
-export const MIN_WINDOW_HOURS = 6;
+export const MIN_WINDOW_HOURS = 3;
 
 export const WINDOW_PRESETS: { id: ApPeriodId; label: string; hours: number }[] = AP_PERIODS.map(({ id, label, ms }) => ({
   id,
@@ -53,7 +53,7 @@ export const WINDOW_PRESETS: { id: ApPeriodId; label: string; hours: number }[] 
 
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
 
-/** The last 24 hours, 7 days or 30 days. */
+/** The last 3 or 24 hours, 7 days or 30 days. */
 export function presetWindow(id: ApPeriodId): HistoryWindow {
   const hours = WINDOW_PRESETS.find((preset) => preset.id === id)?.hours ?? HISTORY_HOURS;
   return { from: HISTORY_HOURS - hours, to: HISTORY_HOURS };

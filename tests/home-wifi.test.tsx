@@ -110,7 +110,7 @@ describe("HomeWifi: signal and drops in the Switches table", () => {
     expect(within(table()).queryByRole("columnheader", { name: "Drops" })).toBeNull();
   });
 
-  const row = (name: string) => within(table()).getByRole("link", { name }).closest("tr") as HTMLElement;
+  const row = (name: string) => within(table()).getByRole("button", { name: `Details of ${name}` }).closest("tr") as HTMLElement;
   const cells = (name: string) => within(row(name)).getAllByRole("cell");
 
   it("shows each switch's signal as an icon and numbers, its drops compact, and Not reported for the rest", async () => {
@@ -160,6 +160,30 @@ describe("HomeWifi: signal and drops in the Switches table", () => {
     expect(within(row("Kitchen")).getByText("· 3 h ago")).toBeTruthy();  // visible too, for touch
   });
 
+  it("sorts by any column from its header, which says so", async () => {
+    const seenAt = new Date().toISOString();
+    const signal = (rssi: number, drops: number) => ({ wifi_signal: { rssi, drops, reason: null, uptimeMin: 180, txPower: null, txLimit: null, seenAt } });
+    view = homeOf([sw("aabbccddee01", "Kitchen", signal(-50, 0)), sw("aabbccddee02", "Hall", signal(-80, 2)), sw("aabbccddee03", "Office")]);
+    await renderPage();
+    const names = () => within(table()).getAllByRole("button", { name: /^Details of/ }).map((button) => button.getAttribute("aria-label")?.slice(11));
+    const header = (name: string) => within(table()).getByRole("columnheader", { name });
+    expect(names()).toEqual(["Hall", "Kitchen", "Office"]);
+    expect(header("Switch").getAttribute("aria-sort")).toBe("ascending");
+    fireEvent.click(within(table()).getByRole("button", { name: "Details of Office" }));
+    fireEvent.click(within(header("Drops")).getByRole("button"));
+    expect(names()).toEqual(["Hall", "Kitchen", "Office"]);
+    expect(header("Drops").getAttribute("aria-sort")).toBe("descending");
+    expect(header("Switch").getAttribute("aria-sort")).toBeNull();
+    fireEvent.click(within(header("Drops")).getByRole("button"));
+    expect(names()).toEqual(["Kitchen", "Hall", "Office"]);
+    expect(within(table()).getByRole("button", { name: "Details of Office" }).getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("starts with the networks: no introduction and no note under the cards", async () => {
+    await renderPage();
+    expect(screen.queryByText(/Passwords are sealed in this browser|2\.4 GHz only/)).toBeNull();
+  });
+
   it("shows the network in use as its role chip, with the name beside it", async () => {
     view = homeOf([sw("aabbccddee01", "Kitchen")]);  // on Primary · Casa
     await renderPage();
@@ -171,7 +195,7 @@ describe("HomeWifi: signal and drops in the Switches table", () => {
 
 describe("HomeWifi: the key of each switch as an icon", () => {
   const table = () => screen.getByRole("region", { name: "Switches on this Bridge" });
-  const row = (name: string) => within(table()).getByRole("link", { name }).closest("tr") as HTMLElement;
+  const row = (name: string) => within(table()).getByRole("button", { name: `Details of ${name}` }).closest("tr") as HTMLElement;
   const icon = (name: string) => row(name).querySelector("svg[data-key]") as SVGElement;
   const shield = (svg: SVGElement) => svg.querySelector("path") as SVGPathElement;
 
@@ -322,7 +346,7 @@ describe("HomeWifi: data from an earlier load", () => {
     expect(note.getAttribute("role")).toBe("status");
     expect(note.textContent).toContain("Couldn't load this home's Wi-Fi networks");
     // The data from the first load is still on screen.
-    expect(screen.getByRole("link", { name: "Kitchen" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Details of Kitchen" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add a backup network" })).toBeTruthy();
   });
 });

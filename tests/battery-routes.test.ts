@@ -23,6 +23,7 @@ vi.mock("@/lib/wifi-db", () => ({
 }));
 vi.mock("@/lib/wifi-flow", () => ({ wifiOnPoll: async () => null }));
 vi.mock("@/lib/wifi-ap-db", () => ({ recordApReport: async () => {}, recordTxPower: async () => {} }));
+vi.mock("@/lib/switch-reports-db", () => ({ recordReport: async () => {} }));
 
 import { GET as pollRoute } from "@/app/api/device/config/route";
 import { POST as syncRoute } from "@/app/api/switches/sync/route";

@@ -41,6 +41,7 @@ const home = (...switches: SwitchHistory[]): ApHistory => ({
 
 describe("the window", () => {
   it("presets end now, and are recognized", () => {
+    expect(presetWindow("3h")).toEqual({ from: 717, to: 720 });
     expect(presetWindow("24h")).toEqual({ from: 696, to: 720 });
     expect(presetWindow("7d")).toEqual({ from: 552, to: 720 });
     expect(presetWindow("30d")).toEqual({ from: 0, to: 720 });
@@ -49,21 +50,21 @@ describe("the window", () => {
     expect(presetOf({ from: 600, to: 720 })).toBeNull();
   });
 
-  it("clamps to whole hours, in order, at least 6 of them", () => {
+  it("clamps to whole hours, in order, at least 3 of them", () => {
     expect(clampWindow({ from: 20.4, to: 10.6 })).toEqual({ from: 11, to: 20 });
-    expect(clampWindow({ from: 100, to: 101 })).toEqual({ from: 100, to: 106 });
-    expect(clampWindow({ from: 719, to: 720 })).toEqual({ from: 714, to: 720 });
+    expect(clampWindow({ from: 100, to: 101 })).toEqual({ from: 100, to: 103 });
+    expect(clampWindow({ from: 719, to: 720 })).toEqual({ from: 717, to: 720 });
     expect(clampWindow({ from: -50, to: 900 })).toEqual({ from: 0, to: 720 });
-    expect(clampWindow({ from: -50, to: -40 })).toEqual({ from: 0, to: 6 });
+    expect(clampWindow({ from: -50, to: -40 })).toEqual({ from: 0, to: 3 });
   });
 
   it("moves without changing length, and resizes one edge", () => {
     expect(moveWindow({ from: 100, to: 124 }, 24)).toEqual({ from: 124, to: 148 });
     expect(moveWindow({ from: 100, to: 124 }, -500)).toEqual({ from: 0, to: 24 });
     expect(moveWindow({ from: 100, to: 124 }, 5000)).toEqual({ from: 696, to: 720 });
-    expect(resizeWindow({ from: 100, to: 124 }, "from", 130)).toEqual({ from: 118, to: 124 });
+    expect(resizeWindow({ from: 100, to: 124 }, "from", 130)).toEqual({ from: 121, to: 124 });
     expect(resizeWindow({ from: 100, to: 124 }, "from", -3)).toEqual({ from: 0, to: 124 });
-    expect(resizeWindow({ from: 100, to: 124 }, "to", 90)).toEqual({ from: 100, to: 106 });
+    expect(resizeWindow({ from: 100, to: 124 }, "to", 90)).toEqual({ from: 100, to: 103 });
     expect(resizeWindow({ from: 100, to: 124 }, "to", 130.6)).toEqual({ from: 100, to: 131 });
   });
 

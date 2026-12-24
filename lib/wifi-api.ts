@@ -6,6 +6,7 @@
 // lib/wifi.ts uses node:crypto, so this browser code must not import its values.
 
 import type { ConflictKind, RoleView, WifiItem, WifiRole, homeView } from "@/lib/wifi";
+import type { ReportRange, SwitchReports } from "@/lib/switch-reports";
 import type { ApHistory } from "@/lib/wifi-history";
 import { SealError, sealPassword } from "@/lib/wifi-seal";
 
@@ -150,6 +151,12 @@ export function dismissKeyAlert(mac: string) {
 /** 30 days of hourly access points, signal and transmit power of every switch of the home. */
 export function getAccessPointHistory(bridgeid: string) {
   return call<ApHistory>("GET", bridgePath(bridgeid, "/access-points"));
+}
+
+/** One switch's check-ins over a time range. */
+export function getSwitchReports(mac: string, range: ReportRange) {
+  const query = new URLSearchParams({ hours: String(range.hours), ...(range.end ? { end: range.end } : {}) });
+  return call<SwitchReports>("GET", switchPath(mac, `/reports?${query}`));
 }
 
 /** Names an access point for the whole home; an empty name clears it. */

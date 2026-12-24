@@ -263,16 +263,32 @@ that has them sends them on every poll. They change nothing in the response.
 A missing or malformed value is ignored, never a `400`. A poll that carries a
 valid `rssi`, `wifi_drops` or `uptime` is a report: the console stores its six
 values (a missing or malformed one as none) and the time, replacing the last
-report. A poll with none of the three keeps the stored report. `wifi_reason`
+report on the switch's row; the history below keeps every one. A poll with none
+of the three keeps the stored report. `wifi_reason`
 alone is not a report. The Switches page shows the last report in the switch's
 ⓘ details, and nothing for a switch that never sent one.
 
-The console keeps only the last report, except for the transmit power: per
-switch and hour, for 30 days, it also keeps the highest `tx_power` reported and
+Per switch and hour, for 30 days, the console also keeps the highest `tx_power` reported and
 the lowest `tx_limit` (none when no poll of the hour carried one). A report
 without `tx_power` adds nothing to that history, and a failure to store it
 never fails the poll. Like the access point history below, it is deleted with
 the switch and cleared when the switch registers on another Bridge.
+
+#### Check-in history
+
+The console keeps every accepted poll (`200` or `204`) for 30 days, with all
+the telemetry it carried: `firmware`, `boot`, `uptime`, `rssi`, `wifi_drops`,
+`wifi_reason`, `tx_power`, `tx_limit`, `ap` with `aps` and `no_wifi`, and
+`battery`, plus when it came and when the next one was due. A value the poll
+did not carry, or that was malformed, is stored as none, never as the one
+before. One rule for all of it: a reading added to the poll is added here.
+
+It asks nothing new of the switch, which does not check in more often for it: a
+row every 30 s while the console is open, every 30 min otherwise. A poll less
+than 5 s after the last one stored is answered but not kept. A failure to
+store it never fails the poll. It is deleted with the switch and cleared when
+the switch registers on another Bridge. A switch's row on the Wi‑Fi networks
+page draws it (`GET /api/switches/{mac}/reports`, below).
 
 #### Battery
 
@@ -285,7 +301,7 @@ low-battery sign. It changes nothing in the response.
 - The switch cannot detect a plain charger. On one the level can read too high,
   and a switch with no battery can report 100.
 - **Each poll replaces the stored level.** A missing or malformed value is
-  stored as none, never a `400`. The console keeps only the last level.
+  stored as none, never a `400`. The levels before it are in the check-in history.
 
 The Switches page shows it in the Round's icon, on the tab at 20% or less, and
 in the switch's ⓘ details, and names it for a switch that went offline at 20%
@@ -1160,6 +1176,7 @@ changes something, a write must come from the console's own pages
 | `DELETE` | `/api/bridges/{bridgeid}/networks/{role}` | Remove the `secondary` or `backup` (and its change, if any) from every switch. `409 primary_required`; `409 network_in_use` (with `switches`: macs on it now) |
 | `PUT` | `/api/bridges/{bridgeid}/networks/access-points/{ap}` | `{ "name": "Living room" }`: names an access point (6 lowercase hex characters) for every switch of the home → `{ ap, name }`. Trimmed, at most 40 characters (`400 validation_error`); empty or `null` clears it. `404 not_found` for an access point that no switch of the account on that Bridge reported. Never sent to a switch; deleted with the Bridge, or once it is over 30 days old and no switch of the home has that access point in its history or as its current one |
 | `GET` | `/api/bridges/{bridgeid}/networks/access-points` | 30 days of hourly history of every switch on the Bridge: its time and signal on each access point, and its transmit power (below). The Wi‑Fi networks page reads it once when it opens, and again at most every 10 minutes while it stays visible; its rows and **Access points over time** share that one answer |
+| `GET` | `/api/switches/{mac}/reports?hours=24` | One switch's check-ins over the last `hours` (1 to 720), or up to `end` (ISO 8601) (below). `400 validation_error` for a range that is not one, or that is older than the 30 days kept |
 | `PUT` | `/api/switches/{mac}/wifi-key` | `{ "wifi_pk": "<43 chars>", "link"?: true }`, from Setup after `HUEPUB`: pin the board's key → `{ status: "confirmed" }`. Works without a switch row. Ends a conflict; ends a Block only with `"link": true` (Setup's Link to console sends it). `400` for a malformed or low-order key. Recorded in the audit log in the same transaction |
 | `POST` | `/api/switches/{mac}/wifi-key/dismiss` | Clear a firmware-version or missing-`net` conflict on a `confirmed` key. `409 not_dismissable` otherwise |
 | `POST` | `/api/switches/{mac}/block` | Block the switch → `{ blocked: true, revoked_key_ids: […], switches: [{ mac, label }…] }`: the response names every switch on the revoked keys. `409 nothing_to_block` when no device key is recorded (no conflict and no pending key) |
@@ -1288,6 +1305,38 @@ SSID is 1–32 bytes of UTF-8 (`400 validation_error`).
 - `switches` lists every switch of the account on the Bridge, with empty lists
   for one that reported nothing. `404 not_found` for a Bridge that is not the
   account's.
+
+`GET /api/switches/{mac}/reports` answers:
+
+```json
+{
+  "mac": "aabbccddeeff",
+  "from": "2026-12-24T09:00:00.000Z",
+  "to": "2026-12-24T12:00:00.000Z",
+  "now": "2026-12-24T12:00:00.000Z",
+  "since": "2026-12-24T09:30:00.000Z",
+  "points": [[1800, 3600, -49, "a1b2c3", 8.5, 14, 88], [3600, 3630, -50, "a1b2c3", 8.5, 14, 87]],
+  "drops": [[3600, 2, 200]],
+  "restarts": [],
+  "has_battery": true,
+  "battery_full_at": null
+}
+```
+
+- Times inside the lists are seconds from `from`. `since` is the oldest
+  check-in kept, of any time; `null` when there is none.
+- `points` items are `[start, end, rssi, ap, tx_power, tx_limit, battery]`,
+  `null` for a value that was not sent. A check-in holds until the next one.
+  When the next is more than two check-ins late, it holds for one, and the time
+  after it is in no point. At most about 720 points: in a long range, check-ins
+  closer together than a point is long are one, with their average signal, most
+  common access point, highest power, lowest limit and last battery level.
+- `drops` items are `[check-in, how many, last reason]` and `restarts` items
+  `[check-in, how many, new firmware version or null]`, at the check-in that
+  first reported them. A restart is another `boot`, or for a switch that sends
+  none, an `uptime` lower than the one before.
+- `battery_full_at` is the last check-in at 100% in the 30 days.
+- `404 not_found` for a switch that is not the account's.
 
 ---
 
