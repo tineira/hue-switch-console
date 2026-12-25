@@ -19,6 +19,7 @@ import { otaCapable } from "@/lib/ota";
 import { restartCapable } from "@/lib/restart";
 import { snapshotFromJson } from "@/lib/recipes";
 import { sql } from "@/lib/sql";
+import { dropTopology, heldTopology, holdTopology } from "@/lib/topology-cache";
 import { wifiSignalOfRow, type WifiReport, type WifiSignal } from "@/lib/wifi-signal";
 import type {
   Channel,
@@ -340,7 +341,7 @@ export async function revokeApiKey(userId: string, id: string) {
 export async function upsertBridge(row: {
   userId: string;
   snapshot: TopologySnapshot;
-}): Promise<BridgeRow & { kept: boolean }> {
+}): Promise<{ kept: boolean }> {
   const payload = JSON.stringify(row.snapshot);
   const rows = await sql()`
     insert into bridges (user_id, bridgeid, bridge_ip, snapshot, updated_at)
@@ -356,22 +357,40 @@ export async function upsertBridge(row: {
         else excluded.snapshot
       end,
       updated_at = now()
-    returning id, user_id, bridgeid, bridge_ip, label, snapshot, updated_at,
-      (snapshot->>'receivedAt') is distinct from ${row.snapshot.receivedAt} as kept
+    returning (snapshot->>'receivedAt') is distinct from ${row.snapshot.receivedAt} as kept
   `;
-  const r = rows[0] as Record<string, unknown>;
-  return { ...mapBridge(r), kept: r.kept === true };
+  return { kept: (rows[0] as { kept: unknown }).kept === true };
 }
 
+/**
+ * One Bridge of the account with its topology. Every check-in asks for it, so the database sends the
+ * topology only when the row is not the one this instance already holds (lib/topology-cache.ts).
+ */
 export async function getBridge(userId: string, bridgeid: string) {
+  const held = heldTopology(userId, bridgeid);
+  const known = held?.version ?? null;
   const rows = await sql()`
-    select id, user_id, bridgeid, bridge_ip, label, snapshot, updated_at
-    from bridges
-    where user_id = ${userId} and bridgeid = ${bridgeid}
-    limit 1
+    select id, user_id, bridgeid, bridge_ip, label, updated_at, version,
+           version is not distinct from ${known}::text as unchanged,
+           case when version is distinct from ${known}::text then snapshot end as snapshot
+    from (
+      select *, concat_ws(' ', id, xmin, extract(epoch from updated_at)) as version
+      from bridges
+      where user_id = ${userId} and bridgeid = ${bridgeid}
+      limit 1
+    ) b
   `;
-  if (!rows[0]) return null;
-  return mapBridge(rows[0] as Record<string, unknown>);
+  const row = rows[0] as Record<string, unknown> | undefined;
+  if (!row) {
+    dropTopology(userId, bridgeid);
+    return null;
+  }
+  if (held && row.unchanged === true) {
+    return mapBridge({ ...row, snapshot: JSON.parse(held.json) });
+  }
+  const bridge = mapBridge(row);
+  holdTopology(userId, bridgeid, String(row.version), JSON.stringify(row.snapshot ?? null));
+  return bridge;
 }
 
 /** Sets or clears the console-only name of one of the account's Bridges; null when it has none by that id. */

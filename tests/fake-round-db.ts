@@ -77,6 +77,16 @@ export class FakeRoundDb {
       return this.switches.filter((sw) => sw.mac === values[1] && (sw.user_id === undefined || sw.user_id === values[0]));
     }
     if (text === "select rev from switches where id = $1") return byId(values[0]);
+    // getBridge: the topology is left out when the caller names the version the row still has.
+    if (/^select id, .* as unchanged, case when .* then snapshot end as snapshot from \( select \*, .* as version from bridges where user_id = \$3 and bridgeid = \$4 limit 1 \) b$/.test(text)) {
+      return this.bridges
+        .filter((row) => row.bridgeid === values[3])
+        .map((row) => {
+          const version = JSON.stringify(row);
+          const unchanged = version === values[0];
+          return { ...row, version, unchanged, snapshot: unchanged ? null : row.snapshot };
+        });
+    }
     if (/^select .*snapshot.* from bridges where user_id = \$1 and bridgeid = \$2 limit 1$/.test(text)) {
       return this.bridges.filter((row) => row.bridgeid === values[1]);
     }
