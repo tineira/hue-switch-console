@@ -3,7 +3,7 @@ import { parseBattery } from "@/lib/battery";
 import { parseReportedRev, pollSecFor } from "@/lib/config-sync";
 import {
   bumpSwitchRevPast,
-  getBridge,
+  getPollTopology,
   getSwitchByMac,
   incrementSwitchRev,
   isRoundSwitch,
@@ -29,7 +29,6 @@ import {
   resolvePageGroup,
   withSceneNames,
 } from "@/lib/pages";
-import { snapshotFromJson } from "@/lib/recipes";
 import {
   deriveSimpleRecipes,
   deviceSimpleChannel,
@@ -114,8 +113,7 @@ export async function GET(req: Request) {
       // version can change how two-light pages are written, and then `rev` goes up.
       const shape = recipeShapeFor(sw.firmware);
       const current = await syncRecipeShape(sw, shape);
-      const bridge = await getBridge(device.userId, sw.bridgeid);
-      const snapshot = snapshotFromJson(bridge?.snapshot);
+      const snapshot = await getPollTopology(device.userId, sw.bridgeid);
       const pages = await listPages(sw.id);
       const rawRecipes = await listRoundRecipes(sw.id);
       const recipes = snapshot ? withSceneNames(rawRecipes, snapshot) : rawRecipes;
@@ -149,10 +147,9 @@ export async function GET(req: Request) {
       body = { rev, recipes: [] };
     } else {
       const registered = new Set(sw.channels.map((channel) => channel.id));
-      const bridge = await getBridge(device.userId, sw.bridgeid);
       const channels = withSnapshotNames(
         (await listSimpleChannels(sw.id)).filter((config) => registered.has(config.id)),
-        snapshotFromJson(bridge?.snapshot),
+        await getPollTopology(device.userId, sw.bridgeid),
       );
       hasConfig = channels.length > 0;
       rev = await serve(sw.rev, hasConfig);
@@ -258,6 +255,7 @@ export async function GET(req: Request) {
           netError,
           firmwareOk: firmwareSupportsWifi(sw.product, reportedFirmware),
           now: Date.now(),
+          seen: wifi,
         });
       } catch (err) {
         logWifiError(err);

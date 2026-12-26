@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { answerJsonRows } from "./fake-json-rows";
 
 // An in-memory stand-in for the SQL client (lib/sql.ts), for the Round poll, register and pages
 // PUT. It answers only the statements lib/db.ts sends on those paths, and throws on any other, so
@@ -54,7 +55,7 @@ export class FakeRoundDb {
         text = text.replace(/\s+/g, " ").trim();
         await this.before?.(text);
         this.log.push(text);
-        return copy(this.run(text, values));
+        return copy(answerJsonRows(text, (query) => this.run(query, values)));
       },
       {
         query: async (text: string) => {
@@ -77,14 +78,13 @@ export class FakeRoundDb {
       return this.switches.filter((sw) => sw.mac === values[1] && (sw.user_id === undefined || sw.user_id === values[0]));
     }
     if (text === "select rev from switches where id = $1") return byId(values[0]);
-    // getBridge: the topology is left out when the caller names the version the row still has.
-    if (/^select id, .* as unchanged, case when .* then snapshot end as snapshot from \( select \*, .* as version from bridges where user_id = \$3 and bridgeid = \$4 limit 1 \) b$/.test(text)) {
+    // getPollTopology: the topology is left out when the caller names the version it still has.
+    if (/^with stored as materialized .* from bridges where user_id = \$1 and bridgeid = \$2 \), versioned .* version is distinct from \$3::text then topology end as topology from versioned$/.test(text)) {
       return this.bridges
-        .filter((row) => row.bridgeid === values[3])
+        .filter((row) => row.bridgeid === values[1])
         .map((row) => {
-          const version = JSON.stringify(row);
-          const unchanged = version === values[0];
-          return { ...row, version, unchanged, snapshot: unchanged ? null : row.snapshot };
+          const version = JSON.stringify(row.snapshot);
+          return { version, topology: version === values[2] ? null : row.snapshot };
         });
     }
     if (/^select .*snapshot.* from bridges where user_id = \$1 and bridgeid = \$2 limit 1$/.test(text)) {

@@ -1,6 +1,6 @@
 // The Bridge topology is large (about 32 KB for a home) and every switch check-in needs it, while
-// it changes only at a register. A server instance keeps the last ones it read, and the database
-// sends one again only when its row changed (getBridge in lib/db.ts). The database decides at every
+// it rarely changes. A server instance keeps the last ones it read, and the database sends one again
+// only when its content changed (getPollTopology in lib/db.ts). The database decides at every
 // read, so nothing here can be out of date, on any instance.
 
 /** Characters of topology an instance keeps, some hundreds of homes; the least recently read go first. */

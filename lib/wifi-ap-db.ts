@@ -3,6 +3,7 @@
 // are scoped by user_id. The poll's read-modify-write is a compare-and-set on
 // switches.wifi_ap_version, in one statement with the hours it adds.
 
+import { jsonRows } from "@/lib/json-rows";
 import { sql } from "@/lib/sql";
 import {
   AP_RETENTION_MS,
@@ -37,15 +38,17 @@ export async function recordApReport(switchId: string, report: ApReport, nowMs: 
   const hour = iso(hourStart(nowMs));
   const seenBefore = await withRetry<{ at: number | null } | null>(async () => {
     const rows = await sql()`
-      select wifi_ap_boot, wifi_ap_totals, wifi_ap_counted_at, wifi_ap_seen_at, wifi_ap_version,
-             coalesce(
-               (select json_agg(h.ap) from wifi_ap_hours h where h.switch_id = s.id and h.hour = ${hour}::timestamptz),
-               '[]'::json
-             ) as hour_aps
-      from switches s
-      where id = ${switchId}
+      select row_to_json(r) as row from (
+        select wifi_ap_boot, wifi_ap_totals, wifi_ap_counted_at, wifi_ap_seen_at, wifi_ap_version,
+               coalesce(
+                 (select json_agg(h.ap) from wifi_ap_hours h where h.switch_id = s.id and h.hour = ${hour}::timestamptz),
+                 '[]'::json
+               ) as hour_aps
+        from switches s
+        where id = ${switchId}
+      ) r
     `;
-    const row = rows[0] as Row | undefined;
+    const row = jsonRows(rows)[0] as Row | undefined;
     if (!row) return null;
     const stored: ApState = {
       boot: row.wifi_ap_boot ? String(row.wifi_ap_boot) : null,

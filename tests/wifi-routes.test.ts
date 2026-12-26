@@ -71,6 +71,7 @@ vi.mock("@/lib/db", () => ({
   toSwitchPublic: (sw: unknown) => sw,
   updateSwitchLabel: async () => storedSwitch,
   getBridge: async () => null,
+  getPollTopology: async () => null,
   listSimpleChannels: async () => [],
   isRoundSwitch: () => false,
   listPages: async () => [],

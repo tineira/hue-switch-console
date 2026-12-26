@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { answerJsonRows } from "./fake-json-rows";
 
 // A recording stand-in for the SQL client: every statement the Wi-Fi helpers send, with its
 // values. It does not run SQL. It emulates only what the tests below need:
@@ -37,7 +38,7 @@ vi.mock("@/lib/sql", () => {
       const q = toQuery(strings, values);
       captured.push({ ...q, tx: null });
       if (/nextval/.test(q.text)) return [{ n: 1 }];
-      return fake.respond(q.text);
+      return answerJsonRows(q.text, fake.respond);
     },
     {
       query: async (text: string, values: unknown[] = []) => {
@@ -606,5 +607,100 @@ describe("the session cookie is SameSite=Lax, so a cross-site POST to Block or D
     expect(String(cookies.sessionToken.attributes.sameSite).toLowerCase()).toBe("lax");
     const text = readFileSync(path.resolve(__dirname, "..", "lib/better-auth.ts"), "utf8");
     expect(text).not.toMatch(/sameSite|defaultCookieAttributes|cookies\s*:/i);
+  });
+});
+
+describe("a poll reads the switch no more often than it must (TIN-2058)", () => {
+  const POLL = { apiKeyId: KEY, net: 3, netPresent: true, wifi: "u1", netError: null, firmwareOk: true };
+  const NET = { switch_id: SWITCH, id: "u1", role: "primary", next: false, ssid: "Casa", sealed: null, has_sealed: false, sent_rev: 3, delivered_at: "2026-12-20T10:00:00.123456+00:00", moved_at: null, reenter: false };
+  const isSwitch = (text: string) => /wifi_pk_status/.test(text) && /from switches/.test(text);
+  const isRows = (text: string) => /from switch_networks/.test(text);
+  const count = (match: (text: string) => boolean) => captured.filter((q) => match(q.text)).length;
+
+  async function seenSwitch() {
+    respondWithSwitch(switchRow());
+    const seen = await (await import("@/lib/wifi-db")).getWifiSwitch(USER_A, MAC);
+    captured.length = 0;
+    return seen;
+  }
+
+  it("nothing changed: one read of the switch and one of its networks, and no write", async () => {
+    const seen = await seenSwitch();
+    fake.respond = (text) => (isSwitch(text) ? [switchRow()] : isRows(text) ? [NET] : []);
+    const flow = await import("@/lib/wifi-flow");
+    expect(await flow.wifiOnPoll(USER_A, MAC, "001788FFFE123456", { ...POLL, now: Date.now(), seen })).toBeNull();
+    expect([count(isSwitch), count(isRows), captured.length]).toEqual([1, 1, 2]); // so no write either
+  });
+
+  it("a Block, a conflict or a pin since the poll's first read: no networks and no write", async () => {
+    const seen = await seenSwitch();
+    const flow = await import("@/lib/wifi-flow");
+    for (const later of [{ wifi_blocked_at: "2026-12-08T12:00:00Z" }, { wifi_conflict: "key" }, { wifi_pk_key_id: null }]) {
+      captured.length = 0;
+      fake.respond = (text) => (isSwitch(text) ? [switchRow(later)] : isRows(text) ? [NET] : []);
+      // `net` 1 is behind the list's revision: it would be sent.
+      expect(await flow.wifiOnPoll(USER_A, MAC, "001788FFFE123456", { ...POLL, net: 1, now: Date.now(), seen })).toBeNull();
+      expect(captured.some((q) => q.tx !== null), JSON.stringify(later)).toBe(false);
+    }
+  });
+
+  it("after a write the switch is read again before it is answered", async () => {
+    const seen = await seenSwitch();
+    const flow = await import("@/lib/wifi-flow");
+    const answerWith = async (afterWrite: Record<string, unknown>) => {
+      captured.length = 0;
+      fake.respond = (text) =>
+        isSwitch(text) ? [switchRow(captured.some((q) => q.tx !== null) ? afterWrite : {})] : isRows(text) ? [NET] : [];
+      return flow.wifiOnPoll(USER_A, MAC, "001788FFFE123456", { ...POLL, net: 1, now: Date.now(), seen });
+    };
+    expect((await answerWith({}))?.items.map((item) => item.id)).toEqual(["u1"]);
+    const write = captured.findIndex((q) => q.tx !== null);
+    expect(write).toBeGreaterThan(-1);
+    expect(captured.slice(write).some((q) => isSwitch(q.text) && q.tx === null)).toBe(true);
+    expect(await answerWith({ wifi_blocked_at: "2026-12-08T12:00:00Z" })).toBeNull();
+  });
+
+  it("a conflict dismissed since the poll's first read: its one-time net_error is still stored", async () => {
+    respondWithSwitch(switchRow({ wifi_conflict: "firmware", wifi_conflict_key_ids: [KEY], wifi_conflict_at: new Date().toISOString() }));
+    const seen = await (await import("@/lib/wifi-db")).getWifiSwitch(USER_A, MAC);
+    expect(seen?.key.conflict).toBe("firmware");
+    captured.length = 0;
+    fake.respond = (text) => (isSwitch(text) ? [switchRow({ net_rev: 4 })] : isRows(text) ? [NET] : []);
+    const flow = await import("@/lib/wifi-flow");
+    await flow.wifiOnPoll(USER_A, MAC, "001788FFFE123456", { ...POLL, netError: { kind: "list" }, now: Date.now(), seen });
+    const guard = captured.find((q) => q.tx !== null && /jsonb_to_recordset/.test(q.text) && /update switches s/.test(q.text));
+    const control = JSON.parse(String(guard?.values.find((v) => typeof v === "string" && v.includes("state_expected"))));
+    expect(control).toEqual([expect.objectContaining({ applied_rev: 3, set_error: true, error: "list", bump: true })]);
+  });
+
+  it("a list that needs no write is sent on a fresh reading: a change since the report withholds it", async () => {
+    const seen = await seenSwitch();
+    const flow = await import("@/lib/wifi-flow");
+    const behind = { net_rev: 4, net_applied_rev: 3 };
+    const sent = { ...NET, sent_rev: 4 };
+    const answerWith = async (later: Record<string, unknown>) => {
+      let reads = 0;
+      captured.length = 0;
+      fake.respond = (text) =>
+        isSwitch(text) ? [switchRow({ ...behind, ...(reads++ ? later : {}) })] : isRows(text) ? [sent] : [];
+      return flow.wifiOnPoll(USER_A, MAC, "001788FFFE123456", { ...POLL, now: Date.now(), seen });
+    };
+    expect((await answerWith({}))?.items.map((item) => item.id)).toEqual(["u1"]);
+    expect([count(isSwitch), captured.some((q) => q.tx !== null)]).toEqual([2, false]);
+    for (const later of [{ wifi_pk_key_id: null }, { wifi_conflict: "key" }, { wifi_blocked_at: "2026-12-08T12:00:00Z" }]) {
+      expect(await answerWith(later), JSON.stringify(later)).toBeNull();
+    }
+  });
+
+  it("a key pinned since the poll's first read still raises the firmware conflict", async () => {
+    respondWithSwitch(switchRow({ wifi_pk: null, wifi_pk_status: null, wifi_pk_key_id: null, wifi_pk_pending: PK, wifi_pk_pending_key_id: KEY }));
+    const seen = await (await import("@/lib/wifi-db")).getWifiSwitch(USER_A, MAC);
+    expect(seen?.key.wifiPk).toBeNull();
+    captured.length = 0;
+    fake.respond = (text) => (/^\s*update switches/.test(text) ? [{ id: SWITCH }] : isSwitch(text) ? [switchRow()] : []);
+    const flow = await import("@/lib/wifi-flow");
+    await flow.wifiOnPoll(USER_A, MAC, "001788FFFE123456", { ...POLL, net: 0, firmwareOk: false, now: Date.now(), seen });
+    const write = captured.find((q) => /update switches/.test(q.text) && /wifi_conflict/.test(q.text));
+    expect(write?.values).toContain("firmware");
   });
 });

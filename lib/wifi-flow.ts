@@ -82,9 +82,13 @@ export async function applyDeviceKeyEvent(
   event:
     | { kind: "register"; apiKeyId: string; wifiPk: string | null; firmwareOk: boolean | null; now: number }
     | { kind: "poll"; apiKeyId: string; hasNet: boolean; firmwareOk: boolean | null; now: number },
+  /** The switch as this request already read it, for the first try. A write is guarded by its version. */
+  seen: WifiSwitch | null = null,
 ): Promise<KeyState | null> {
+  let read = seen;
   return withRetry(async () => {
-    const sw = await getWifiSwitch(userId, mac);
+    const sw = read ?? (await getWifiSwitch(userId, mac));
+    read = null;
     if (!sw) return null;
     const pin = event.kind === "register" && event.wifiPk && !sw.key.wifiPk ? await getPin(userId, mac) : null;
     const next = applyKeyEvent(sw.key, event.kind === "register" ? { ...event, pin } : event);
@@ -280,6 +284,8 @@ export type PollWifi = {
   netError: NetError | null;
   firmwareOk: boolean | null;
   now: number;
+  /** The switch as the poll already read it. */
+  seen?: WifiSwitch | null;
 };
 
 /**
@@ -292,13 +298,17 @@ export async function wifiOnPoll(
   bridgeid: string,
   input: PollWifi,
 ): Promise<{ rev: number; items: PollItem[] } | null> {
+  // The poll's own reading saves one here only when this report counts on it: every later step reads
+  // again. One on which it doesn't count may be out of date (Setup pinned the key or the owner
+  // dismissed a conflict since), and a `net_error`, which a switch reports once, would be lost.
+  const seen = input.seen && reportCounts(input.seen.key, input.apiKeyId, input.now) ? input.seen : null;
   const key = await applyDeviceKeyEvent(userId, mac, {
     kind: "poll",
     apiKeyId: input.apiKeyId,
     hasNet: input.net !== null || input.netPresent === true,
     firmwareOk: input.firmwareOk,
     now: input.now,
-  });
+  }, seen);
   if (input.net === null) return null;
   // Only the switch's pinned device key, with a usable key, reports `net`, `wifi` and
   // `net_error` and gets `networks`; another key of the account changes nothing here.
@@ -306,7 +316,8 @@ export async function wifiOnPoll(
   const net = input.net;
 
   // The report. The report check runs again on the state the write is guarded by.
-  const movedTo = await withRetry(async () => {
+  type Reading = { sw: WifiSwitch; rows: NetRow[] };
+  const movedTo = await withRetry<{ next: string | null; unchanged?: Reading }>(async () => {
     const sw = await getWifiSwitch(userId, mac);
     if (!sw) return { next: null as string | null };
     if (!reportCounts(sw.key, input.apiKeyId, input.now)) return { next: null as string | null };
@@ -317,7 +328,7 @@ export async function wifiOnPoll(
     const rowsChanged = !rowsEqual(rows, after);
     const inUseChanged = input.wifi !== null && input.wifi !== sw.netInUse;
     if (!rowsChanged && !inUseChanged && sw.netAppliedRev === net && !input.netError) {
-      return { next: nextRow ? nextRow.id : null };
+      return { next: nextRow ? nextRow.id : null, unchanged: { sw, rows } };
     }
     const ok = await writeNetworks(userId, [
       {
@@ -337,6 +348,19 @@ export async function wifiOnPoll(
     return ok ? { next: nextRow ? nextRow.id : null } : false;
   });
   if (movedTo.next) await promoteIfDone(userId, bridgeid, movedTo.next);
+
+  // Nothing changed and no list is due: the report's reading answers. A list goes out only on the
+  // fresh reading below, so a Block, a conflict or a new pin since the report still withholds it.
+  if (movedTo.unchanged && !movedTo.next) {
+    const { sw, rows } = movedTo.unchanged;
+    const due = shouldSendNetworks({
+      net,
+      netRev: servedNetRev(net, sw.netRev),
+      usable: keyUsable(settleKeyState(sw.key, input.now)),
+      hasList: pollList(rows) !== null,
+    });
+    if (!due) return null;
+  }
 
   // The answer.
   return withRetry(async () => {

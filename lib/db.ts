@@ -17,6 +17,7 @@ import { configStatus } from "@/lib/config-sync";
 import { accountLimitLockKey } from "@/lib/limits";
 import { otaCapable } from "@/lib/ota";
 import { restartCapable } from "@/lib/restart";
+import { jsonRows } from "@/lib/json-rows";
 import { snapshotFromJson } from "@/lib/recipes";
 import { sql } from "@/lib/sql";
 import { dropTopology, heldTopology, holdTopology } from "@/lib/topology-cache";
@@ -255,13 +256,15 @@ export function toSwitchPublic(row: SwitchRow): SwitchPublic {
 
 export async function findActiveApiKeyByHash(hash: string) {
   const rows = await sql()`
-    select id, user_id, name, key_prefix, created_at, revoked_at, last_used_at
-    from device_api_keys
-    where key_hash = ${hash} and revoked_at is null
-    limit 1
+    select row_to_json(r) as row from (
+      select id, user_id, name, key_prefix, created_at, revoked_at, last_used_at
+      from device_api_keys
+      where key_hash = ${hash} and revoked_at is null
+      limit 1
+    ) r
   `;
-  if (!rows[0]) return null;
-  return mapKey(rows[0] as Record<string, unknown>);
+  const row = jsonRows(rows)[0];
+  return row ? mapKey(row) : null;
 }
 
 // A switch remembers the key it last used; true when that key has since been revoked.
@@ -362,35 +365,52 @@ export async function upsertBridge(row: {
   return { kept: (rows[0] as { kept: unknown }).kept === true };
 }
 
-/**
- * One Bridge of the account with its topology. Every check-in asks for it, so the database sends the
- * topology only when the row is not the one this instance already holds (lib/topology-cache.ts).
- */
 export async function getBridge(userId: string, bridgeid: string) {
+  const rows = await sql()`
+    select id, user_id, bridgeid, bridge_ip, label, snapshot, updated_at
+    from bridges
+    where user_id = ${userId} and bridgeid = ${bridgeid}
+    limit 1
+  `;
+  if (!rows[0]) return null;
+  return mapBridge(rows[0] as Record<string, unknown>);
+}
+
+/**
+ * A Bridge's topology for a switch check-in: without when it was received and which lights were on,
+ * which no check-in uses and which every register changes. The database sends it only when it is not
+ * the one this instance already holds (lib/topology-cache.ts).
+ */
+export async function getPollTopology(userId: string, bridgeid: string): Promise<TopologySnapshot | null> {
   const held = heldTopology(userId, bridgeid);
   const known = held?.version ?? null;
   const rows = await sql()`
-    select id, user_id, bridgeid, bridge_ip, label, updated_at, version,
-           version is not distinct from ${known}::text as unchanged,
-           case when version is distinct from ${known}::text then snapshot end as snapshot
-    from (
-      select *, concat_ws(' ', id, xmin, extract(epoch from updated_at)) as version
+    with stored as materialized (
+      select case when jsonb_typeof(snapshot->'lights') = 'array' then
+        jsonb_set(snapshot - 'receivedAt', '{lights}', (
+          select coalesce(jsonb_agg(case when jsonb_typeof(light) = 'object' then light - 'on' else light end order by n), '[]'::jsonb)
+          from jsonb_array_elements(
+            case when jsonb_typeof(snapshot->'lights') = 'array' then snapshot->'lights' else '[]'::jsonb end
+          ) with ordinality as l(light, n)
+        ))
+        else snapshot end as topology
       from bridges
       where user_id = ${userId} and bridgeid = ${bridgeid}
-      limit 1
-    ) b
+    ), versioned as materialized (
+      select md5(topology::text) as version, topology from stored
+    )
+    select version, case when version is distinct from ${known}::text then topology end as topology
+    from versioned
   `;
-  const row = rows[0] as Record<string, unknown> | undefined;
+  const row = rows[0] as { version: string; topology: unknown } | undefined;
   if (!row) {
     dropTopology(userId, bridgeid);
     return null;
   }
-  if (held && row.unchanged === true) {
-    return mapBridge({ ...row, snapshot: JSON.parse(held.json) });
-  }
-  const bridge = mapBridge(row);
-  holdTopology(userId, bridgeid, String(row.version), JSON.stringify(row.snapshot ?? null));
-  return bridge;
+  if (held && row.version === held.version) return snapshotFromJson(asSnapshot(held.json));
+  const topology = typeof row.topology === "string" ? row.topology : JSON.stringify(row.topology ?? null);
+  holdTopology(userId, bridgeid, row.version, topology);
+  return snapshotFromJson(asSnapshot(topology));
 }
 
 /** Sets or clears the console-only name of one of the account's Bridges; null when it has none by that id. */
@@ -417,18 +437,20 @@ export async function listBridges(userId: string) {
 
 export async function getSwitchByMac(userId: string, mac: string) {
   const rows = await sql()`
-    select id, user_id, mac, label, firmware, bridgeid, bridge_ip, channels,
-           api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
-           screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
-           editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
-           ota_error_version, boot, restart_requested_at, restarted_at, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
-           uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at, battery_pct
-    from switches
-    where user_id = ${userId} and mac = ${mac}
-    limit 1
+    select row_to_json(r) as row from (
+      select id, user_id, mac, label, firmware, bridgeid, bridge_ip, channels,
+             api_key_id, rev, last_seen_at, created_at, product, page_swipe_axis, page_seq,
+             screen_timeout_sec, applied_rev, served_rev, apply_failed, rev_changed_at,
+             editing_until, next_poll_at, firmware_seen_at, ota_offered_at, ota_error, ota_error_at,
+             ota_error_version, boot, restart_requested_at, restarted_at, recipe_shape, wifi_rssi, wifi_drops, wifi_reason,
+             uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at, battery_pct
+      from switches
+      where user_id = ${userId} and mac = ${mac}
+      limit 1
+    ) r
   `;
-  if (!rows[0]) return null;
-  return mapSwitch(rows[0] as Record<string, unknown>);
+  const row = jsonRows(rows)[0];
+  return row ? mapSwitch(row) : null;
 }
 
 export async function listSwitches(userId: string) {
@@ -837,13 +859,15 @@ export async function listSimpleChannels(
   switchId: string,
 ): Promise<SimpleChannelConfig[]> {
   const rows = await sql()`
-    select channel_id, kind, group_rtype, group_rid, grouped_light_rid,
-           target_rtype, target_rid, scenes, double_click, hold, label, flip
-    from simple_channels
-    where switch_id = ${switchId}
-    order by channel_id asc
+    select row_to_json(r) as row from (
+      select channel_id, kind, group_rtype, group_rid, grouped_light_rid,
+             target_rtype, target_rid, scenes, double_click, hold, label, flip
+      from simple_channels
+      where switch_id = ${switchId}
+      order by channel_id asc
+    ) r
   `;
-  return rows.map((row) => mapSimpleChannel(row as Record<string, unknown>));
+  return jsonRows(rows).map(mapSimpleChannel);
 }
 
 export async function replaceSimpleChannels(

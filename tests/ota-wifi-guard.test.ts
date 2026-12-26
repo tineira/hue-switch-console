@@ -57,6 +57,7 @@ vi.mock("@/lib/db", () => ({
   markSwitchEditing: async () => {},
   toSwitchPublic: (sw: Sw) => ({ mac: sw.mac, firmware: sw.firmware }),
   getBridge: async () => null,
+  getPollTopology: async () => null,
   listSimpleChannels: async () => [],
   isRoundSwitch: (sw: Sw) => sw.product === "round",
   listPages: async () => [],

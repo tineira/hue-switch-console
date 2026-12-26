@@ -6,6 +6,7 @@
 
 import { sql } from "@/lib/sql";
 import { jsonError } from "@/lib/http";
+import { jsonRows } from "@/lib/json-rows";
 import { currentAp, type CurrentAp } from "@/lib/wifi-ap";
 import { wifiSignalOfRow, type WifiSignal } from "@/lib/wifi-signal";
 import {
@@ -127,18 +128,21 @@ function mapWifiSwitch(row: Row): WifiSwitch {
 /** The switch's Wi-Fi state, for this account and MAC only. */
 export async function getWifiSwitch(userId: string, mac: string): Promise<WifiSwitch | null> {
   const rows = await sql()`
-    select id, mac, label, product, firmware, bridgeid,
-           wifi_pk, wifi_pk_status, wifi_pk_key_id, wifi_pk_pending, wifi_pk_pending_key_id,
-           wifi_conflict, wifi_conflict_key_ids, wifi_conflict_at, wifi_conflict_clean_at,
-           wifi_blocked_at, wifi_grandfathered, wifi_grandfather_key_id, wifi_state_version,
-           net_rev, net_applied_rev, net_in_use, net_in_use_since, net_wifi_list, net_error,
-           net_version, net_u_high, wifi_rssi, wifi_drops, wifi_reason, uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at,
-           wifi_ap_seen_at
-    from switches
-    where user_id = ${userId} and mac = ${mac}
-    limit 1
+    select row_to_json(r) as row from (
+      select id, mac, label, product, firmware, bridgeid,
+             wifi_pk, wifi_pk_status, wifi_pk_key_id, wifi_pk_pending, wifi_pk_pending_key_id,
+             wifi_conflict, wifi_conflict_key_ids, wifi_conflict_at, wifi_conflict_clean_at,
+             wifi_blocked_at, wifi_grandfathered, wifi_grandfather_key_id, wifi_state_version,
+             net_rev, net_applied_rev, net_in_use, net_in_use_since, net_wifi_list, net_error,
+             net_version, net_u_high, wifi_rssi, wifi_drops, wifi_reason, uptime_min, wifi_tx_power, wifi_tx_limit, wifi_seen_at,
+             wifi_ap_seen_at
+      from switches
+      where user_id = ${userId} and mac = ${mac}
+      limit 1
+    ) r
   `;
-  return rows[0] ? mapWifiSwitch(rows[0] as Row) : null;
+  const row = jsonRows(rows)[0];
+  return row ? mapWifiSwitch(row) : null;
 }
 
 /** Every switch of this account on this Bridge, with the access point it is on. */
@@ -209,12 +213,14 @@ export async function listNetRows(
   for (const id of switchIds) out.set(id, []);
   if (switchIds.length === 0) return out;
   const rows = withSealed
-    ? await sql()`
-        select switch_id, id, role, next, ssid, sealed, sealed is not null as has_sealed,
-               sent_rev, delivered_at, moved_at, reenter
-        from switch_networks
-        where user_id = ${userId} and switch_id = any(${switchIds}::uuid[])
-      `
+    ? jsonRows(await sql()`
+        select row_to_json(r) as row from (
+          select switch_id, id, role, next, ssid, sealed, sealed is not null as has_sealed,
+                 sent_rev, delivered_at, moved_at, reenter
+          from switch_networks
+          where user_id = ${userId} and switch_id = any(${switchIds}::uuid[])
+        ) r
+      `)
     : await sql()`
         select switch_id, id, role, next, ssid, sealed is not null as has_sealed,
                sent_rev, delivered_at, moved_at, reenter

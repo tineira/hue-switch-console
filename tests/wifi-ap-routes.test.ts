@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { answerJsonRows } from "./fake-json-rows";
 
 // Contract #124: storing a poll's access point report and transmit power (contract #123), and who
 // can read the history and the names.
@@ -35,127 +36,132 @@ vi.mock("@/lib/sql", () => ({
   sql: () => async (strings: TemplateStringsArray, ...v: unknown[]) => {
     const text = strings.join("?").replace(/\s+/g, " ").trim();
     await world.before?.(text);
-    if (text.startsWith("select 1 from bridges where user_id = ? and bridgeid = ?")) {
-      return switches().some((s) => s.user_id === v[0] && s.bridgeid === v[1]) ? [{}] : [];
-    }
-    if (text.startsWith("select wifi_ap_boot")) {
-      return switches()
-        .filter((s) => s.id === v[1])
-        .map((s) => structuredClone({ ...s, hour_aps: hours().filter((h) => h.switch_id === s.id && h.hour === v[0]).map((h) => h.ap) }));
-    }
-    if (text.startsWith("with u as ( update switches set wifi_ap = ?")) {
-      const [ap, seen, boot, totals, counted, id, version, hour, added] = v as string[];
-      const sw = switches().find((s) => s.id === id && s.wifi_ap_version === Number(version));
-      if (!sw) return [{ n: 0 }];
-      Object.assign(sw, {
-        wifi_ap: ap,
-        wifi_ap_seen_at: seen,
-        wifi_ap_boot: boot,
-        wifi_ap_totals: totals ? JSON.parse(totals) : null,
-        wifi_ap_counted_at: counted,
-        wifi_ap_version: sw.wifi_ap_version + 1,
-      });
-      for (const add of JSON.parse(added) as Hour[]) {
-        const row = hours().find((h) => h.switch_id === id && h.hour === hour && h.ap === add.ap);
-        if (row) Object.assign(row, { seconds: row.seconds + add.seconds, signal_sum: row.signal_sum + add.signal_sum });
-        else hours().push({ ...add, switch_id: id, hour });
-      }
-      return [{ n: 1 }];
-    }
-    if (text === "delete from wifi_ap_hours where switch_id = ?") {
-      world.hours = hours().filter((h) => h.switch_id !== v[0]);
-      return [];
-    }
-    if (text === "delete from wifi_tx_hours where switch_id = ?") {
-      world.tx = tx().filter((h) => h.switch_id !== v[0]);
-      return [];
-    }
-    if (text === "delete from switch_reports where switch_id = ?") {
-      world.reportsCleared.push(String(v[0]));
-      return [];
-    }
-    if (text.startsWith("delete from switch_reports where (switch_id, at) in")) {
-      world.reportPurges.push(v[0]);
-      return [];
-    }
-    if (text.startsWith("insert into wifi_tx_hours (switch_id, hour, tx_power, tx_limit) select id,")) {
-      expect(text).toContain("tx_power = greatest(wifi_tx_hours.tx_power, excluded.tx_power), tx_limit = least(wifi_tx_hours.tx_limit, excluded.tx_limit)");
-      const [hour, power, limit, id] = v as [string, number, number | null, string];
-      if (!switches().some((s) => s.id === id)) return [];
-      const row = tx().find((h) => h.switch_id === id && h.hour === hour);
-      if (!row) {
-        tx().push({ switch_id: id, hour, tx_power: power, tx_limit: limit });
-        return [{ first: true }];
-      }
-      // As in Postgres, greatest and least skip nulls.
-      const limits = [row.tx_limit, limit].filter((x): x is number => x !== null);
-      const next = { tx_power: Math.max(row.tx_power, power), tx_limit: limits.length ? Math.min(...limits) : null };
-      // The statement's `where`: a row that would not change is not written, and returns nothing.
-      expect(text).toContain(
-        "where wifi_tx_hours.tx_power is distinct from greatest(wifi_tx_hours.tx_power, excluded.tx_power) or wifi_tx_hours.tx_limit is distinct from least(wifi_tx_hours.tx_limit, excluded.tx_limit) returning",
-      );
-      if (next.tx_power === row.tx_power && next.tx_limit === row.tx_limit) return [];
-      world.txWrites++;
-      Object.assign(row, next);
-      return [{ first: false }];
-    }
-    if (text.startsWith("delete from wifi_tx_hours where (switch_id, hour) in")) {
-      world.tx = tx().filter((h) => h.hour >= String(v[0]));
-      return [];
-    }
-    if (text.startsWith("select s.mac, coalesce(") && text.endsWith("where s.user_id = ? and s.bridgeid = ? order by s.created_at")) {
-      const [, start, end] = v as string[];
-      const at = (hour: string) => (Date.parse(hour) - Date.parse(start)) / 3_600_000;
-      const inside = (h: { hour: string }) => h.hour >= start && h.hour < end;
-      return switches()
-        .filter((s) => s.user_id === v.at(-2) && s.bridgeid === v.at(-1))
-        .map((s) => ({
-          mac: s.mac,
-          ap_hours: hours().filter((h) => h.switch_id === s.id && inside(h)).map((h) => [at(h.hour), h.ap, h.seconds, h.signal_sum]),
-          tx_hours: tx().filter((h) => h.switch_id === s.id && inside(h)).map((h) => [at(h.hour), h.tx_power, h.tx_limit]),
-        }));
-    }
-    if (/^delete from (recipes|pages|simple_channels) where switch_id = \?$/.test(text)) return [];
-    if (text.startsWith("select id, user_id, mac, label") && text.endsWith("where user_id = ? and mac = ? limit 1")) {
-      return switches().filter((s) => s.user_id === v[0] && s.mac === v[1]).map((s) => ({ product: "simple", ...s }));
-    }
-    if (text.startsWith("insert into switches (") && text.includes("on conflict (user_id, mac) do update set")) {
-      const row = switches().find((s) => s.user_id === v[0] && s.mac === v[1])!;
-      const moved = row.bridgeid !== v[4];
-      for (const column of ["wifi_ap", "wifi_ap_seen_at"]) {
-        if (moved && text.includes(`${column} = case when switches.bridgeid = excluded.bridgeid then switches.${column} end`)) row[column] = null;
-      }
-      row.bridgeid = String(v[4]);
-      return [{ product: "simple", ...row }];
-    }
-    if (text.startsWith("select id, mac, label, product") && text.includes("wifi_ap_seen_at from switches where user_id = ? and bridgeid = ?")) {
-      return switches().filter((s) => s.user_id === v[0] && s.bridgeid === v[1]).map((s) => ({ product: "simple", firmware: "0.12.0", ...s, wifi_ap_name: world.names.find((n) => n.user_id === v[0] && n.bridgeid === v[1] && n.ap === s.wifi_ap)?.name ?? null }));
-    }
-    if (text.startsWith("select switch_id, id, role, next, ssid,")) return [];
-    if (text.startsWith("delete from wifi_ap_names n where n.named_at < ?")) return [];
-    if (text.startsWith("delete from wifi_ap_hours where (switch_id, hour, ap) in")) {
-      if (world.failPurge) throw Object.assign(new Error("down"), { code: "57014" });
-      world.purges.push(v[0]);
-      world.hours = hours().filter((h) => h.hour >= String(v[0]));
-      return [];
-    }
-    if (text.startsWith("select ap, name from wifi_ap_names where user_id = ? and bridgeid = ?")) {
-      return world.names.filter((n) => n.user_id === v[0] && n.bridgeid === v[1]);
-    }
-    if (text.startsWith("delete from wifi_ap_names where user_id = ? and bridgeid = ? and ap = ?")) {
-      world.names = world.names.filter((n) => !(n.user_id === v[0] && n.bridgeid === v[1] && n.ap === v[2]));
-      return [];
-    }
-    if (text.startsWith("insert into wifi_ap_names") && text.includes("where b.user_id = ? and b.bridgeid = ? and exists")) {
-      const [ap, name, user_id, bridgeid] = v as string[];
-      const own = switches().filter((s) => s.user_id === user_id && s.bridgeid === bridgeid);
-      if (!own.some((s) => s.wifi_ap === ap || hours().some((h) => h.switch_id === s.id && h.ap === ap))) return [];
-      world.names = [...world.names.filter((n) => !(n.user_id === user_id && n.bridgeid === bridgeid && n.ap === ap)), { user_id, bridgeid, ap, name }];
-      return [{ ap }];
-    }
-    throw new Error(`unknown statement: ${text}`);
+    return answerJsonRows(text, (query) => answer(query, v));
   },
 }));
+
+/** The rows of one statement. */
+function answer(text: string, v: unknown[]): Record<string, unknown>[] {
+  if (text.startsWith("select 1 from bridges where user_id = ? and bridgeid = ?")) {
+    return switches().some((s) => s.user_id === v[0] && s.bridgeid === v[1]) ? [{}] : [];
+  }
+  if (text.startsWith("select wifi_ap_boot")) {
+    return switches()
+      .filter((s) => s.id === v[1])
+      .map((s) => structuredClone({ ...s, hour_aps: hours().filter((h) => h.switch_id === s.id && h.hour === v[0]).map((h) => h.ap) }));
+  }
+  if (text.startsWith("with u as ( update switches set wifi_ap = ?")) {
+    const [ap, seen, boot, totals, counted, id, version, hour, added] = v as string[];
+    const sw = switches().find((s) => s.id === id && s.wifi_ap_version === Number(version));
+    if (!sw) return [{ n: 0 }];
+    Object.assign(sw, {
+      wifi_ap: ap,
+      wifi_ap_seen_at: seen,
+      wifi_ap_boot: boot,
+      wifi_ap_totals: totals ? JSON.parse(totals) : null,
+      wifi_ap_counted_at: counted,
+      wifi_ap_version: sw.wifi_ap_version + 1,
+    });
+    for (const add of JSON.parse(added) as Hour[]) {
+      const row = hours().find((h) => h.switch_id === id && h.hour === hour && h.ap === add.ap);
+      if (row) Object.assign(row, { seconds: row.seconds + add.seconds, signal_sum: row.signal_sum + add.signal_sum });
+      else hours().push({ ...add, switch_id: id, hour });
+    }
+    return [{ n: 1 }];
+  }
+  if (text === "delete from wifi_ap_hours where switch_id = ?") {
+    world.hours = hours().filter((h) => h.switch_id !== v[0]);
+    return [];
+  }
+  if (text === "delete from wifi_tx_hours where switch_id = ?") {
+    world.tx = tx().filter((h) => h.switch_id !== v[0]);
+    return [];
+  }
+  if (text === "delete from switch_reports where switch_id = ?") {
+    world.reportsCleared.push(String(v[0]));
+    return [];
+  }
+  if (text.startsWith("delete from switch_reports where (switch_id, at) in")) {
+    world.reportPurges.push(v[0]);
+    return [];
+  }
+  if (text.startsWith("insert into wifi_tx_hours (switch_id, hour, tx_power, tx_limit) select id,")) {
+    expect(text).toContain("tx_power = greatest(wifi_tx_hours.tx_power, excluded.tx_power), tx_limit = least(wifi_tx_hours.tx_limit, excluded.tx_limit)");
+    const [hour, power, limit, id] = v as [string, number, number | null, string];
+    if (!switches().some((s) => s.id === id)) return [];
+    const row = tx().find((h) => h.switch_id === id && h.hour === hour);
+    if (!row) {
+      tx().push({ switch_id: id, hour, tx_power: power, tx_limit: limit });
+      return [{ first: true }];
+    }
+    // As in Postgres, greatest and least skip nulls.
+    const limits = [row.tx_limit, limit].filter((x): x is number => x !== null);
+    const next = { tx_power: Math.max(row.tx_power, power), tx_limit: limits.length ? Math.min(...limits) : null };
+    // The statement's `where`: a row that would not change is not written, and returns nothing.
+    expect(text).toContain(
+      "where wifi_tx_hours.tx_power is distinct from greatest(wifi_tx_hours.tx_power, excluded.tx_power) or wifi_tx_hours.tx_limit is distinct from least(wifi_tx_hours.tx_limit, excluded.tx_limit) returning",
+    );
+    if (next.tx_power === row.tx_power && next.tx_limit === row.tx_limit) return [];
+    world.txWrites++;
+    Object.assign(row, next);
+    return [{ first: false }];
+  }
+  if (text.startsWith("delete from wifi_tx_hours where (switch_id, hour) in")) {
+    world.tx = tx().filter((h) => h.hour >= String(v[0]));
+    return [];
+  }
+  if (text.startsWith("select s.mac, coalesce(") && text.endsWith("where s.user_id = ? and s.bridgeid = ? order by s.created_at")) {
+    const [, start, end] = v as string[];
+    const at = (hour: string) => (Date.parse(hour) - Date.parse(start)) / 3_600_000;
+    const inside = (h: { hour: string }) => h.hour >= start && h.hour < end;
+    return switches()
+      .filter((s) => s.user_id === v.at(-2) && s.bridgeid === v.at(-1))
+      .map((s) => ({
+        mac: s.mac,
+        ap_hours: hours().filter((h) => h.switch_id === s.id && inside(h)).map((h) => [at(h.hour), h.ap, h.seconds, h.signal_sum]),
+        tx_hours: tx().filter((h) => h.switch_id === s.id && inside(h)).map((h) => [at(h.hour), h.tx_power, h.tx_limit]),
+      }));
+  }
+  if (/^delete from (recipes|pages|simple_channels) where switch_id = \?$/.test(text)) return [];
+  if (text.startsWith("select id, user_id, mac, label") && text.endsWith("where user_id = ? and mac = ? limit 1")) {
+    return switches().filter((s) => s.user_id === v[0] && s.mac === v[1]).map((s) => ({ product: "simple", ...s }));
+  }
+  if (text.startsWith("insert into switches (") && text.includes("on conflict (user_id, mac) do update set")) {
+    const row = switches().find((s) => s.user_id === v[0] && s.mac === v[1])!;
+    const moved = row.bridgeid !== v[4];
+    for (const column of ["wifi_ap", "wifi_ap_seen_at"]) {
+      if (moved && text.includes(`${column} = case when switches.bridgeid = excluded.bridgeid then switches.${column} end`)) row[column] = null;
+    }
+    row.bridgeid = String(v[4]);
+    return [{ product: "simple", ...row }];
+  }
+  if (text.startsWith("select id, mac, label, product") && text.includes("wifi_ap_seen_at from switches where user_id = ? and bridgeid = ?")) {
+    return switches().filter((s) => s.user_id === v[0] && s.bridgeid === v[1]).map((s) => ({ product: "simple", firmware: "0.12.0", ...s, wifi_ap_name: world.names.find((n) => n.user_id === v[0] && n.bridgeid === v[1] && n.ap === s.wifi_ap)?.name ?? null }));
+  }
+  if (text.startsWith("select switch_id, id, role, next, ssid,")) return [];
+  if (text.startsWith("delete from wifi_ap_names n where n.named_at < ?")) return [];
+  if (text.startsWith("delete from wifi_ap_hours where (switch_id, hour, ap) in")) {
+    if (world.failPurge) throw Object.assign(new Error("down"), { code: "57014" });
+    world.purges.push(v[0]);
+    world.hours = hours().filter((h) => h.hour >= String(v[0]));
+    return [];
+  }
+  if (text.startsWith("select ap, name from wifi_ap_names where user_id = ? and bridgeid = ?")) {
+    return world.names.filter((n) => n.user_id === v[0] && n.bridgeid === v[1]);
+  }
+  if (text.startsWith("delete from wifi_ap_names where user_id = ? and bridgeid = ? and ap = ?")) {
+    world.names = world.names.filter((n) => !(n.user_id === v[0] && n.bridgeid === v[1] && n.ap === v[2]));
+    return [];
+  }
+  if (text.startsWith("insert into wifi_ap_names") && text.includes("where b.user_id = ? and b.bridgeid = ? and exists")) {
+    const [ap, name, user_id, bridgeid] = v as string[];
+    const own = switches().filter((s) => s.user_id === user_id && s.bridgeid === bridgeid);
+    if (!own.some((s) => s.wifi_ap === ap || hours().some((h) => h.switch_id === s.id && h.ap === ap))) return [];
+    world.names = [...world.names.filter((n) => !(n.user_id === user_id && n.bridgeid === bridgeid && n.ap === ap)), { user_id, bridgeid, ap, name }];
+    return [{ ap }];
+  }
+  throw new Error(`unknown statement: ${text}`);
+}
 
 import { GET as getHome } from "@/app/api/bridges/[bridgeid]/networks/route";
 import { GET as getHistory } from "@/app/api/bridges/[bridgeid]/networks/access-points/route";
